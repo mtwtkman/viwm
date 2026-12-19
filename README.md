@@ -26,6 +26,8 @@ cargo run --release -- --native-probe
 
 This opens a seat, inspects DRM devices through libseat, and selects the first
 connected output with a compatible CRTC and mode, preferring the advertised
-preferred mode. It closes the device before exiting. It does not modeset,
+preferred mode. It initializes Smithay's DRM device without disabling
+connectors, reports whether atomic KMS is available (otherwise legacy), and
+releases the device before exiting. It does not present a frame,
 start a compositor or launch a client. Missing compatible outputs or device
 access failures return a nonzero exit status.
