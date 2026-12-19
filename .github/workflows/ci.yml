@@ -7,6 +7,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev libegl1-mesa-dev libgles2-mesa-dev libgbm-dev libudev-dev libinput-dev libseat-dev pkg-config
       - run: rustup toolchain install stable --profile minimal --component rustfmt
       - run: cargo +stable fmt --check
       - run: cargo +stable build --release
