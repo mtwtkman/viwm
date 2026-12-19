@@ -4,6 +4,7 @@ mod handlers;
 
 mod grabs;
 mod input;
+mod native;
 mod state;
 mod winit;
 
@@ -23,6 +24,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing_subscriber::fmt().with_env_filter(env_filter).init();
     } else {
         tracing_subscriber::fmt().init();
+    }
+
+    if std::env::args().nth(1).as_deref() == Some("--native-probe") {
+        return native::probe();
     }
 
     let mut event_loop: EventLoop<CalloopData> = EventLoop::try_new()?;
