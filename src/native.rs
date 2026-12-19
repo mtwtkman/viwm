@@ -1,5 +1,9 @@
 use smithay::backend::{
-    drm::{DrmDevice, DrmDeviceFd},
+    allocator::{
+        gbm::{GbmAllocator, GbmBufferFlags},
+        Fourcc,
+    },
+    drm::{DrmDevice, DrmDeviceFd, GbmBufferedSurface},
     egl::{EGLContext, EGLDisplay},
     renderer::gles::GlesRenderer,
     session::{libseat::LibSeatSession, Session},
@@ -90,14 +94,26 @@ pub fn probe() -> Result<(), Box<dyn std::error::Error>> {
             Ok(Some(output)) => (|| -> Result<_, Box<dyn std::error::Error>> {
                 // Keep the original descriptor for libseat's explicit close.
                 let drm_fd = DrmDeviceFd::new(DeviceFd::from(fd.try_clone()?));
-                let (drm, _drm_notifier) = DrmDevice::new(drm_fd.clone(), false)?;
+                let (mut drm, _drm_notifier) = DrmDevice::new(drm_fd.clone(), false)?;
                 println!("  Atomic KMS: {}", drm.is_atomic());
                 let gbm = GbmDevice::new(drm_fd)?;
                 // GBM owns the native display handle for the EGL display lifetime.
-                let display = unsafe { EGLDisplay::new(gbm)? };
+                let display = unsafe { EGLDisplay::new(gbm.clone())? };
                 let context = EGLContext::new(&display)?;
-                let _renderer = unsafe { GlesRenderer::new(context)? };
+                let renderer = unsafe { GlesRenderer::new(context)? };
                 println!("  GBM/EGL/GLES initialized");
+                let (connector, crtc, mode) = output;
+                let surface = drm.create_surface(crtc, mode, &[connector])?;
+                let allocator =
+                    GbmAllocator::new(gbm, GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
+                let formats = renderer.egl_context().dmabuf_render_formats();
+                let _buffered: GbmBufferedSurface<_, ()> = GbmBufferedSurface::new(
+                    surface,
+                    allocator,
+                    &[Fourcc::Xrgb8888, Fourcc::Argb8888],
+                    formats.iter().copied(),
+                )?;
+                println!("  DRM surface and scanout buffer initialized");
                 Ok(Some(output))
             })(),
             Ok(None) => Ok(None),
