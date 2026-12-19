@@ -1,5 +1,7 @@
 use smithay::backend::{
     drm::{DrmDevice, DrmDeviceFd},
+    egl::{EGLContext, EGLDisplay},
+    renderer::gles::GlesRenderer,
     session::{libseat::LibSeatSession, Session},
     udev::UdevBackend,
 };
@@ -8,6 +10,7 @@ use smithay::reexports::{
         control::{connector, crtc, Device as ControlDevice, Mode, ModeTypeFlags},
         Device,
     },
+    gbm::Device as GbmDevice,
     rustix::fs::OFlags,
 };
 use smithay::utils::DeviceFd;
@@ -87,8 +90,14 @@ pub fn probe() -> Result<(), Box<dyn std::error::Error>> {
             Ok(Some(output)) => (|| -> Result<_, Box<dyn std::error::Error>> {
                 // Keep the original descriptor for libseat's explicit close.
                 let drm_fd = DrmDeviceFd::new(DeviceFd::from(fd.try_clone()?));
-                let (drm, _drm_notifier) = DrmDevice::new(drm_fd, false)?;
+                let (drm, _drm_notifier) = DrmDevice::new(drm_fd.clone(), false)?;
                 println!("  Atomic KMS: {}", drm.is_atomic());
+                let gbm = GbmDevice::new(drm_fd)?;
+                // GBM owns the native display handle for the EGL display lifetime.
+                let display = unsafe { EGLDisplay::new(gbm)? };
+                let context = EGLContext::new(&display)?;
+                let _renderer = unsafe { GlesRenderer::new(context)? };
+                println!("  GBM/EGL/GLES initialized");
                 Ok(Some(output))
             })(),
             Ok(None) => Ok(None),
