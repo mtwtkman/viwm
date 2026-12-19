@@ -1,0 +1,16 @@
+# Development roadmap
+
+Track implementation in issue #2 until native MVP; use separate issues for later milestones as needed. CI green is required for each increment. Hardware validation is separate.
+
+- [x] Nested compositor smoke test (maintainer report).
+- [x] Native dependencies, seat discovery, DRM access.
+- [ ] KMS resource inspection (current increment).
+- [ ] Select connected output, compatible CRTC and preferred mode; support legacy KMS fallback.
+- [ ] Initialize DRM/GBM/EGL, render and present a frame; handle session pause/resume.
+- [ ] Native libinput, Wayland terminal interaction, X121e validation.
+- [ ] Modal binary split layout, tab pages, toolbar and command palette.
+- [ ] Session startup script (external processes only).
+- [ ] ext-session-lock-v1 and ext-idle-notify-v1; invoke swaylock, use swayidle and elogind; fail closed on locker crash. Required before daily use.
+- [ ] Compare resource use with river+kwm+fuzzel; assess remaining compatibility scope.
+
+Update this checklist when milestones are verified, not merely implemented. Keep AGENTS.md as the development contract.
