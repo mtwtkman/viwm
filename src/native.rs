@@ -3,9 +3,9 @@ use smithay::backend::{
         gbm::{GbmAllocator, GbmBufferFlags},
         Fourcc,
     },
-    drm::{DrmDevice, DrmDeviceFd, GbmBufferedSurface},
+    drm::{DrmDevice, DrmDeviceFd, DrmEvent, GbmBufferedSurface},
     egl::{EGLContext, EGLDisplay},
-    renderer::gles::GlesRenderer,
+    renderer::{gles::GlesRenderer, Bind, Color32F, Frame, Renderer},
     session::{libseat::LibSeatSession, Session},
     udev::UdevBackend,
 };
@@ -17,7 +17,9 @@ use smithay::reexports::{
     gbm::Device as GbmDevice,
     rustix::fs::OFlags,
 };
-use smithay::utils::DeviceFd;
+use smithay::reexports::calloop::EventLoop;
+use smithay::utils::{DeviceFd, Rectangle, Transform};
+use std::time::{Duration, Instant};
 use std::os::fd::{AsFd, BorrowedFd};
 
 struct ProbeDevice<'a>(BorrowedFd<'a>);
@@ -94,26 +96,63 @@ pub fn probe() -> Result<(), Box<dyn std::error::Error>> {
             Ok(Some(output)) => (|| -> Result<_, Box<dyn std::error::Error>> {
                 // Keep the original descriptor for libseat's explicit close.
                 let drm_fd = DrmDeviceFd::new(DeviceFd::from(fd.try_clone()?));
-                let (mut drm, _drm_notifier) = DrmDevice::new(drm_fd.clone(), false)?;
+                let (mut drm, drm_notifier) = DrmDevice::new(drm_fd.clone(), false)?;
                 println!("  Atomic KMS: {}", drm.is_atomic());
                 let gbm = GbmDevice::new(drm_fd)?;
                 // GBM owns the native display handle for the EGL display lifetime.
                 let display = unsafe { EGLDisplay::new(gbm.clone())? };
                 let context = EGLContext::new(&display)?;
-                let renderer = unsafe { GlesRenderer::new(context)? };
+                let mut renderer = unsafe { GlesRenderer::new(context)? };
                 println!("  GBM/EGL/GLES initialized");
                 let (connector, crtc, mode) = output;
                 let surface = drm.create_surface(crtc, mode, &[connector])?;
                 let allocator =
                     GbmAllocator::new(gbm, GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
                 let formats = renderer.egl_context().dmabuf_render_formats();
-                let _buffered: GbmBufferedSurface<_, ()> = GbmBufferedSurface::new(
+                let mut buffered: GbmBufferedSurface<_, ()> = GbmBufferedSurface::new(
                     surface,
                     allocator,
                     &[Fourcc::Xrgb8888, Fourcc::Argb8888],
                     formats.iter().copied(),
                 )?;
                 println!("  DRM surface and scanout buffer initialized");
+                let (mut buffer, _) = buffered.next_buffer()?;
+                let size = (i32::from(mode.size().0), i32::from(mode.size().1)).into();
+                let sync = {
+                    let mut target = renderer.bind(&mut buffer)?;
+                    let mut frame = renderer.render(&mut target, size, Transform::Normal)?;
+                    frame.clear(
+                        Color32F::new(0.1, 0.3, 0.6, 1.0),
+                        &[Rectangle::from_size(size)],
+                    )?;
+                    frame.finish()?
+                };
+
+                let mut event_loop = EventLoop::<Option<Result<(), String>>>::try_new()?;
+                event_loop.handle().insert_source(drm_notifier, move |event, _, state| {
+                    match event {
+                        DrmEvent::VBlank(handle) if handle == crtc => *state = Some(Ok(())),
+                        DrmEvent::Error(err) => *state = Some(Err(err.to_string())),
+                        _ => {}
+                    }
+                }).map_err(|err| std::io::Error::other(err.to_string()))?;
+                buffered.queue_buffer(Some(sync), None, ())?;
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let mut submitted = None;
+                while submitted.is_none() && Instant::now() < deadline {
+                    event_loop.dispatch(Duration::from_millis(100), &mut submitted)?;
+                }
+                match submitted {
+                    Some(Ok(())) => {
+                        buffered.frame_submitted()?;
+                        println!("  Test frame presented");
+                    }
+                    Some(Err(err)) => return Err(std::io::Error::other(err).into()),
+                    None => return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "No page-flip event received",
+                    ).into()),
+                }
                 Ok(Some(output))
             })(),
             Ok(None) => Ok(None),

@@ -24,11 +24,8 @@ From a local TTY with a working libseat provider, run:
 cargo run --release -- --native-probe
 ```
 
-This opens a seat, inspects DRM devices through libseat, and selects the first
-connected output with a compatible CRTC and mode, preferring the advertised
-preferred mode. It initializes Smithay's DRM device without disabling
-connectors, reports whether atomic KMS is available (otherwise legacy), and
-initializes GBM, EGL and a GLES renderer, creates a DRM surface and scanout
-buffer, and releases the device before exiting. It does not present a frame,
-start a compositor or launch a client. Missing compatible outputs or device
-access failures return a nonzero exit status.
+This opens a seat, selects a connected output and initializes DRM, GBM, EGL
+and GLES. It submits a blue test frame and waits up to three seconds for a
+page-flip event before releasing resources and exiting. Run only from a local
+TTY, not inside an active graphical session. This is not a compositor session;
+VT switching and session pause/resume are not supported yet.
