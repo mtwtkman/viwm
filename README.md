@@ -28,6 +28,7 @@ This opens a seat, inspects DRM devices through libseat, and selects the first
 connected output with a compatible CRTC and mode, preferring the advertised
 preferred mode. It initializes Smithay's DRM device without disabling
 connectors, reports whether atomic KMS is available (otherwise legacy), and
-initializes GBM, EGL and a GLES renderer, and releases the device before exiting. It does not present a frame,
+initializes GBM, EGL and a GLES renderer, creates a DRM surface and scanout
+buffer, and releases the device before exiting. It does not present a frame,
 start a compositor or launch a client. Missing compatible outputs or device
 access failures return a nonzero exit status.
