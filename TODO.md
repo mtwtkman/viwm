@@ -6,8 +6,9 @@ Track implementation in issue #2 until native MVP; use separate issues for later
 - [x] Native dependencies, seat discovery, DRM access.
 - [x] KMS resource inspection (merged; hardware validation pending).
 - [x] Select connected output, compatible CRTC and preferred mode (merged; hardware validation pending).
-- [ ] Initialize DRM device with atomic/legacy KMS fallback (current increment).
-- [ ] Initialize DRM/GBM/EGL, render and present a frame; handle session pause/resume.
+- [x] Initialize DRM device with atomic/legacy KMS fallback (merged; hardware validation pending).
+- [ ] Initialize GBM/EGL/GLES (current increment).
+- [ ] Render and present a frame; handle session pause/resume.
 - [ ] Native libinput, Wayland terminal interaction, X121e validation.
 - [ ] Modal binary split layout, tab pages, toolbar and command palette.
 - [ ] Session startup script (external processes only).
