@@ -9,6 +9,7 @@ use smithay::backend::{
     session::{libseat::LibSeatSession, Session},
     udev::UdevBackend,
 };
+use smithay::reexports::calloop::EventLoop;
 use smithay::reexports::{
     drm::{
         control::{connector, crtc, Device as ControlDevice, Mode, ModeTypeFlags},
@@ -17,10 +18,9 @@ use smithay::reexports::{
     gbm::Device as GbmDevice,
     rustix::fs::OFlags,
 };
-use smithay::reexports::calloop::EventLoop;
 use smithay::utils::{DeviceFd, Rectangle, Transform};
-use std::time::{Duration, Instant};
 use std::os::fd::{AsFd, BorrowedFd};
+use std::time::{Duration, Instant};
 
 struct ProbeDevice<'a>(BorrowedFd<'a>);
 
@@ -129,13 +129,14 @@ pub fn probe() -> Result<(), Box<dyn std::error::Error>> {
                 };
 
                 let mut event_loop = EventLoop::<Option<Result<(), String>>>::try_new()?;
-                event_loop.handle().insert_source(drm_notifier, move |event, _, state| {
-                    match event {
+                event_loop
+                    .handle()
+                    .insert_source(drm_notifier, move |event, _, state| match event {
                         DrmEvent::VBlank(handle) if handle == crtc => *state = Some(Ok(())),
                         DrmEvent::Error(err) => *state = Some(Err(err.to_string())),
                         _ => {}
-                    }
-                }).map_err(|err| std::io::Error::other(err.to_string()))?;
+                    })
+                    .map_err(|err| std::io::Error::other(err.to_string()))?;
                 buffered.queue_buffer(Some(sync), None, ())?;
                 let deadline = Instant::now() + Duration::from_secs(3);
                 let mut submitted = None;
@@ -148,10 +149,13 @@ pub fn probe() -> Result<(), Box<dyn std::error::Error>> {
                         println!("  Test frame presented");
                     }
                     Some(Err(err)) => return Err(std::io::Error::other(err).into()),
-                    None => return Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "No page-flip event received",
-                    ).into()),
+                    None => {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "No page-flip event received",
+                        )
+                        .into())
+                    }
                 }
                 Ok(Some(output))
             })(),
