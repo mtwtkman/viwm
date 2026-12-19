@@ -25,6 +25,7 @@ cargo run --release -- --native-probe
 ```
 
 This opens a seat, lists its DRM devices, verifies access by opening and
-closing each node through libseat, and exits. It does not modeset, start a
+closing each node through libseat, reports KMS connectors, modes and CRTCs,
+and exits. It does not modeset, start a
 compositor or launch a client. Missing devices, session initialization or
 device access failures return a nonzero exit status.
