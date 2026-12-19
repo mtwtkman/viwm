@@ -1,0 +1,882 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+die() { printf 'boxkit: %s\n' "$*" >&2; exit 1; }
+warn() { printf 'boxkit: warning: %s\n' "$*" >&2; }
+need() { command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"; }
+trim() { local x="$1"; x="${x#"${x%%[![:space:]]*}"}"; x="${x%"${x##*[![:space:]]}"}"; printf '%s' "$x"; }
+script_path() { readlink -f -- "${BASH_SOURCE[0]}"; }
+project_dir() { cd -- "$(dirname -- "$(script_path)")" && pwd -P; }
+valid_bool() { [[ "$1" == true || "$1" == false ]] || die "expected true/false, got $1"; }
+# The opener is embedded so the standalone downloaded boxkit script can install it.
+host_open_service_paths() {
+  OPEN_BIN="$HOME/.local/bin/boxkit-open-server"
+  OPEN_UNIT="$HOME/.config/systemd/user/boxkit-open.service"
+  OPEN_MARKER="$HOME/.local/state/boxkit/host-open.manifest"
+}
+render_host_open_server() {
+  cat <<'BOXKIT_OPEN_SERVER'
+#!/usr/bin/env python3
+"""Restricted host-side URL opener for Boxkit containers."""
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+from urllib.parse import unquote, urlsplit
+
+runtime = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+directory = Path(runtime) / "boxkit-open"
+path = directory / "xdg-open.sock"
+
+def session_environment():
+    env = os.environ.copy()
+    browser = env.get("BROWSER", "firefox")
+    desktop = env.get("DESKTOPAPP", "sway")
+    env["BROWSER"] = browser
+    for process in Path("/proc").iterdir():
+        if not process.name.isdecimal(): continue
+        try:
+            status = (process / "status").read_text()
+            uid = next(x for x in status.splitlines() if x.startswith("Uid:"))
+            if int(uid.split()[1]) != os.getuid(): continue
+            name = (process / "comm").read_text().strip()
+            if name not in (browser, desktop): continue
+            for entry in (process / "environ").read_bytes().split(b"\0"):
+                if entry.startswith(b"DBUS_SESSION_BUS_ADDRESS="):
+                    env["DBUS_SESSION_BUS_ADDRESS"] = entry.split(b"=", 1)[1].decode()
+                    return env
+        except (OSError, ValueError, StopIteration, UnicodeDecodeError):
+            continue
+    return env
+
+def handle(conn):
+    conn.settimeout(5)
+    data = b""
+    while not data.endswith(b"\n") and len(data) <= 65536:
+        chunk = conn.recv(4096)
+        if not chunk: break
+        data += chunk
+    try:
+        if len(data) > 65536 or not data.endswith(b"\n"):
+            raise ValueError("invalid request length")
+        request = json.loads(data)
+        if not isinstance(request, dict) or set(request) != {"url"}:
+            raise ValueError("invalid request")
+        url = request["url"]
+        if not isinstance(url, str) or len(url) > 32768 or any(ord(c) < 32 for c in url):
+            raise ValueError("invalid URL")
+        parsed = urlsplit(url)
+        if parsed.scheme.lower() in ("http", "https"):
+            if not parsed.netloc:
+                raise ValueError("absolute http(s) URL required")
+        elif parsed.scheme.lower() == "file":
+            if parsed.netloc not in ("", "localhost") or parsed.query or parsed.fragment:
+                raise ValueError("invalid local file URI")
+            candidate = Path(unquote(parsed.path))
+            if not candidate.is_absolute():
+                raise ValueError("absolute file path required")
+            resolved = candidate.resolve(strict=True)
+            # Roots are host-controlled; never accept allowlist values from clients.
+            roots = [Path.home()]
+            roots += [Path(p) for p in os.environ.get("BOXKIT_OPEN_FILE_ROOTS", "").split(":") if p]
+            if not any(resolved.is_relative_to(root.resolve()) for root in roots):
+                raise ValueError("file outside host-approved roots")
+            url = resolved.as_uri()
+        else:
+            raise ValueError("unsupported URI scheme")
+        subprocess.Popen(["/usr/bin/xdg-open", url], env=session_environment(),
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+        reply = {"ok": True}
+    except (ValueError, OSError, TypeError) as exc:
+        reply = {"ok": False, "error": str(exc)}
+    conn.sendall((json.dumps(reply) + "\n").encode())
+
+def main():
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory.chmod(0o700)
+    if path.exists() or path.is_symlink():
+        probe = socket.socket(socket.AF_UNIX)
+        try:
+            probe.connect(str(path))
+        except ConnectionRefusedError:
+            path.unlink()
+        else:
+            raise SystemExit("boxkit-open: another listener is running")
+        finally:
+            probe.close()
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(str(path))
+        os.chmod(path, 0o600)
+        server.listen(16)
+        try:
+            while True:
+                conn, _ = server.accept()
+                with conn:
+                    try: handle(conn)
+                    except (OSError, ValueError): pass
+        finally:
+            path.unlink(missing_ok=True)
+
+if __name__ == "__main__":
+    main()
+BOXKIT_OPEN_SERVER
+}
+install_host_open() {
+  host_open_service_paths
+  need systemctl
+  if [[ ! -e "$OPEN_BIN" && ! -L "$OPEN_BIN" && ! -e "$OPEN_UNIT" && ! -L "$OPEN_UNIT" ]]; then
+    mkdir -p -- "$(dirname "$OPEN_BIN")" "$(dirname "$OPEN_UNIT")" "$(dirname "$OPEN_MARKER")"
+    (umask 077; render_host_open_server > "$OPEN_BIN")
+    chmod 755 -- "$OPEN_BIN"
+    cat > "$OPEN_UNIT" <<'BOXKIT_OPEN_UNIT'
+[Unit]
+Description=Boxkit restricted host URL opener
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/.local/bin/boxkit-open-server
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+BOXKIT_OPEN_UNIT
+    (umask 077; sha256sum -- "$OPEN_BIN" "$OPEN_UNIT" > "$OPEN_MARKER")
+    systemctl --user daemon-reload
+    systemctl --user enable --now boxkit-open.service
+  elif [[ -f "$OPEN_BIN" && -f "$OPEN_UNIT" ]]; then
+    # Existing installation belongs to the user; do not replace it.
+    systemctl --user start boxkit-open.service || die 'host opener could not be started'
+  else
+    die 'incomplete host opener installation; refusing to overwrite existing files'
+  fi
+}
+uninstall_host_open() {
+  host_open_service_paths
+  [[ -f "$OPEN_MARKER" && ! -L "$OPEN_MARKER" ]] || die 'no Boxkit-managed host opener installation found'
+  need sha256sum
+  (cd / && sha256sum -c --status "$OPEN_MARKER") || die 'host opener files have changed; refusing to remove them'
+  systemctl --user disable --now boxkit-open.service || die 'failed to stop host opener'
+  rm -- "$OPEN_BIN" "$OPEN_UNIT" "$OPEN_MARKER"
+  systemctl --user daemon-reload
+  printf '%s\n' 'Removed Boxkit-managed host opener (shared by all boxes).'
+}
+
+render_host_open_client() {
+  cat <<'BOXKIT_OPEN_CLIENT'
+#!/bin/sh
+# Forward HTTP(S) and shared-file URIs to the host without host-spawn.
+set -eu
+[ "$#" -gt 0 ] || { echo 'xdg-open: missing URL' >&2; exit 2; }
+exec python3 - "$@" <<'PY'
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+from urllib.parse import quote, unquote, urlsplit
+
+socket_path = os.environ.get("BOXKIT_OPEN_SOCKET", "/home/dev/.boxkit-runtime/open/xdg-open.sock")
+
+def translate(argument):
+    parsed = urlsplit(argument)
+    if parsed.scheme.lower() in ("http", "https"):
+        return argument
+    if parsed.scheme.lower() != "file" or parsed.netloc not in ("", "localhost") or parsed.query or parsed.fragment:
+        raise ValueError("only http(s) and local file:// URIs are supported")
+    path = Path(unquote(parsed.path))
+    if not path.is_absolute():
+        raise ValueError("file URI must be absolute")
+    for container_root, key in (("/workspace", "BOXKIT_HOST_WORKSPACE"), ("/home/dev", "BOXKIT_HOST_HOME")):
+        host_root = os.environ.get(key)
+        if host_root and (path == Path(container_root) or Path(container_root) in path.parents):
+            mapped = Path(host_root) / path.relative_to(container_root)
+            return mapped.as_uri()
+    raise ValueError("file URI is outside Boxkit shared workspace/HOME")
+
+for arg in sys.argv[1:]:
+    try:
+        url = translate(arg)
+        payload = (json.dumps({"url": url}) + "\n").encode()
+        if len(payload) > 65536:
+            raise ValueError("URL too long")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(10)
+            sock.connect(socket_path)
+            sock.sendall(payload)
+            response = b""
+            while not response.endswith(b"\n") and len(response) < 4096:
+                part = sock.recv(4096)
+                if not part:
+                    break
+                response += part
+        result = json.loads(response)
+        if not result.get("ok"):
+            raise ValueError(result.get("error", "host rejected URL"))
+    except (OSError, ValueError) as exc:
+        sys.exit(f"xdg-open: {exc}")
+PY
+BOXKIT_OPEN_CLIENT
+}
+
+# Install the container-side opener from the standalone Boxkit script.
+# Re-run on entry so already initialized containers also receive the client.
+install_host_open_client() {
+  [[ "$HOST_OPEN" == true ]] || return 0
+  render_host_open_client | podman exec -i --user "$(id -u):$(id -g)" "$NAME" /bin/sh -c '
+    set -eu
+    dest=/home/dev/.local/bin/xdg-open
+    mkdir -p /home/dev/.local/bin
+    tmp="$(mktemp /home/dev/.local/bin/.xdg-open.XXXXXX)"
+    trap '\''rm -f "$tmp"'\'' EXIT
+    cat > "$tmp"
+    if [ ! -f "$dest" ] || ! cmp -s "$tmp" "$dest"; then
+      mv -f "$tmp" "$dest"
+      chmod 755 "$dest"
+    fi
+  '
+}
+
+usage() {
+  cat <<'HELP'
+Usage: boxkit init | enter|e [-r] [--workdir PATH] | exec COMMAND... | stop|s | rm | list|ls | host-open-uninstall
+  init             Generate boxkit.ini and ./box (never overwrite existing files).
+  enter, e         Create/start and enter; -r recreates; --restart-sockets remounts changed inodes by stopping/starting; --workdir PATH selects an existing container directory (fallback: /workspace).
+  exec COMMAND...  Run a command in an existing running container.
+  stop, s          Stop the container.
+  rm               Remove the container (preserves project HOME).
+  list, ls         Show boxkit-managed containers.
+  host-open-uninstall  Remove the shared Boxkit-managed host opener.
+Run ./box from a project after initialization.
+HELP
+}
+create_default() {
+  local dst="$1" name
+  need readlink
+  mkdir -p -- "$dst"
+  [[ ! -e "$dst/boxkit.ini" && ! -L "$dst/boxkit.ini" ]] || die "refusing to overwrite $dst/boxkit.ini"
+  [[ ! -e "$dst/box" && ! -L "$dst/box" ]] || die "refusing to overwrite $dst/box"
+  name="$(basename "$dst")-dev"
+  cat > "$dst/boxkit.ini" <<EOF
+[container]
+# Unique Podman container name.
+name = $name
+# Container engine (only podman is supported).
+engine = podman
+# OCI image used to create the container.
+image = docker.io/library/archlinux:latest
+# Persistent container HOME, relative to the project; kept on recreation.
+home = .boxkit/home
+
+[integration]
+# Forward host SSH agent; permits signing with agent-held credentials.
+ssh_agent = true
+# Share host Wayland socket for GUI applications.
+wayland = true
+# Share host D-Bus session (including mako notifications).
+dbus_session = true
+# Share host PulseAudio/pipewire-pulse socket; may allow microphone capture.
+audio = true
+# Host browser/xdg-open bridge; disabled unless explicitly enabled.
+host_open = false
+# Share /dev/dri GPU devices.
+gpu = false
+
+[network]
+# private = isolated container networking; host = host network; none = disabled.
+mode = private
+# Publish host-loopback port to container port; repeat if needed.
+# publish = 8080:8080
+
+[mounts]
+# Host source|container destination|ro-or-rw; repeat if needed.
+# Sources: project-relative, ~, \$HOME or \$XDG_RUNTIME_DIR.
+# mount = ./data|/data|rw
+# mount = ~/.config/nvim|/home/dev/.config/nvim|ro
+
+[packages]
+# Additional packages installed at first initialization/recreation.
+# Arch bootstrap already installs libnotify and libpulse clients.
+additional = wl-clipboard fd fzf git neovim ripgrep make gcc less
+
+[provisioning]
+# Mi configuration preset (only used when Mi provisioning is selected).
+mi_preset = boxkit-container
+
+[setup]
+# Optional shell hook as container user at first initialization; repeatable.
+# Each hook runs separately before box_setup.sh.
+# hook = echo 'Initial setup'
+
+[engine_args]
+# Optional one-token Podman create flags; repeat as --option=value.
+# create_arg = --hostname=haskell-dev
+# create_arg = --env=EXAMPLE=value
+EOF
+  # Self-copy avoids the previous nested heredoc quoting problem.
+  cp -- "$(script_path)" "$dst/box"
+  chmod +x "$dst/box"
+  mkdir -p -- "$dst/.boxkit/state" "$dst/.boxkit/home"
+  printf 'Created %s/boxkit.ini and %s/box\n' "$dst" "$dst"
+}
+MI_CONFIG_PRESET=boxkit-container
+NAME='' ENGINE=podman IMAGE='' HOME_PATH=.boxkit/home
+SSH_AGENT=true WAYLAND=true DBUS_SESSION=true AUDIO=true HOST_OPEN=false GPU=false NETWORK=private
+declare -a MOUNTS=() PORTS=() PACKAGES=() HOOKS=() CREATE_ARGS=()
+load_config() {
+  local file="$ROOT/boxkit.ini" section='' line key value
+  [[ -f "$file" ]] || die "missing $file; run boxkit init"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="$(trim "$line")"
+    [[ -z "$line" || "$line" == \#* || "$line" == \;* ]] && continue
+    if [[ "$line" =~ ^\[([a-z_]+)\]$ ]]; then section="${BASH_REMATCH[1]}"; continue; fi
+    [[ "$line" == *=* ]] || die "invalid INI line: $line"
+    key="$(trim "${line%%=*}")"
+    value="$(trim "${line#*=}")"
+    case "$section.$key" in
+      container.name) NAME="$value";;
+      container.engine) ENGINE="$value";;
+      container.image) IMAGE="$value";;
+      container.home) HOME_PATH="$value";;
+      integration.ssh_agent) SSH_AGENT="$value";;
+      integration.wayland) WAYLAND="$value";;
+      integration.dbus_session) DBUS_SESSION="$value";;
+      integration.audio) AUDIO="$value";;
+      integration.host_open) HOST_OPEN="$value";;
+      integration.gpu) GPU="$value";;
+      network.mode) NETWORK="$value";;
+      network.publish) PORTS+=("$value");;
+      mounts.mount) MOUNTS+=("$value");;
+      packages.additional)
+        local -a words=()
+        read -r -a words <<< "$value"
+        PACKAGES+=("${words[@]}")
+        ;;
+      provisioning.mi_preset) [[ "$value" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || die "invalid Mi preset"; MI_CONFIG_PRESET="$value";;
+      setup.hook) [[ -n "$value" ]] || die "empty setup hook"; HOOKS+=("$value");;
+      engine_args.create_arg)
+        # Only option-form tokens; never evaluate shell code from configuration.
+        [[ "$value" =~ ^--[a-zA-Z][a-zA-Z0-9-]*(=.*)?$ ]] || die "create_arg must be one long option (use --option=value)"
+        CREATE_ARGS+=("$value")
+        ;;
+      *) die "unknown setting $section.$key";;
+    esac
+  done < "$file"
+  [[ "$NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || die "invalid container name"
+  [[ -n "$IMAGE" ]] || die "container.image required"
+  [[ "$ENGINE" == podman ]] || die "engine '$ENGINE' not supported yet (currently: podman)"
+  valid_bool "$SSH_AGENT"; valid_bool "$WAYLAND"; valid_bool "$DBUS_SESSION"; valid_bool "$AUDIO"; valid_bool "$HOST_OPEN"; valid_bool "$GPU"
+  local pkg
+  for pkg in "${PACKAGES[@]}"; do
+    [[ "$pkg" =~ ^[a-zA-Z0-9][a-zA-Z0-9.+_@:-]*$ ]] || die "invalid package name: $pkg"
+  done
+  [[ "$NETWORK" == private || "$NETWORK" == none || "$NETWORK" == host ]] || die "network.mode must be private, host or none"
+  [[ "$NETWORK" == private || "${#PORTS[@]}" -eq 0 ]] || die "network.publish requires network.mode=private"
+  [[ "$HOME_PATH" != /* && "$HOME_PATH" != *..* ]] || die "container.home must be a relative path without '..'"
+  LOCAL_HOME="$ROOT/$HOME_PATH"
+  mkdir -p -- "$LOCAL_HOME" "$ROOT/.boxkit/state" "$LOCAL_HOME/.boxkit-runtime/pulse"
+  chmod 700 "$LOCAL_HOME/.boxkit-runtime"
+  STATE_DIR="$ROOT/.boxkit/state"
+}
+resolve_source() {
+  local x="$1"
+  # Expand only documented host path variables; never evaluate shell code.
+  if [[ "$x" == *'${XDG_RUNTIME_DIR}'* || "$x" == *'$XDG_RUNTIME_DIR'* ]]; then
+    [[ -n "${XDG_RUNTIME_DIR:-}" ]] || die 'mount source requires XDG_RUNTIME_DIR on the host'
+    x="${x//\$\{XDG_RUNTIME_DIR\}/$XDG_RUNTIME_DIR}"
+    x="${x//\$XDG_RUNTIME_DIR/$XDG_RUNTIME_DIR}"
+  fi
+  x="${x//\$\{HOME\}/$HOST_HOME}"
+  x="${x//\$HOME/$HOST_HOME}"
+  case "$x" in
+    '~') x="$HOST_HOME";;
+    '~/'*) x="$HOST_HOME/${x:2}";;
+    /*) ;;
+    *) x="$ROOT/$x";;
+  esac
+  readlink -m -- "$x"
+}
+validate_mount() {
+  local item="$1" source destination mode extra
+  IFS='|' read -r source destination mode extra <<< "$item"
+  [[ -n "$source" && "$destination" == /* && -z "$extra" ]] || die "mount must be source|/destination|ro-or-rw"
+  [[ "$mode" == ro || "$mode" == rw ]] || die "mount mode must be ro or rw"
+  [[ "$destination" != / && "$destination" != /workspace && "$destination" != /home/dev && "$destination" != /run && "$destination" != /proc ]] || die "reserved mount destination: $destination"
+  source="$(resolve_source "$source")"
+  [[ -e "$source" ]] || die "mount source does not exist: $source"
+  MOUNT_ARGS+=(--mount "type=bind,src=$source,dst=$destination,$([ "$mode" = ro ] && printf readonly || printf rw)")
+}
+normalize_host_session_bus() {
+  # Rootless Podman/crun may use sd-bus to reach the host's systemd user
+  # manager. A stale or noncanonical address inherited from the login shell
+  # can make container start fail before any container-side D-Bus configuration
+  # takes effect. Fix only this script's environment and child processes.
+  local runtime_dir="${XDG_RUNTIME_DIR:-}" canonical
+  [[ -n "$runtime_dir" && -S "$runtime_dir/bus" ]] || return 0
+  canonical="unix:path=$runtime_dir/bus"
+  if [[ "${DBUS_SESSION_BUS_ADDRESS:-}" != "$canonical" ]]; then
+    export DBUS_SESSION_BUS_ADDRESS="$canonical"
+  fi
+}
+detect_integrations() {
+  local socket='' wd='' rt=''
+  AGENT_SOCKET='' WAYLAND_SOCKET='' DBUS_SOCKET='' AUDIO_SOCKET='' OPEN_DIRECTORY=''
+  if [[ "$HOST_OPEN" == true ]]; then
+    [[ -n "${XDG_RUNTIME_DIR:-}" ]] || die 'host_open requires XDG_RUNTIME_DIR'
+    install_host_open
+    OPEN_DIRECTORY="$XDG_RUNTIME_DIR/boxkit-open"
+    mkdir -p -- "$OPEN_DIRECTORY"
+    chmod 700 -- "$OPEN_DIRECTORY"
+    [[ -S "$OPEN_DIRECTORY/xdg-open.sock" ]] || warn 'host opener not running; start boxkit-open.service on the host'
+  fi
+  if [[ "$SSH_AGENT" == true ]]; then
+    socket="${BOX_SSH_AGENT_SOCKET:-${SSH_AUTH_SOCK:-}}"
+    if [[ -n "$socket" && -S "$socket" ]]; then
+      AGENT_SOCKET="$(readlink -f -- "$socket")"
+    else
+      warn "SSH agent unavailable; forwarding disabled for this container instance"
+    fi
+  fi
+  if [[ "$WAYLAND" == true ]]; then
+    wd="${WAYLAND_DISPLAY:-}"
+    rt="${XDG_RUNTIME_DIR:-}"
+    if [[ "$wd" == /* ]]; then socket="$wd"; else socket="$rt/$wd"; fi
+    [[ -n "$wd" && -S "$socket" ]] || die "Wayland enabled but socket unavailable: $socket"
+    WAYLAND_SOCKET="$(readlink -f -- "$socket")"
+  fi
+  if [[ "$AUDIO" == true ]]; then
+    # PipeWire's pipewire-pulse and PulseAudio both expose this native socket.
+    socket="${XDG_RUNTIME_DIR:-}/pulse/native"
+    if [[ -n "${XDG_RUNTIME_DIR:-}" && -S "$socket" ]]; then
+      AUDIO_SOCKET="$(readlink -f -- "$socket")"
+    else
+      warn "PulseAudio-compatible socket unavailable; audio integration disabled for this container instance"
+    fi
+  fi
+  if [[ "$DBUS_SESSION" == true ]]; then
+    # The session bus usually lives in the host XDG runtime directory. An
+    # explicit unix:path= address may override that location.
+    local bus="${XDG_RUNTIME_DIR:-}/bus" address="${DBUS_SESSION_BUS_ADDRESS:-}"
+    if [[ "$address" == unix:path=* ]]; then
+      local candidate="${address#unix:path=}"
+      candidate="${candidate%%,*}"
+      if [[ "$candidate" == /* && -S "$candidate" ]]; then bus="$candidate"; fi
+    fi
+    if [[ -S "$bus" ]]; then
+      DBUS_SOCKET="$(readlink -f -- "$bus")"
+    else
+      warn "session D-Bus socket unavailable; D-Bus integration disabled for this container instance"
+    fi
+  fi
+}
+# Mount-source paths and configuration determine the immutable Podman create spec.
+# A socket inode is runtime state: Podman rebinds it at each container start.
+config_fingerprint() {
+  { cat "$ROOT/boxkit.ini"
+    printf '\n%s\n%s\n%s\n%s\n%s\n' "$AGENT_SOCKET" "$WAYLAND_SOCKET" "$DBUS_SOCKET" "$AUDIO_SOCKET" "$OPEN_DIRECTORY"
+  } | sha256sum | awk '{print $1}'
+}
+socket_fingerprint() {
+  local path
+  {
+    for path in "$AGENT_SOCKET" "$WAYLAND_SOCKET" "$DBUS_SOCKET" "$AUDIO_SOCKET"; do
+      if [[ -n "$path" ]]; then stat -Lc '%d:%i' -- "$path"; fi
+    done
+  } | sha256sum | awk '{print $1}'
+}
+# Older generated scripts persisted only a combined fingerprint. Accept a
+# matching legacy state without recreation; mismatches cannot safely distinguish
+# an old config change from a socket replacement.
+legacy_fingerprint() {
+  local path
+  { cat "$ROOT/boxkit.ini"
+    printf '\n%s\n%s\n%s\n%s\n%s\n' "$AGENT_SOCKET" "$WAYLAND_SOCKET" "$DBUS_SOCKET" "$AUDIO_SOCKET" "$OPEN_DIRECTORY"
+    for path in "$AGENT_SOCKET" "$WAYLAND_SOCKET" "$DBUS_SOCKET" "$AUDIO_SOCKET"; do
+      if [[ -n "$path" ]]; then stat -Lc '%d:%i' -- "$path"; fi
+    done
+  } | sha256sum | awk '{print $1}'
+}
+save_fingerprints() {
+  config_fingerprint > "$STATE_DIR/config-fingerprint"
+  socket_fingerprint > "$STATE_DIR/socket-fingerprint"
+  rm -f -- "$STATE_DIR/runtime-fingerprint"
+}
+container_id() {
+  podman container inspect --format '{{.Id}}' "$NAME" 2>/dev/null || :
+}
+container_running() {
+  [[ "$(podman container inspect --format '{{.State.Running}}' "$NAME" 2>/dev/null || :)" == true ]]
+}
+make_container() {
+  local item mapping source destination mode proto hostport containerport port extra
+  local -a args=(
+    create --name "$NAME" --label io.boxkit.managed=true
+    --userns=keep-id --user "$(id -u):$(id -g)"
+    --workdir /workspace
+    --env HOME=/home/dev
+    --env SHELL=/bin/bash
+    --env "BOXKIT_NAME=${BOXKIT_NAME:-$NAME}"
+    --env XDG_CONFIG_HOME=/home/dev/.config
+    --env XDG_CACHE_HOME=/home/dev/.cache
+    --env XDG_DATA_HOME=/home/dev/.local/share
+    --env XDG_STATE_HOME=/home/dev/.local/state
+    # sudo needs setuid elevation inside the rootless user namespace.
+    --mount "type=bind,src=$ROOT,dst=/workspace,rw"
+    --mount "type=bind,src=$LOCAL_HOME,dst=/home/dev,rw"
+  )
+  local -a MOUNT_ARGS=()
+  for item in "${MOUNTS[@]}"; do validate_mount "$item"; done
+  args+=("${MOUNT_ARGS[@]}")
+  case "$NETWORK" in
+    none) args+=(--network none);;
+    host) args+=(--network host);;
+  esac
+  for port in "${PORTS[@]}"; do
+    [[ "$NETWORK" == private ]] || die "ports require network.mode=private"
+    [[ "$port" =~ ^[0-9]+:[0-9]+$ ]] || die "publish must be host-port:container-port"
+    args+=(-p "127.0.0.1:$port")
+  done
+  if [[ -n "$OPEN_DIRECTORY" ]]; then
+    args+=(--mount "type=bind,src=$OPEN_DIRECTORY,dst=/home/dev/.boxkit-runtime/open,readonly"
+           --env BOXKIT_OPEN_SOCKET=/home/dev/.boxkit-runtime/open/xdg-open.sock
+           --env "BOXKIT_HOST_WORKSPACE=$ROOT"
+           --env "BOXKIT_HOST_HOME=$LOCAL_HOME")
+  fi
+  if [[ -n "$AGENT_SOCKET" ]]; then
+    args+=(--mount "type=bind,src=$AGENT_SOCKET,dst=/home/dev/.boxkit-runtime/ssh-agent.sock,rw"
+           --env SSH_AUTH_SOCK=/home/dev/.boxkit-runtime/ssh-agent.sock)
+  fi
+  if [[ -n "$WAYLAND_SOCKET" ]]; then
+    args+=(--mount "type=bind,src=$WAYLAND_SOCKET,dst=/home/dev/.boxkit-runtime/wayland-0,rw"
+           --env WAYLAND_DISPLAY=wayland-0)
+  fi
+  if [[ -n "$AUDIO_SOCKET" ]]; then
+    args+=(--mount "type=bind,src=$AUDIO_SOCKET,dst=/home/dev/.boxkit-runtime/pulse/native,rw"
+           --env PULSE_SERVER=unix:/home/dev/.boxkit-runtime/pulse/native)
+  fi
+  if [[ -n "$DBUS_SOCKET" ]]; then
+    args+=(--mount "type=bind,src=$DBUS_SOCKET,dst=/home/dev/.boxkit-runtime/bus,rw"
+           --env DBUS_SESSION_BUS_ADDRESS=unix:path=/home/dev/.boxkit-runtime/bus)
+  else
+    # Never leave a stale host address pointing to an inaccessible socket.
+    args+=(--env DBUS_SESSION_BUS_ADDRESS=)
+  fi
+  if [[ -n "$WAYLAND_SOCKET" || -n "$DBUS_SOCKET" || -n "$AUDIO_SOCKET" ]]; then
+    args+=(--env XDG_RUNTIME_DIR=/home/dev/.boxkit-runtime)
+  fi
+  # Engine-specific escape hatch; applied at creation, before image/command.
+  # A changed argument changes the config fingerprint and requires recreation.
+  args+=("${CREATE_ARGS[@]}")
+  if [[ "$GPU" == true ]]; then
+    [[ -d /dev/dri ]] || die "GPU enabled but /dev/dri missing"
+    args+=(--device /dev/dri:/dev/dri --group-add keep-groups)
+  fi
+  podman "${args[@]}" --entrypoint /bin/sh "$IMAGE" -c 'while :; do sleep 3600; done' >/dev/null
+  save_fingerprints
+}
+ensure_container() {
+  local recreate="$1" restart_sockets="${2:-false}" id actual expected current_socket previous_socket answer
+  detect_integrations
+  expected="$(config_fingerprint)"
+  current_socket="$(socket_fingerprint)"
+  id="$(container_id)"
+  if [[ "$recreate" == true && -n "$id" ]]; then
+    podman rm -f "$NAME" >/dev/null
+    id=''
+  fi
+  if [[ -n "$id" ]]; then
+    if [[ ! -f "$STATE_DIR/config-fingerprint" ]]; then
+      # One-time upgrade from the legacy combined fingerprint. If the old
+      # fingerprint differs, an old configuration change cannot be excluded.
+      actual="$(cat "$STATE_DIR/runtime-fingerprint" 2>/dev/null || :)"
+      [[ -n "$actual" && "$actual" == "$(legacy_fingerprint)" ]] ||
+        die "legacy container configuration or socket changed; run './box enter -r' to recreate (HOME preserved)"
+      save_fingerprints
+    fi
+    actual="$(cat "$STATE_DIR/config-fingerprint" 2>/dev/null || :)"
+    [[ "$actual" == "$expected" ]] ||
+      die "container configuration or socket path changed; run './box enter -r' to recreate (HOME preserved)"
+    previous_socket="$(cat "$STATE_DIR/socket-fingerprint" 2>/dev/null || :)"
+    if container_running; then
+      if [[ "$previous_socket" != "$current_socket" ]]; then
+        if [[ "$restart_sockets" != true ]]; then
+          [[ -t 0 ]] ||
+            die "host socket inode changed while container is running; use './box enter --restart-sockets' to stop and remount without recreation"
+          printf '%s\n' 'boxkit: host socket inode changed while container is running.' >&2
+          printf '%s' 'Restart container to remount sockets? Running processes will terminate; container filesystem is preserved. [y/N] ' >&2
+          if ! IFS= read -r answer || [[ "$answer" != y && "$answer" != Y && "$answer" != yes && "$answer" != YES ]]; then
+            die "socket restart cancelled; container left running"
+          fi
+        fi
+        warn "host socket inode changed; stopping container to remount (running processes will terminate)"
+        podman stop "$NAME" >/dev/null
+      else
+        return 0
+      fi
+    fi
+  else
+    make_container
+  fi
+  # Starting a stopped container recreates its file bind mounts at current
+  # paths, so changed socket inodes do not require container recreation.
+  podman start "$NAME" >/dev/null
+  socket_fingerprint > "$STATE_DIR/socket-fingerprint"
+}
+bootstrap_packages() {
+  local bootstrap
+  bootstrap='set -e
+if command -v apt-get >/dev/null 2>&1; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq bash bash-completion git curl ca-certificates openssh-client sudo python3 "$@"
+elif command -v apk >/dev/null 2>&1; then
+  apk add --no-cache bash bash-completion git curl ca-certificates openssh-client sudo "$@"
+elif command -v dnf >/dev/null 2>&1; then
+  dnf install -y bash bash-completion git curl ca-certificates openssh-clients sudo python3 "$@"
+elif command -v pacman >/dev/null 2>&1; then
+  # Synchronize the whole Arch system before installing packages; -Sy alone
+  # creates unsupported partial upgrades against an older image.
+  pacman -Syu --noconfirm --needed bash bash-completion git curl ca-certificates openssh sudo python libnotify libpulse "$@"
+else
+  echo "Unsupported image package manager; supply bash git curl and ssh manually" >&2
+  exit 1
+fi'
+  podman exec --user 0 "$NAME" /bin/sh -c "$bootstrap" boxkit-bootstrap "${PACKAGES[@]}"
+  local account_setup
+  account_setup='set -e
+uid="$1"
+gid="$2"
+if ! grep -q "^[^:]*:[^:]*:$gid:" /etc/group; then
+  printf "boxdev:x:%s:\\n" "$gid" >> /etc/group
+fi
+if ! grep -q "^[^:]*:[^:]*:$uid:" /etc/passwd; then
+  printf "boxdev:x:%s:%s::/home/dev:/bin/bash\\n" "$uid" "$gid" >> /etc/passwd
+fi
+username=""
+while IFS=: read -r name _ entry_uid _; do
+  if [ "$entry_uid" = "$uid" ]; then username="$name"; break; fi
+done < /etc/passwd
+[ -n "$username" ] || { echo "boxkit: cannot resolve container user" >&2; exit 1; }
+# Only grant passwordless sudo to the mapped development user.
+case "$username" in
+  *[!a-zA-Z0-9_-]*|"") echo "boxkit: unsafe container user name" >&2; exit 1 ;;
+esac
+mkdir -p /etc/sudoers.d
+printf "%s ALL=(ALL) NOPASSWD: ALL\\n" "$username" > /etc/sudoers.d/boxkit
+chmod 0440 /etc/sudoers.d/boxkit
+'
+  podman exec --user 0 "$NAME" /bin/sh -c "$account_setup" boxkit-account "$(id -u)" "$(id -g)"
+}
+generate_bashrc_preset() {
+  local rc=/home/dev/.bashrc
+  # Preserve existing user configuration, including GHCup additions.
+  [[ ! -e "$rc" && ! -L "$rc" ]] || return 0
+  cat > "$rc" <<'RC'
+# Development shell preset generated by boxkit.
+export PATH="$HOME/.local/bin:$PATH"
+export BOX_INITIALIZED=1
+case $- in *i*) ;; *) return ;; esac
+
+alias l='ls -CF'
+alias la='ls -A'
+alias ll='ls -alF'
+if command -v nvim >/dev/null 2>&1; then
+  alias vim='nvim'
+fi
+
+for completion in \
+  /usr/share/bash-completion/bash_completion \
+  /usr/share/git/completion/git-completion.bash \
+  /usr/share/git/completion/git-prompt.sh; do
+  [[ -f "$completion" ]] && source "$completion"
+done
+
+if command -v mise >/dev/null 2>&1; then
+  eval "$(mise activate bash)"
+fi
+
+if command -v rg >/dev/null 2>&1; then
+  export FZF_DEFAULT_COMMAND='rg --files --no-ignore --hidden --follow -g "!{.git,node_modules}/*" 2>/dev/null'
+  export FZF_CTRL_T_COMMAND="$FZF_DEFAULT_COMMAND"
+fi
+export FZF_DEFAULT_OPTS="
+--reverse
+--extended
+--multi
+--inline-info
+--prompt='fzf>'
+--ansi
+--preview='cat {}'
+--bind='ctrl-f:page-down,ctrl-b:page-up,ctrl-a:first,ctrl-z:last'
+--color='bg:#000000,fg:#ffffff,bg+:#c0c0c0,fg+:#ffffff,hl:#99ccff,hl+:#3399ff'
+"
+if command -v nvim >/dev/null 2>&1; then
+  FZF_DEFAULT_OPTS+="
+--bind='ctrl-v:become(nvim {})'"
+fi
+if command -v fzf >/dev/null 2>&1; then
+  eval "$(fzf --bash)"
+fi
+
+export GIT_PS1_SHOWCOLORHINTS=true
+git_prompt=''
+if declare -F __git_ps1 >/dev/null 2>&1; then
+  git_prompt='$(__git_ps1 " (%s)")'
+fi
+box_name="${BOXKIT_NAME:-${HOSTNAME:-box}}"
+PS1='\w'"$git_prompt"' -  : \[\e[33m\]'"$box_name"'\[\e[0m\]\n\$ '
+RC
+}
+init_inside() {
+  local marker=/workspace/.boxkit/state/initialized setup=/workspace/box_setup.sh
+  local instance="${BOX_CONTAINER_INSTANCE:-}" provisioner="${BOX_PROVISIONER:-none}"
+  [[ -n "$instance" ]] || die "missing BOX_CONTAINER_INSTANCE"
+  case "$provisioner" in
+    none) ;;
+    mi)
+      if [[ -n "${MI_REPO_PATH:-}" ]]; then
+        [[ -f "$MI_REPO_PATH/mi" ]] || die "MI_REPO_PATH is not accessible inside the container"
+        MI_PROFILE=container MI_PRESET="${BOX_MI_PRESET:-$MI_CONFIG_PRESET}" bash "$MI_REPO_PATH/mi" deploy
+      else
+        local temp
+        temp="$(mktemp)"
+        curl -fsSL "${BOX_MI_SETUP_URL:-https://raw.githubusercontent.com/mtwtkman/mi/main/setup}" -o "$temp" || { rm -f "$temp"; return 1; }
+        MI_PROFILE=container MI_PRESET="${BOX_MI_PRESET:-$MI_CONFIG_PRESET}" bash "$temp" || { rm -f "$temp"; return 1; }
+        rm -f "$temp"
+      fi
+      ;;
+    *) die "unsupported BOX_PROVISIONER: $provisioner";;
+  esac
+  generate_bashrc_preset
+  # Run user-defined first-initialization hooks (not on every shell entry).
+  # Each hook has its own process. Persistent environment belongs in
+  # container creation flags, not "export" in a setup hook.
+  local hook
+  for hook in "${HOOKS[@]}"; do
+    (cd /workspace && bash -c "$hook")
+  done
+  if [[ -e "$setup" || -L "$setup" ]]; then
+    [[ -f "$setup" ]] || die "invalid box_setup.sh"
+    (cd /workspace && bash "$setup")
+  fi
+  printf '%s\n' "$instance" > "$marker"
+}
+initialize_if_needed() {
+  local id marker="$STATE_DIR/initialized" provisioner answer
+  id="$(container_id)"
+  [[ -n "$id" ]] || die "container missing"
+  if [[ -f "$marker" && "$(cat "$marker")" == "$id" ]]; then return; fi
+  provisioner="${BOX_PROVISIONER:-}"
+  if [[ -z "$provisioner" ]]; then
+    [[ -t 0 ]] || die "first enter requires BOX_PROVISIONER=mi|none without a terminal"
+    printf 'Provision this container with Mi? [y/N] ' >&2
+    IFS= read -r answer
+    if [[ "$answer" == y || "$answer" == Y ]]; then provisioner=mi; else provisioner=none; fi
+  fi
+  [[ "$provisioner" == mi || "$provisioner" == none ]] || die "invalid BOX_PROVISIONER"
+  bootstrap_packages
+  # Never mark initialization complete on failure.
+  podman exec --user "$(id -u):$(id -g)" \
+    --env "BOX_CONTAINER_INSTANCE=$id" --env "BOX_PROVISIONER=$provisioner" \
+    --env "BOX_MI_PRESET=${BOX_MI_PRESET:-$MI_CONFIG_PRESET}" \
+    --env "MI_REPO_PATH=${MI_REPO_PATH:-}" \
+    --env "BOX_MI_SETUP_URL=${BOX_MI_SETUP_URL:-}" \
+    "$NAME" /bin/bash /workspace/box _init
+  [[ -f "$marker" && "$(cat "$marker")" == "$id" ]] || die "container initialization incomplete"
+}
+terminal_env_args() {
+  # Forward the active terminal session on each invocation, not at container
+  # creation: entering from inside/outside tmux may change TERM and COLORTERM.
+  # Only pass variables defined on the host (including explicitly empty ones).
+  TERMINAL_ENV_ARGS=()
+  local name
+  for name in TERM COLORTERM NO_COLOR CLICOLOR CLICOLOR_FORCE LS_COLORS; do
+    if [[ ${!name+x} ]]; then
+      TERMINAL_ENV_ARGS+=(--env "$name=${!name}")
+    fi
+  done
+}
+main() {
+  local command="${1:-}" recreate=false workdir=/workspace requested_workdir=''
+  local workdir_provided=false restart_sockets=false
+  if [[ "$command" == init ]]; then
+    [[ "$#" -eq 1 ]] || die "usage: boxkit init"
+    create_default "$PWD"
+    return
+  fi
+  case "$command" in
+    -h|--help|'') usage; return;;
+  esac
+  if [[ "$command" == host-open-uninstall ]]; then
+    [[ "$#" -eq 1 ]] || die "usage: boxkit host-open-uninstall"
+    uninstall_host_open
+    return
+  fi
+  ROOT="$(project_dir)"
+  HOST_HOME="$HOME"
+  if [[ "$command" == _init ]]; then load_config; init_inside; return; fi
+  normalize_host_session_bus
+  load_config
+  need podman
+  case "$command" in
+    enter|e)
+      shift
+      while (( $# )); do
+        case "$1" in
+          -r) recreate=true; shift;;
+          --restart-sockets) restart_sockets=true; shift;;
+          --workdir)
+            (( $# >= 2 )) || die 'usage: ./box enter [-r|--restart-sockets] [--workdir PATH]'
+            [[ "$workdir_provided" == false ]] || die 'duplicate --workdir'
+            requested_workdir="$2"
+            workdir_provided=true
+            shift 2;;
+          --workdir=*)
+            [[ "$workdir_provided" == false ]] || die 'duplicate --workdir'
+            requested_workdir="${1#--workdir=}"
+            workdir_provided=true
+            shift;;
+          *) die 'usage: ./box enter [-r|--restart-sockets] [--workdir PATH]';;
+        esac
+      done
+      if [[ "$workdir_provided" == true ]]; then
+        [[ "$requested_workdir" == /* ]] || die '--workdir requires an absolute path'
+      fi
+      [[ "$recreate" != true || "$restart_sockets" != true ]] || die "-r and --restart-sockets are mutually exclusive"
+      ensure_container "$recreate" "$restart_sockets"
+      initialize_if_needed
+      install_host_open_client
+      if [[ "$workdir_provided" == true ]]; then
+        # Check inside the container: host paths and symlinks may not map 1:1.
+        if podman exec --user "$(id -u):$(id -g)" "$NAME" /usr/bin/test -d "$requested_workdir"; then
+          workdir="$requested_workdir"
+        else
+          warn "directory unavailable inside container: $requested_workdir; using /workspace"
+        fi
+      fi
+      terminal_env_args
+      exec podman exec -it --user "$(id -u):$(id -g)" --workdir "$workdir" --env SHELL=/bin/bash "${TERMINAL_ENV_ARGS[@]}" "$NAME" /bin/bash -i
+      ;;
+    exec)
+      shift
+      [[ "$#" -gt 0 ]] || die "usage: ./box exec COMMAND..."
+      container_running || die "container not running; use ./box enter"
+      local -a tty_opts=(-i)
+      if [[ -t 0 && -t 1 ]]; then tty_opts+=(-t); fi
+      terminal_env_args
+      exec podman exec "${tty_opts[@]}" --user "$(id -u):$(id -g)" "${TERMINAL_ENV_ARGS[@]}" "$NAME" "$@"
+      ;;
+    stop|s)
+      if [[ -n "$(container_id)" ]] && container_running; then podman stop "$NAME"; fi
+      ;;
+    rm)
+      if [[ -n "$(container_id)" ]]; then podman rm -f "$NAME"; fi
+      ;;
+    list|ls)
+      podman ps -a --filter label=io.boxkit.managed=true --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'
+      ;;
+    *) die "unknown command $command";;
+  esac
+}
+main "$@"
