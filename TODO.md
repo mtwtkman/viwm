@@ -8,8 +8,9 @@ Track implementation in issue #2 until native MVP; use separate issues for later
 - [x] Select connected output, compatible CRTC and preferred mode (merged; hardware validation pending).
 - [x] Initialize DRM device with atomic/legacy KMS fallback (merged; hardware validation pending).
 - [x] Initialize GBM/EGL/GLES (merged; hardware validation pending).
-- [ ] Initialize DRM surface and scanout buffer (current increment).
-- [ ] Render and present a frame; handle session pause/resume.
+- [x] Initialize DRM surface and scanout buffer (merged; hardware validation pending).
+- [ ] Render and present a test frame (current increment).
+- [ ] Handle session pause/resume.
 - [ ] Native libinput, Wayland terminal interaction, X121e validation.
 - [ ] Modal binary split layout, tab pages, toolbar and command palette.
 - [ ] Session startup script (external processes only).
