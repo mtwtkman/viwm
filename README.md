@@ -5,3 +5,13 @@ A minimal, modal Wayland compositor inspired by Vim, written in Rust using Smith
 Customize by editing source and rebuilding. No plugin system or runtime configuration framework.
 
 Status: early development; not yet usable.
+
+## Nested smoke test
+
+Install Rust, Wayland, EGL/GLES and xkbcommon development libraries, and foot. From an existing Wayland session run:
+
+```sh
+cargo run --release -- -c foot
+```
+
+Check terminal rendering, typing, pointer clicks and scrolling. Close the host window to exit. This is a temporary baseline adapted from Smithay v0.7.0 Smallvil (MIT; see LICENSE-SMITHAY). It still uses the upstream floating grabs and continuous redraw; neither is the intended production design. Native DRM and modal tiling are not implemented yet.
