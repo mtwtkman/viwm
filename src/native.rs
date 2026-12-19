@@ -2,9 +2,10 @@ use smithay::backend::{
     session::{libseat::LibSeatSession, Session},
     udev::UdevBackend,
 };
+use smithay::reexports::rustix::fs::OFlags;
 
 pub fn probe() -> Result<(), Box<dyn std::error::Error>> {
-    let (session, _notifier) = LibSeatSession::new()?;
+    let (mut session, _notifier) = LibSeatSession::new()?;
     let seat = session.seat();
     let udev = UdevBackend::new(&seat)?;
     println!("Seat: {seat} (active: {})", session.is_active());
@@ -21,6 +22,12 @@ pub fn probe() -> Result<(), Box<dyn std::error::Error>> {
 
     for (id, path) in devices {
         println!("DRM device {id}: {}", path.display());
+        let fd = session.open(
+            path,
+            OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
+        )?;
+        session.close(fd)?;
+        println!("  Device access verified");
     }
 
     Ok(())

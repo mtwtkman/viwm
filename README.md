@@ -24,6 +24,7 @@ From a local TTY with a working libseat provider, run:
 cargo run --release -- --native-probe
 ```
 
-This opens a seat, lists its DRM devices and exits. It does not open DRM
-nodes, modeset, start a compositor or launch a client. A missing DRM device
-or session initialization failure returns a nonzero exit status.
+This opens a seat, lists its DRM devices, verifies access by opening and
+closing each node through libseat, and exits. It does not modeset, start a
+compositor or launch a client. Missing devices, session initialization or
+device access failures return a nonzero exit status.
