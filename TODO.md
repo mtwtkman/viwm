@@ -4,8 +4,9 @@ Track implementation in issue #2 until native MVP; use separate issues for later
 
 - [x] Nested compositor smoke test (maintainer report).
 - [x] Native dependencies, seat discovery, DRM access.
-- [ ] KMS resource inspection (current increment).
-- [ ] Select connected output, compatible CRTC and preferred mode; support legacy KMS fallback.
+- [x] KMS resource inspection (merged; hardware validation pending).
+- [ ] Select connected output, compatible CRTC and preferred mode (current increment).
+- [ ] Initialize DRM device with atomic/legacy KMS fallback.
 - [ ] Initialize DRM/GBM/EGL, render and present a frame; handle session pause/resume.
 - [ ] Native libinput, Wayland terminal interaction, X121e validation.
 - [ ] Modal binary split layout, tab pages, toolbar and command palette.

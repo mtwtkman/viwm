@@ -24,8 +24,8 @@ From a local TTY with a working libseat provider, run:
 cargo run --release -- --native-probe
 ```
 
-This opens a seat, lists its DRM devices, verifies access by opening and
-closing each node through libseat, reports KMS connectors, modes and CRTCs,
-and exits. It does not modeset, start a
-compositor or launch a client. Missing devices, session initialization or
-device access failures return a nonzero exit status.
+This opens a seat, inspects DRM devices through libseat, and selects the first
+connected output with a compatible CRTC and mode, preferring the advertised
+preferred mode. It closes the device before exiting. It does not modeset,
+start a compositor or launch a client. Missing compatible outputs or device
+access failures return a nonzero exit status.
