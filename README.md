@@ -15,3 +15,15 @@ cargo run --release -- -c foot
 ```
 
 Check terminal rendering, typing, pointer clicks and scrolling. Close the host window to exit. This is a temporary baseline adapted from Smithay v0.7.0 Smallvil (MIT; see LICENSE-SMITHAY). It still uses the upstream floating grabs and continuous redraw; neither is the intended production design. Native DRM and modal tiling are not implemented yet.
+
+## Native seat probe
+
+From a local TTY with a working libseat provider, run:
+
+```sh
+cargo run --release -- --native-probe
+```
+
+This opens a seat, lists its DRM devices and exits. It does not open DRM
+nodes, modeset, start a compositor or launch a client. A missing DRM device
+or session initialization failure returns a nonzero exit status.
