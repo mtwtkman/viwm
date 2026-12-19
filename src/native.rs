@@ -1,4 +1,5 @@
 use smithay::backend::{
+    drm::{DrmDevice, DrmDeviceFd},
     session::{libseat::LibSeatSession, Session},
     udev::UdevBackend,
 };
@@ -9,6 +10,7 @@ use smithay::reexports::{
     },
     rustix::fs::OFlags,
 };
+use smithay::utils::DeviceFd;
 use std::os::fd::{AsFd, BorrowedFd};
 
 struct ProbeDevice<'a>(BorrowedFd<'a>);
@@ -81,8 +83,19 @@ pub fn probe() -> Result<(), Box<dyn std::error::Error>> {
             OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
         )?;
         let result = select_output(&ProbeDevice(fd.as_fd()));
+        let initialized = match result {
+            Ok(Some(output)) => (|| -> Result<_, Box<dyn std::error::Error>> {
+                // Keep the original descriptor for libseat's explicit close.
+                let drm_fd = DrmDeviceFd::new(DeviceFd::from(fd.try_clone()?));
+                let (drm, _drm_notifier) = DrmDevice::new(drm_fd, false)?;
+                println!("  Atomic KMS: {}", drm.is_atomic());
+                Ok(Some(output))
+            })(),
+            Ok(None) => Ok(None),
+            Err(err) => Err(err.into()),
+        };
         session.close(fd)?;
-        if let Some((connector, crtc, mode)) = result? {
+        if let Some((connector, crtc, mode)) = initialized? {
             println!("Selected output: {connector:?}, CRTC: {crtc:?}, mode: {mode:?}");
             return Ok(());
         }
