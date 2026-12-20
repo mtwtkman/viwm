@@ -16,7 +16,8 @@ Track implementation in issue #2 until native MVP; use separate issues for later
 - [x] Single-output binary tiling: split focused tile, reflow on resize, and expand siblings on close (nested test).
 - [x] Normal/Insert switch and directional h/j/k/l focus (nested test).
 - [x] One-shot v/s split direction override (nested test).
-- [ ] Modal move/resize, tab pages, toolbar and command palette.
+- [x] Directional tile swaps in Normal mode (nested test).
+- [ ] Modal resize, tab pages, toolbar and command palette.
 - [ ] Session startup script (external processes only).
 - [ ] ext-session-lock-v1 and ext-idle-notify-v1; invoke swaylock, use swayidle and elogind; fail closed on locker crash. Required before daily use.
 - [ ] Compare resource use with river+kwm+fuzzel; assess remaining compatibility scope.

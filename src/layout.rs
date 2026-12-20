@@ -152,6 +152,19 @@ impl<T: Clone + PartialEq> Layout<T> {
         *self = std::mem::replace(self, Self::Empty).without(item);
     }
 
+    // Both tiles are selected from this layout's current placements.
+    pub(crate) fn swap_leaves(&mut self, a: &T, b: &T) {
+        match self {
+            Self::Leaf(item) if item == a => *item = b.clone(),
+            Self::Leaf(item) if item == b => *item = a.clone(),
+            Self::Split { first, second, .. } => {
+                first.swap_leaves(a, b);
+                second.swap_leaves(a, b);
+            }
+            _ => (),
+        }
+    }
+
     fn without(self, item: &T) -> Self {
         match self {
             Self::Leaf(leaf) if &leaf == item => Self::Empty,
@@ -202,6 +215,24 @@ mod tests {
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> TileRect {
         TileRect::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn swapping_non_sibling_tiles_keeps_the_split_tree() {
+        let mut layout = Layout::Empty;
+        let bounds = rect(10, 20, 13, 9);
+        layout.insert(1, None, bounds, None);
+        layout.insert(2, Some(&1), bounds, None);
+        layout.insert(3, Some(&1), bounds, None);
+        layout.swap_leaves(&3, &2);
+        assert_eq!(
+            layout.placements(bounds),
+            vec![
+                (1, rect(10, 20, 6, 4)),
+                (2, rect(10, 24, 6, 5)),
+                (3, rect(16, 20, 7, 9)),
+            ]
+        );
     }
 
     #[test]
