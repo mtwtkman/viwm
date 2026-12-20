@@ -312,6 +312,9 @@ toolbar_restored() {
     toolbar_image "$1" && [[ $bar_hash == "$2" ]]
 }
 wait_for toolbar_image 202b43 title
+clock_width=$(xdotool getwindowgeometry --shell "$window" | sed -n 's/^WIDTH=//p')
+wait_for python3 "$pixel_helper" "$window" clock "$clock_width"
+printf 'Clock painted five HH:MM glyphs in the toolbar right rail.\n'
 insert_bar=$bar_hash
 xdotool key Super_L+Escape
 wait_for toolbar_changed 314533 "$insert_bar"

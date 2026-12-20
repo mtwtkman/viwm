@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
 use font8x8::{UnicodeFonts, BASIC_FONTS};
 use smithay::{
     backend::{
@@ -18,6 +20,28 @@ use smithay::{
 use crate::{input::InputMode, ViWm};
 
 const HEIGHT: i32 = 24;
+const CLOCK_MIN_WIDTH: i32 = 256;
+const CLOCK_STRIP: i32 = 48;
+const MINUTE: Duration = Duration::from_secs(60);
+
+fn minute_remainder(elapsed: Duration) -> Duration {
+    Duration::new(elapsed.as_secs() % MINUTE.as_secs(), elapsed.subsec_nanos())
+}
+
+fn local_clock(seconds: u64) -> String {
+    let Ok(seconds) = libc::time_t::try_from(seconds) else {
+        return String::new();
+    };
+    let mut time = std::mem::MaybeUninit::<libc::tm>::uninit();
+    // localtime_r writes only to our own tm; it initializes it on success.
+    unsafe {
+        if libc::localtime_r(&seconds, time.as_mut_ptr()).is_null() {
+            return String::new();
+        }
+        let time = time.assume_init();
+        format!("{:02}:{:02}", time.tm_hour, time.tm_min)
+    }
+}
 const INSERT: [u8; 4] = [0x20, 0x2b, 0x43, 0xff];
 const NORMAL: [u8; 4] = [0x31, 0x45, 0x33, 0xff];
 const TEXT: [u8; 4] = [0xef, 0xf2, 0xf6, 0xff];
@@ -68,7 +92,12 @@ impl Status {
             InputMode::Normal => "NORMAL",
         };
         let mut label = format!("{mode}   TAB {}/{}", self.active_tab + 1, self.tabs);
-        let columns = self.width.saturating_sub(8).max(0) as usize / 8;
+        let right_reserve = if self.width >= CLOCK_MIN_WIDTH {
+            CLOCK_STRIP + 8
+        } else {
+            0
+        };
+        let columns = self.width.saturating_sub(8 + right_reserve).max(0) as usize / 8;
         let room = columns.saturating_sub(label.len() + 3);
         if !title.is_empty() && room > 0 {
             label.push_str(" | ");
@@ -82,17 +111,35 @@ impl Status {
         label
     }
 
-    fn paint(self, pixels: &mut [u8], title: &str) {
-        let background = match self.mode {
+    fn background(self) -> [u8; 4] {
+        match self.mode {
             InputMode::Insert => INSERT,
             InputMode::Normal => NORMAL,
-        };
-        for pixel in pixels.chunks_exact_mut(4) {
-            pixel.copy_from_slice(&background);
         }
+    }
+
+    fn paint(self, pixels: &mut [u8], title: &str) {
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&self.background());
+        }
+        self.paint_text(pixels, 8, &self.label(title));
+    }
+
+    fn paint_clock(self, pixels: &mut [u8], clock: &str) -> Rectangle<i32, smithay::utils::Buffer> {
+        let start = self.width - CLOCK_STRIP;
+        for row in pixels.chunks_exact_mut(self.width as usize * 4) {
+            for pixel in row[start as usize * 4..].chunks_exact_mut(4) {
+                pixel.copy_from_slice(&self.background());
+            }
+        }
+        self.paint_text(pixels, start as usize, clock);
+        Rectangle::new((start, 0).into(), (CLOCK_STRIP, HEIGHT).into())
+    }
+
+    fn paint_text(self, pixels: &mut [u8], start: usize, text: &str) {
         let width = self.width as usize;
-        for (column, c) in self.label(title).chars().enumerate() {
-            let x0 = 8 + column * 8;
+        for (column, c) in text.chars().enumerate() {
+            let x0 = start + column * 8;
             if x0 + 8 > width {
                 break;
             }
@@ -115,9 +162,39 @@ pub(crate) struct Toolbar {
     status: Option<Status>,
     title: String,
     buffer: Option<MemoryRenderBuffer>,
+    clock: Option<(u64, String)>,
+    clock_deadline: Option<Instant>,
 }
 
 impl Toolbar {
+    pub(crate) fn clock_deadline(&self) -> Option<Instant> {
+        self.clock_deadline
+    }
+
+    fn refresh_clock(&mut self, width: i32) -> bool {
+        if width < CLOCK_MIN_WIDTH {
+            self.clock_deadline = None;
+            return self.clock.take().is_some();
+        }
+        let now = Instant::now();
+        let epoch = SystemTime::now().duration_since(UNIX_EPOCH);
+        let Ok(epoch) = epoch else {
+            self.clock_deadline = Some(now + MINUTE);
+            return self.clock.take().is_some();
+        };
+        self.clock_deadline = Some(now + (MINUTE - minute_remainder(epoch)));
+        let minute = epoch.as_secs() / MINUTE.as_secs();
+        if self
+            .clock
+            .as_ref()
+            .is_some_and(|(previous, _)| *previous == minute)
+        {
+            return false;
+        }
+        self.clock = Some((minute, local_clock(epoch.as_secs())));
+        true
+    }
+
     pub(crate) fn element(
         &mut self,
         renderer: &mut GlesRenderer,
@@ -126,6 +203,7 @@ impl Toolbar {
         state: &ViWm,
     ) -> Result<Option<MemoryRenderBufferRenderElement<GlesRenderer>>, GlesError> {
         if width <= 0 || height(output_height) == 0 {
+            self.clock_deadline = None;
             return Ok(None);
         }
         let status = Status {
@@ -134,6 +212,7 @@ impl Toolbar {
             active_tab: state.active_tab,
             tabs: state.tabs.len(),
         };
+        let clock_changed = self.refresh_clock(width);
         let area = Rectangle::from_size((width, HEIGHT).into());
         let buffer = self.buffer.get_or_insert_with(|| {
             MemoryRenderBuffer::new(
@@ -144,7 +223,8 @@ impl Toolbar {
                 Some(vec![area]),
             )
         });
-        if Some(status) != self.status || self.title != state.focused_title {
+        let full_repaint = Some(status) != self.status || self.title != state.focused_title;
+        if full_repaint || clock_changed {
             let mut context = buffer.render();
             if self.status.is_some_and(|old| old.width != width) {
                 context.resize(area.size);
@@ -152,8 +232,17 @@ impl Toolbar {
             }
             context
                 .draw::<_, std::convert::Infallible>(|pixels| {
-                    status.paint(pixels, &state.focused_title);
-                    Ok(vec![area])
+                    if full_repaint {
+                        status.paint(pixels, &state.focused_title);
+                    }
+                    let clock_damage = (width >= CLOCK_MIN_WIDTH).then(|| {
+                        status.paint_clock(pixels, self.clock.as_ref().map_or("", |(_, text)| text))
+                    });
+                    Ok(if full_repaint {
+                        vec![area]
+                    } else {
+                        clock_damage.into_iter().collect()
+                    })
                 })
                 .unwrap();
             self.status = Some(status);
@@ -174,8 +263,9 @@ impl Toolbar {
 
 #[cfg(test)]
 mod tests {
-    use super::{display_title, height, Status, HEIGHT, INSERT, TEXT};
+    use super::{display_title, height, minute_remainder, Status, HEIGHT, INSERT, TEXT};
     use crate::input::InputMode;
+    use std::time::Duration;
 
     #[test]
     fn labels_use_one_based_tab_numbers_and_fit_a_clipped_output() {
@@ -192,6 +282,37 @@ mod tests {
         assert!(pixels.chunks_exact(4).any(|pixel| pixel == TEXT));
         assert_eq!(height(24), 0);
         assert_eq!(height(25), 24);
+    }
+
+    #[test]
+    fn minute_boundary_is_aligned_to_wall_time() {
+        assert_eq!(minute_remainder(Duration::from_secs(120)), Duration::ZERO);
+        assert_eq!(
+            minute_remainder(Duration::from_millis(119_750)),
+            Duration::from_millis(59_750)
+        );
+    }
+
+    #[test]
+    fn the_clock_updates_only_the_reserved_right_rail() {
+        let status = Status {
+            width: 256,
+            mode: InputMode::Insert,
+            active_tab: 0,
+            tabs: 1,
+        };
+        let title = "long title that should not overwrite the clock";
+        let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
+        status.paint(&mut pixels, title);
+        let before = pixels.clone();
+        let damage = status.paint_clock(&mut pixels, "23:59");
+        assert_eq!(damage.loc.x, 208);
+        assert_eq!(damage.size.w, 48);
+        let rail = 208 * 4;
+        for (row, old) in pixels.chunks_exact(1024).zip(before.chunks_exact(1024)) {
+            assert_eq!(row[..rail], old[..rail]);
+        }
+        assert_ne!(pixels, before);
     }
 
     #[test]
