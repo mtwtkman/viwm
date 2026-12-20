@@ -6,6 +6,7 @@ mod input;
 mod layout;
 mod native;
 mod state;
+mod toolbar;
 mod winit;
 
 use smithay::reexports::{

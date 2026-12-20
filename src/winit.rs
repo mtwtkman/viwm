@@ -3,7 +3,7 @@ use std::time::Duration;
 use smithay::{
     backend::{
         renderer::{
-            damage::OutputDamageTracker, element::surface::WaylandSurfaceRenderElement,
+            damage::OutputDamageTracker, element::memory::MemoryRenderBufferRenderElement,
             gles::GlesRenderer,
         },
         winit::{self, WinitEvent},
@@ -13,7 +13,7 @@ use smithay::{
     utils::{Rectangle, Transform},
 };
 
-use crate::{CalloopData, ViWm};
+use crate::{toolbar::Toolbar, CalloopData, ViWm};
 
 pub fn init_winit(
     event_loop: &mut EventLoop<CalloopData>,
@@ -50,6 +50,7 @@ pub fn init_winit(
     state.space.map_output(&output, (0, 0));
 
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
+    let mut toolbar = Toolbar::default();
 
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
 
@@ -79,9 +80,19 @@ pub fn init_winit(
 
                     {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
+                        let bar = toolbar
+                            .element(
+                                renderer,
+                                size.w,
+                                size.h,
+                                state.input_mode,
+                                state.active_tab,
+                                state.tabs.len(),
+                            )
+                            .unwrap();
                         smithay::desktop::space::render_output::<
                             _,
-                            WaylandSurfaceRenderElement<GlesRenderer>,
+                            MemoryRenderBufferRenderElement<GlesRenderer>,
                             _,
                             _,
                         >(
@@ -91,7 +102,7 @@ pub fn init_winit(
                             1.0,
                             0,
                             [&state.space],
-                            &[],
+                            bar.as_slice(),
                             &mut damage_tracker,
                             [0.1, 0.1, 0.1, 1.0],
                         )

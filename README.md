@@ -44,7 +44,11 @@ receives real nested motion, click, scroll and keyboard events. It also checks
 that opening a second client divides the first tile, modal keys move focus
 or swap and resize tiles without leaking to either client, closing the client fills the output again,
 an explicit split direction only applies once, and tab pages keep separate
-layouts and focus even when a hidden client exits.
+layouts and focus even when a hidden client exits. The 24-pixel top bar
+shows **INSERT** or **NORMAL** and the active tab out of the total on both
+windowed and native sessions. Its texture is updated only if the mode, tab
+status, or output width changes. The nested test also uses Python 3 and
+libX11 to check the bar in the rendered window, not just the tiling geometry.
 It does not exercise native libinput/DRM, the native quit key, or display-state restoration.
 
 ## Native seat probe

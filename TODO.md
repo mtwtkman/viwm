@@ -19,7 +19,8 @@ Track implementation in issue #2 until native MVP; use separate issues for later
 - [x] Directional tile swaps in Normal mode (nested test).
 - [x] Directional tile resize in Normal mode (nested test).
 - [x] Independent tab pages with remembered focus (nested test).
-- [ ] Toolbar and command palette.
+- [x] Basic toolbar with mode and active tab (nested rendering test).
+- [ ] Toolbar widgets, focused title, hover details and command palette.
 - [ ] Session startup script (external processes only).
 - [ ] ext-session-lock-v1 and ext-idle-notify-v1; invoke swaylock, use swayidle and elogind; fail closed on locker crash. Required before daily use.
 - [ ] Compare resource use with river+kwm+fuzzel; assess remaining compatibility scope.

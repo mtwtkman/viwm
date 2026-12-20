@@ -235,9 +235,11 @@ impl ViWm {
 
     fn tile_bounds(&self) -> Option<TileRect> {
         let output = self.space.outputs().next()?;
-        self.space
-            .output_geometry(output)
-            .filter(|bounds| bounds.size.w > 0 && bounds.size.h > 0)
+        let mut bounds = self.space.output_geometry(output)?;
+        let top = crate::toolbar::height(bounds.size.h);
+        bounds.loc.y += top;
+        bounds.size.h -= top;
+        (bounds.size.w > 0 && bounds.size.h > 0).then_some(bounds)
     }
 
     fn focused_tile<'a>(&self, placed: &'a [(Window, TileRect)]) -> Option<&'a Window> {

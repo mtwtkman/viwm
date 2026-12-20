@@ -284,7 +284,10 @@ impl ViWm {
 
                 let button_state = event.state();
 
-                if ButtonState::Pressed == button_state && !pointer.is_grabbed() {
+                if ButtonState::Pressed == button_state
+                    && !pointer.is_grabbed()
+                    && !self.on_toolbar(pointer.current_location())
+                {
                     if let Some((window, _loc)) = self
                         .space
                         .element_under(pointer.current_location())

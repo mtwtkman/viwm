@@ -1,5 +1,9 @@
 use super::{flip_timeout, LibSeatSessionNotifier, NativeDevice, RunResult, SeatFd};
-use crate::{input::NativeKeyAction, CalloopData, ViWm};
+use crate::{
+    input::NativeKeyAction,
+    toolbar::{DesktopOverlay, Toolbar},
+    CalloopData, ViWm,
+};
 use smithay::{
     backend::{
         drm::DrmEvent,
@@ -279,6 +283,7 @@ fn run_session(
             .spawn()?,
     );
     let mut damage = OutputDamageTracker::from_output(&output);
+    let mut toolbar = Toolbar::default();
     let cursor_id = Id::new();
     let timeout = Instant::now() + SMOKE_DURATION;
     let mut pending = None;
@@ -334,6 +339,7 @@ fn run_session(
             current.configure_output(&output);
             data.state.retile();
             damage = OutputDamageTracker::from_output(&output);
+            toolbar = Toolbar::default();
             input
                 .resume()
                 .map_err(|_| io::Error::other("libinput could not resume the seat"))?;
@@ -389,16 +395,27 @@ fn run_session(
         data.state.popups.cleanup();
         if pending.is_none() && vt_handoff.is_none() {
             let pos = data.state.seat.get_pointer().unwrap().current_location();
-            let cursor = [SolidColorRenderElement::new(
+            let cursor = DesktopOverlay::Cursor(SolidColorRenderElement::new(
                 cursor_id.clone(),
                 Rectangle::new((pos.x as i32, pos.y as i32).into(), (8, 8).into()),
                 smithay::backend::renderer::utils::CommitCounter::default(),
                 [0.95, 0.75, 0.25, 1.0],
                 Kind::Cursor,
-            )];
+            ));
             let (mut buffer, age) = device.next_buffer()?;
             let rendered = {
                 let mut target = device.renderer.bind(&mut buffer)?;
+                let size = output.current_mode().unwrap().size;
+                let bar = toolbar.element(
+                    &mut device.renderer,
+                    size.w,
+                    size.h,
+                    data.state.input_mode,
+                    data.state.active_tab,
+                    data.state.tabs.len(),
+                )?;
+                let mut overlays = vec![cursor];
+                overlays.extend(bar.map(DesktopOverlay::Toolbar));
                 smithay::desktop::space::render_output(
                     &output,
                     &mut device.renderer,
@@ -406,7 +423,7 @@ fn run_session(
                     1.0,
                     age,
                     [&data.state.space],
-                    &cursor,
+                    &overlays,
                     &mut damage,
                     [0.1, 0.1, 0.1, 1.0],
                 )?
