@@ -22,7 +22,7 @@ use smithay::{
     },
 };
 
-use crate::{input::NativeKeyAction, CalloopData};
+use crate::{input::NativeKeyAction, layout::Layout, CalloopData};
 
 pub struct ViWm {
     pub start_time: std::time::Instant,
@@ -30,6 +30,7 @@ pub struct ViWm {
     pub display_handle: DisplayHandle,
 
     pub space: Space<Window>,
+    pub(crate) layout: Layout<Window>,
     pub loop_signal: LoopSignal,
     pub native_smoke: bool,
     pub(crate) native_action: Option<NativeKeyAction>,
@@ -92,6 +93,7 @@ impl ViWm {
             display_handle: dh,
 
             space,
+            layout: Layout::Empty,
             loop_signal,
             native_smoke: false,
             native_action: None,

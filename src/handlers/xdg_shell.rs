@@ -3,31 +3,17 @@ use smithay::{
     desktop::{
         find_popup_root_surface, get_popup_toplevel_coords, PopupKind, PopupManager, Space, Window,
     },
-    input::{
-        pointer::{Focus, GrabStartData as PointerGrabStartData},
-        Seat,
-    },
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
-        wayland_server::{
-            protocol::{wl_seat, wl_surface::WlSurface},
-            Resource,
-        },
+        wayland_server::protocol::{wl_seat, wl_surface::WlSurface},
     },
-    utils::{Rectangle, Serial, SERIAL_COUNTER},
-    wayland::{
-        compositor::with_states,
-        shell::xdg::{
-            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
-            XdgToplevelSurfaceData,
-        },
+    utils::{Serial, SERIAL_COUNTER},
+    wayland::shell::xdg::{
+        PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
     },
 };
 
-use crate::{
-    grabs::{MoveSurfaceGrab, ResizeSurfaceGrab},
-    ViWm,
-};
+use crate::{layout::TileRect, ViWm};
 
 impl XdgShellHandler for ViWm {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
@@ -35,16 +21,59 @@ impl XdgShellHandler for ViWm {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        let focus = self.native_smoke.then(|| surface.wl_surface().clone());
+        let keyboard = self.seat.get_keyboard().unwrap();
+        let focused = keyboard.current_focus().and_then(|surface| {
+            self.space
+                .elements()
+                .find(|window| {
+                    window
+                        .toplevel()
+                        .is_some_and(|top| top.wl_surface() == &surface)
+                })
+                .cloned()
+        });
         let window = Window::new_wayland_window(surface);
-        self.space.map_element(window, (0, 0), self.native_smoke);
-        if let Some(focus) = focus {
-            self.seat.get_keyboard().unwrap().set_focus(
-                self,
-                Some(focus),
-                SERIAL_COUNTER.next_serial(),
-            );
+        let bounds = self
+            .tile_bounds()
+            .unwrap_or_else(|| TileRect::new((0, 0).into(), (1, 1).into()));
+        self.layout.insert(window.clone(), focused.as_ref(), bounds);
+        self.space.map_element(window.clone(), bounds.loc, true);
+        keyboard.set_focus(
+            self,
+            window.toplevel().map(|top| top.wl_surface().clone()),
+            SERIAL_COUNTER.next_serial(),
+        );
+        self.retile();
+    }
+
+    fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        let Some(window) = self
+            .space
+            .elements()
+            .find(|window| {
+                window
+                    .toplevel()
+                    .is_some_and(|top| top.wl_surface() == surface.wl_surface())
+            })
+            .cloned()
+        else {
+            return;
+        };
+        let keyboard = self.seat.get_keyboard().unwrap();
+        let was_focused = keyboard.current_focus().as_ref() == Some(surface.wl_surface());
+        self.layout.remove(&window);
+        self.space.unmap_elem(&window);
+        if was_focused {
+            let next = self.layout.last().cloned();
+            let focus = next
+                .as_ref()
+                .and_then(|window| window.toplevel().map(|top| top.wl_surface().clone()));
+            if let Some(window) = next {
+                self.space.raise_element(&window, true);
+            }
+            keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
         }
+        self.retile();
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
@@ -67,72 +96,6 @@ impl XdgShellHandler for ViWm {
         surface.send_repositioned(token);
     }
 
-    fn move_request(&mut self, surface: ToplevelSurface, seat: wl_seat::WlSeat, serial: Serial) {
-        let seat = Seat::from_resource(&seat).unwrap();
-
-        let wl_surface = surface.wl_surface();
-
-        if let Some(start_data) = check_grab(&seat, wl_surface, serial) {
-            let pointer = seat.get_pointer().unwrap();
-
-            let window = self
-                .space
-                .elements()
-                .find(|w| w.toplevel().unwrap().wl_surface() == wl_surface)
-                .unwrap()
-                .clone();
-            let initial_window_location = self.space.element_location(&window).unwrap();
-
-            let grab = MoveSurfaceGrab {
-                start_data,
-                window,
-                initial_window_location,
-            };
-
-            pointer.set_grab(self, grab, serial, Focus::Clear);
-        }
-    }
-
-    fn resize_request(
-        &mut self,
-        surface: ToplevelSurface,
-        seat: wl_seat::WlSeat,
-        serial: Serial,
-        edges: xdg_toplevel::ResizeEdge,
-    ) {
-        let seat = Seat::from_resource(&seat).unwrap();
-
-        let wl_surface = surface.wl_surface();
-
-        if let Some(start_data) = check_grab(&seat, wl_surface, serial) {
-            let pointer = seat.get_pointer().unwrap();
-
-            let window = self
-                .space
-                .elements()
-                .find(|w| w.toplevel().unwrap().wl_surface() == wl_surface)
-                .unwrap()
-                .clone();
-            let initial_window_location = self.space.element_location(&window).unwrap();
-            let initial_window_size = window.geometry().size;
-
-            surface.with_pending_state(|state| {
-                state.states.set(xdg_toplevel::State::Resizing);
-            });
-
-            surface.send_pending_configure();
-
-            let grab = ResizeSurfaceGrab::start(
-                start_data,
-                window,
-                edges.into(),
-                Rectangle::new(initial_window_location, initial_window_size),
-            );
-
-            pointer.set_grab(self, grab, serial, Focus::Clear);
-        }
-    }
-
     fn grab(&mut self, _surface: PopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
         // TODO popup grabs
     }
@@ -141,49 +104,16 @@ impl XdgShellHandler for ViWm {
 // Xdg Shell
 delegate_xdg_shell!(ViWm);
 
-fn check_grab(
-    seat: &Seat<ViWm>,
-    surface: &WlSurface,
-    serial: Serial,
-) -> Option<PointerGrabStartData<ViWm>> {
-    let pointer = seat.get_pointer()?;
-
-    // Check that this surface has a click grab.
-    if !pointer.has_grab(serial) {
-        return None;
-    }
-
-    let start_data = pointer.grab_start_data()?;
-
-    let (focus, _) = start_data.focus.as_ref()?;
-    // If the focus was for a different surface, ignore the request.
-    if !focus.id().same_client_as(&surface.id()) {
-        return None;
-    }
-
-    Some(start_data)
-}
-
 /// Should be called on `WlSurface::commit`
 pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: &WlSurface) {
     // Handle toplevel commits.
-    if let Some(window) = space
+    if let Some(top) = space
         .elements()
-        .find(|w| w.toplevel().unwrap().wl_surface() == surface)
-        .cloned()
+        .filter_map(Window::toplevel)
+        .find(|top| top.wl_surface() == surface)
     {
-        let initial_configure_sent = with_states(surface, |states| {
-            states
-                .data_map
-                .get::<XdgToplevelSurfaceData>()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .initial_configure_sent
-        });
-
-        if !initial_configure_sent {
-            window.toplevel().unwrap().send_configure();
+        if !top.is_initial_configure_sent() {
+            top.send_configure();
         }
     }
 
@@ -204,6 +134,36 @@ pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: 
 }
 
 impl ViWm {
+    fn tile_bounds(&self) -> Option<TileRect> {
+        let output = self.space.outputs().next()?;
+        self.space
+            .output_geometry(output)
+            .filter(|bounds| bounds.size.w > 0 && bounds.size.h > 0)
+    }
+
+    pub(crate) fn retile(&mut self) {
+        let Some(bounds) = self.tile_bounds() else {
+            return;
+        };
+        for (window, tile) in self.layout.placements(bounds) {
+            if self.space.element_location(&window) != Some(tile.loc) {
+                self.space.map_element(window.clone(), tile.loc, false);
+            }
+            if let Some(top) = window.toplevel() {
+                top.with_pending_state(|state| {
+                    state.size = Some(tile.size);
+                    state.states.set(xdg_toplevel::State::TiledLeft);
+                    state.states.set(xdg_toplevel::State::TiledRight);
+                    state.states.set(xdg_toplevel::State::TiledTop);
+                    state.states.set(xdg_toplevel::State::TiledBottom);
+                });
+                if top.is_initial_configure_sent() {
+                    top.send_pending_configure();
+                }
+            }
+        }
+    }
+
     fn unconstrain_popup(&self, popup: &PopupSurface) {
         let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else {
             return;

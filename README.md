@@ -14,7 +14,7 @@ Install Rust, Wayland, EGL/GLES and xkbcommon development libraries, and foot. F
 cargo run --release -- -c foot
 ```
 
-Check terminal rendering, typing, pointer clicks and scrolling. Close the host window to exit. This is a temporary baseline adapted from Smithay v0.7.0 Smallvil (MIT; see LICENSE-SMITHAY). It still uses the upstream floating grabs and continuous redraw; neither is the intended production design. This nested test does not exercise native DRM. Modal tiling is not implemented yet.
+Check terminal rendering, typing, pointer clicks and scrolling. Close the host window to exit. This baseline is adapted from Smithay v0.7.0 Smallvil (MIT; see LICENSE-SMITHAY). It still uses continuous redraw in nested mode. Opening another toplevel splits the focused tile along its longer axis; closing a tile lets its sibling fill the space. Modal controls are not implemented yet. This nested test does not exercise native DRM.
 
 For an automated nested input check without a physical desktop, install
 `Xvfb`, `xauth`, `xdotool`, `wev` plus the X11 xkbcommon runtime and Mesa software GL, then run:
@@ -25,7 +25,9 @@ bash tests/nested-input.sh ./target/debug/viwm
 ```
 
 The script starts a private Xvfb display and checks that a Wayland client
-receives real nested motion, click, scroll and keyboard events. It does not
+receives real nested motion, click, scroll and keyboard events. It also checks
+that opening a second client divides the first tile and closing it fills the
+output again. It does not
 exercise native libinput/DRM, the native quit key, or display-state restoration.
 
 ## Native seat probe
