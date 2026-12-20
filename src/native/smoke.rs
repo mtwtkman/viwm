@@ -1,4 +1,7 @@
-use super::{flip_timeout, LibSeatSessionNotifier, NativeDevice, RunResult, SeatFd};
+use super::{
+    confirm_presented, flip_timeout, FrameId, LibSeatSessionNotifier, NativeDevice, RunResult,
+    SeatFd,
+};
 use crate::{
     input::{NativeKeyAction, NativeMode},
     toolbar::{DesktopOverlay, Toolbar},
@@ -46,6 +49,11 @@ struct ScanoutEvents {
     drm_error: Option<String>,
 }
 
+struct PendingFrame {
+    id: FrameId,
+    deadline: Instant,
+}
+
 // Each active period owns its own DRM descriptor and its own event source.
 // A late flip on the old descriptor cannot acknowledge a new swapchain frame.
 struct Scanout {
@@ -54,6 +62,7 @@ struct Scanout {
     handle: LoopHandle<'static, ViWm>,
     source: RegistrationToken,
     events: Rc<RefCell<ScanoutEvents>>,
+    pending: Option<PendingFrame>,
 }
 
 impl Scanout {
@@ -77,6 +86,7 @@ impl Scanout {
             handle: handle.clone(),
             source,
             events,
+            pending: None,
         })
     }
 
@@ -232,13 +242,15 @@ fn run_session(
     scanout.as_ref().unwrap().configure_output(&output);
     state.space.map_output(&output, (0, 0));
     let input_paused = paused.clone();
+    let input_ready = Rc::new(Cell::new(false));
+    let accepts_input = input_ready.clone();
     let pressed_buttons = Rc::new(RefCell::new(BTreeSet::new()));
     let input_buttons = pressed_buttons.clone();
     handle
         .insert_source(
             LibinputInputBackend::new(input.clone()),
             move |event, _, state| {
-                if !input_paused.get() {
+                if accepts_input.get() && !input_paused.get() {
                     if let InputEvent::PointerButton { event, .. } = &event {
                         let mut buttons = input_buttons.borrow_mut();
                         match event.state() {
@@ -271,7 +283,7 @@ fn run_session(
     let mut toolbar = Toolbar::default();
     let cursor_id = Id::new();
     let timeout = (mode == NativeMode::Smoke).then(|| Instant::now() + SMOKE_DURATION);
-    let mut pending = None;
+    let mut next_frame = 1;
     let mut vt_handoff = None;
     let mut presented = false;
     let mut awaiting_resume_flip = false;
@@ -284,7 +296,7 @@ fn run_session(
             let mut previous = scanout.take().unwrap();
             previous.device.drm.pause();
             drop(previous);
-            pending = None;
+            input_ready.set(false);
             vt_handoff = None;
             state.native_action = None;
             release_input(&mut state, &mut pressed_buttons.borrow_mut());
@@ -337,9 +349,6 @@ fn run_session(
             state.retile();
             damage = OutputDamageTracker::from_output(&output);
             toolbar = Toolbar::default();
-            input
-                .resume()
-                .map_err(|_| io::Error::other("libinput could not resume the seat"))?;
             scanout = Some(current);
             paused.set(false);
             awaiting_resume_flip = true;
@@ -353,17 +362,27 @@ fn run_session(
         let flipped = std::mem::take(&mut events.flipped);
         drop(events);
         let device = &mut current.device;
-        if flipped && pending.take().is_some() {
-            device.buffered.frame_submitted()?;
-            if awaiting_resume_flip {
-                eprintln!("Native smoke test: first page flip after resume.");
-                awaiting_resume_flip = false;
-            } else if !presented {
-                eprintln!("Native smoke test: first page flip received.");
+        if flipped {
+            if let Some(frame) = current.pending.take() {
+                confirm_presented(frame.id, device.buffered.frame_submitted()?)?;
+                if awaiting_resume_flip {
+                    input
+                        .resume()
+                        .map_err(|_| io::Error::other("libinput could not resume the seat"))?;
+                    eprintln!("Native smoke test: first page flip after resume.");
+                    awaiting_resume_flip = false;
+                } else if !presented {
+                    eprintln!("Native smoke test: first page flip received.");
+                }
+                input_ready.set(true);
+                presented = true;
             }
-            presented = true;
         }
-        if pending.is_some_and(|deadline| now >= deadline) {
+        if current
+            .pending
+            .as_ref()
+            .is_some_and(|frame| now >= frame.deadline)
+        {
             return Err(flip_timeout().into());
         }
         if vt_handoff.is_some_and(|deadline| now >= deadline) {
@@ -380,7 +399,7 @@ fn run_session(
             }
         }
         // Retire in-flight scanout before asking the provider to switch seats.
-        if pending.is_none() {
+        if current.pending.is_none() {
             if let Some(NativeKeyAction::SwitchVt(vt)) = state.native_action.take() {
                 if vt == current_vt || vt_handoff.is_some() {
                     eprintln!("Native smoke test: ignoring redundant VT request for tty{vt}.");
@@ -399,7 +418,7 @@ fn run_session(
         }
         state.space.refresh();
         state.popups.cleanup();
-        if pending.is_none() && vt_handoff.is_none() {
+        if current.pending.is_none() && vt_handoff.is_none() {
             let pos = state.seat.get_pointer().unwrap().current_location();
             let cursor = DesktopOverlay::Cursor(SolidColorRenderElement::new(
                 cursor_id.clone(),
@@ -428,10 +447,17 @@ fn run_session(
                 )?
             };
             if let Some(damaged) = rendered.damage {
+                let id = FrameId(next_frame);
+                next_frame = next_frame
+                    .checked_add(1)
+                    .ok_or_else(|| io::Error::other("frame counter exhausted"))?;
                 device
                     .buffered
-                    .queue_buffer(Some(rendered.sync), Some(damaged.clone()), ())?;
-                pending = Some(Instant::now() + PAGE_FLIP_TIMEOUT);
+                    .queue_buffer(Some(rendered.sync), Some(damaged.clone()), id)?;
+                current.pending = Some(PendingFrame {
+                    id,
+                    deadline: Instant::now() + PAGE_FLIP_TIMEOUT,
+                });
             }
             // An undamaged frame may still carry a client frame request.
             state.space.elements().for_each(|window| {
@@ -441,7 +467,14 @@ fn run_session(
             });
         }
         state.display_handle.flush_clients()?;
-        let deadline = [timeout, pending, vt_handoff].into_iter().flatten().min();
+        let deadline = [
+            timeout,
+            current.pending.as_ref().map(|frame| frame.deadline),
+            vt_handoff,
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         event_loop.dispatch(
             deadline.map(|deadline| deadline.saturating_duration_since(Instant::now())),
             &mut state,
@@ -461,8 +494,17 @@ fn spawn_client(command: &OsStr, state: &ViWm) -> io::Result<crate::startup::Ses
 
 #[cfg(test)]
 mod tests {
-    use super::{scanout_change, virtual_console_number, ScanoutChange};
+    use super::{
+        confirm_presented, scanout_change, virtual_console_number, FrameId, ScanoutChange,
+    };
     use std::path::Path;
+
+    #[test]
+    fn only_the_queued_frame_counts_as_presented() {
+        assert!(confirm_presented(FrameId(8), Some(FrameId(8))).is_ok());
+        assert!(confirm_presented(FrameId(8), Some(FrameId(7))).is_err());
+        assert!(confirm_presented(FrameId(8), None).is_err());
+    }
 
     #[test]
     fn only_active_seats_acquire_scanout_and_a_quick_return_replaces_it() {
