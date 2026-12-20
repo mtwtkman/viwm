@@ -78,7 +78,7 @@ type RunResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 struct NativeDevice {
     buffered: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>,
     renderer: GlesRenderer,
-    _drm: DrmDevice,
+    drm: DrmDevice,
     connector: connector::Handle,
     crtc: crtc::Handle,
     mode: Mode,
@@ -153,7 +153,7 @@ impl NativeDevice {
                 Self {
                     buffered,
                     renderer,
-                    _drm: drm,
+                    drm,
                     connector,
                     crtc,
                     mode,

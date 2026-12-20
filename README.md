@@ -69,6 +69,11 @@ RUST_LOG=info ./target/debug/viwm --native-smoke 2> ~/viwm-native-smoke.log
    **Ctrl+Alt+Esc** is also accepted when the keymap supplies those modifiers.
    The test stops on seat deactivation or after 60 seconds as a fallback. The
    log distinguishes the quit shortcut, client exit, timeout and seat loss.
+4. From a fresh smoke run, press **Ctrl+Alt+F1–F12** for a different TTY
+   with a getty. Confirm the target appears, then return to the source
+   TTY and check the shell and log. viwm requests the switch through libseat
+   and exits when the seat is deactivated; it does **not** resume `foot`.
+   A declined switch or missing deactivation keeps this smoke test running.
 
 On X121e, the maintainer observed the blue probe, `foot` rendering, typing
 and a return to the TTY after `exit`. The original Ctrl+Alt+Esc did not work,

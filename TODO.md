@@ -12,7 +12,8 @@ Track implementation in issue #2 until native MVP; use separate issues for later
 - [x] Implement native test-frame presentation (merged; hardware validation pending).
 - [x] X121e: verify the blue test frame, native foot display, text input and TTY return via `exit` and F12 (maintainer report).
 - [ ] X121e: verify native pointer input; investigate Smithay's atomic KMS restore warning on exit.
-- [ ] Implement persistent native session pause/resume and VT switching (the smoke exits on seat loss).
+- [ ] Verify native Ctrl+Alt+Fn VT handoff on hardware; the smoke exits on seat loss.
+- [ ] Implement persistent native session pause/resume and verify returning to the same foot session.
 - [ ] Modal binary split layout, tab pages, toolbar and command palette.
 - [ ] Session startup script (external processes only).
 - [ ] ext-session-lock-v1 and ext-idle-notify-v1; invoke swaylock, use swayidle and elogind; fail closed on locker crash. Required before daily use.
