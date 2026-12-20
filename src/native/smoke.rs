@@ -2,7 +2,7 @@ use super::{flip_timeout, LibSeatSessionNotifier, NativeDevice, RunResult, SeatF
 use crate::{
     input::{NativeKeyAction, NativeMode},
     toolbar::{DesktopOverlay, Toolbar},
-    CalloopData, ViWm,
+    ViWm,
 };
 use smithay::{
     backend::{
@@ -51,16 +51,13 @@ struct ScanoutEvents {
 struct Scanout {
     device: NativeDevice,
     _fd: SeatFd,
-    handle: LoopHandle<'static, CalloopData>,
+    handle: LoopHandle<'static, ViWm>,
     source: RegistrationToken,
     events: Rc<RefCell<ScanoutEvents>>,
 }
 
 impl Scanout {
-    fn open(
-        session: &LibSeatSession,
-        handle: &LoopHandle<'static, CalloopData>,
-    ) -> RunResult<Self> {
+    fn open(session: &LibSeatSession, handle: &LoopHandle<'static, ViWm>) -> RunResult<Self> {
         let (fd, device, notifier) = NativeDevice::open(session)?;
         let events = Rc::new(RefCell::new(ScanoutEvents::default()));
         let drm_events = events.clone();
@@ -183,7 +180,7 @@ pub(crate) fn run_native(command: &OsStr, mode: NativeMode, startup: Option<&OsS
     let paused = Rc::new(Cell::new(false));
     let session_paused = paused.clone();
     let session_input = input.clone();
-    let dispatcher = Dispatcher::new(notifier, move |event, _, _: &mut CalloopData| {
+    let dispatcher = Dispatcher::new(notifier, move |event, _, _: &mut ViWm| {
         if matches!(event, SessionEvent::PauseSession) {
             session_paused.set(true);
             session_input.suspend();
@@ -208,16 +205,15 @@ pub(crate) fn run_native(command: &OsStr, mode: NativeMode, startup: Option<&OsS
 fn run_session(
     command: &OsStr,
     mut session: LibSeatSession,
-    dispatcher: Dispatcher<'static, LibSeatSessionNotifier, CalloopData>,
+    dispatcher: Dispatcher<'static, LibSeatSessionNotifier, ViWm>,
     mut input: Libinput,
     paused: Rc<Cell<bool>>,
     current_vt: i32,
     mode: NativeMode,
     startup: Option<&OsStr>,
 ) -> RunResult {
-    let mut event_loop = EventLoop::<CalloopData>::try_new()?;
+    let mut event_loop = EventLoop::<ViWm>::try_new()?;
     let display = Display::new()?;
-    let display_handle = display.handle();
     let mut state = ViWm::new(&mut event_loop, display, &session.seat());
     state.native_mode = Some(mode);
     let output = Output::new(
@@ -229,23 +225,19 @@ fn run_session(
             model: "DRM/KMS".into(),
         },
     );
-    output.create_global::<ViWm>(&display_handle);
+    output.create_global::<ViWm>(&state.display_handle);
     let handle = event_loop.handle();
     handle.register_dispatcher(dispatcher)?;
     let mut scanout = Some(Scanout::open(&session, &handle)?);
     scanout.as_ref().unwrap().configure_output(&output);
     state.space.map_output(&output, (0, 0));
-    let mut data = CalloopData {
-        state,
-        display_handle,
-    };
     let input_paused = paused.clone();
     let pressed_buttons = Rc::new(RefCell::new(BTreeSet::new()));
     let input_buttons = pressed_buttons.clone();
     handle
         .insert_source(
             LibinputInputBackend::new(input.clone()),
-            move |event, _, data| {
+            move |event, _, state| {
                 if !input_paused.get() {
                     if let InputEvent::PointerButton { event, .. } = &event {
                         let mut buttons = input_buttons.borrow_mut();
@@ -258,7 +250,7 @@ fn run_session(
                             }
                         }
                     }
-                    data.state.process_input_event(event);
+                    state.process_input_event(event);
                 }
             },
         )
@@ -273,8 +265,8 @@ fn run_session(
             "Experimental native session: tty{current_vt}; Super+Enter reopens the client; Super+Shift+Esc exits; no screen lock."
         ),
     }
-    let mut child = Some(spawn_client(command, &data.state)?);
-    crate::startup::run(&event_loop, &data.state, startup);
+    let mut child = Some(spawn_client(command, &state)?);
+    crate::startup::run(&event_loop, &state, startup);
     let mut damage = OutputDamageTracker::from_output(&output);
     let mut toolbar = Toolbar::default();
     let cursor_id = Id::new();
@@ -294,13 +286,13 @@ fn run_session(
             drop(previous);
             pending = None;
             vt_handoff = None;
-            data.state.native_action = None;
-            release_input(&mut data.state, &mut pressed_buttons.borrow_mut());
+            state.native_action = None;
+            release_input(&mut state, &mut pressed_buttons.borrow_mut());
             eprintln!("Native smoke test paused: seat deactivated.");
         }
 
         let now = Instant::now();
-        if data.state.native_action == Some(NativeKeyAction::Quit) {
+        if state.native_action == Some(NativeKeyAction::Quit) {
             eprintln!("Native smoke test stopped: quit shortcut.");
             break;
         }
@@ -331,10 +323,10 @@ fn run_session(
         }
 
         if !active {
-            data.display_handle.flush_clients()?;
+            state.display_handle.flush_clients()?;
             event_loop.dispatch(
                 timeout.map(|deadline| deadline.saturating_duration_since(Instant::now())),
-                &mut data,
+                &mut state,
             )?;
             continue;
         }
@@ -342,7 +334,7 @@ fn run_session(
         if matches!(transition, ScanoutChange::Open | ScanoutChange::Replace) {
             let current = Scanout::open(&session, &handle)?;
             current.configure_output(&output);
-            data.state.retile();
+            state.retile();
             damage = OutputDamageTracker::from_output(&output);
             toolbar = Toolbar::default();
             input
@@ -378,10 +370,10 @@ fn run_session(
             eprintln!("Native smoke test: no seat deactivation after VT request.");
             vt_handoff = None;
         }
-        if data.state.native_action == Some(NativeKeyAction::LaunchClient) {
-            data.state.native_action = None;
+        if state.native_action == Some(NativeKeyAction::LaunchClient) {
+            state.native_action = None;
             if child.is_none() {
-                match spawn_client(command, &data.state) {
+                match spawn_client(command, &state) {
                     Ok(client) => child = Some(client),
                     Err(error) => eprintln!("Could not reopen native client: {error}"),
                 }
@@ -389,7 +381,7 @@ fn run_session(
         }
         // Retire in-flight scanout before asking the provider to switch seats.
         if pending.is_none() {
-            if let Some(NativeKeyAction::SwitchVt(vt)) = data.state.native_action.take() {
+            if let Some(NativeKeyAction::SwitchVt(vt)) = state.native_action.take() {
                 if vt == current_vt || vt_handoff.is_some() {
                     eprintln!("Native smoke test: ignoring redundant VT request for tty{vt}.");
                 } else {
@@ -405,10 +397,10 @@ fn run_session(
                 }
             }
         }
-        data.state.space.refresh();
-        data.state.popups.cleanup();
+        state.space.refresh();
+        state.popups.cleanup();
         if pending.is_none() && vt_handoff.is_none() {
-            let pos = data.state.seat.get_pointer().unwrap().current_location();
+            let pos = state.seat.get_pointer().unwrap().current_location();
             let cursor = DesktopOverlay::Cursor(SolidColorRenderElement::new(
                 cursor_id.clone(),
                 Rectangle::new((pos.x as i32, pos.y as i32).into(), (8, 8).into()),
@@ -420,7 +412,7 @@ fn run_session(
             let rendered = {
                 let mut target = device.renderer.bind(&mut buffer)?;
                 let size = output.current_mode().unwrap().size;
-                let bar = toolbar.element(&mut device.renderer, size.w, size.h, &data.state)?;
+                let bar = toolbar.element(&mut device.renderer, size.w, size.h, &state)?;
                 let mut overlays = vec![cursor];
                 overlays.extend(bar.map(DesktopOverlay::Toolbar));
                 smithay::desktop::space::render_output(
@@ -429,7 +421,7 @@ fn run_session(
                     &mut target,
                     1.0,
                     age,
-                    [&data.state.space],
+                    [&state.space],
                     &overlays,
                     &mut damage,
                     [0.1, 0.1, 0.1, 1.0],
@@ -442,17 +434,17 @@ fn run_session(
                 pending = Some(Instant::now() + PAGE_FLIP_TIMEOUT);
             }
             // An undamaged frame may still carry a client frame request.
-            data.state.space.elements().for_each(|window| {
-                window.send_frame(&output, data.state.start_time.elapsed(), None, |_, _| {
+            state.space.elements().for_each(|window| {
+                window.send_frame(&output, state.start_time.elapsed(), None, |_, _| {
                     Some(output.clone())
                 });
             });
         }
-        data.display_handle.flush_clients()?;
+        state.display_handle.flush_clients()?;
         let deadline = [timeout, pending, vt_handoff].into_iter().flatten().min();
         event_loop.dispatch(
             deadline.map(|deadline| deadline.saturating_duration_since(Instant::now())),
-            &mut data,
+            &mut state,
         )?;
     }
     Ok(())

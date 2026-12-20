@@ -69,3 +69,13 @@ delegate_data_device!(ViWm);
 
 impl OutputHandler for ViWm {}
 delegate_output!(ViWm);
+
+impl smithay::wayland::idle_notify::IdleNotifierHandler for ViWm {
+    fn idle_notifier_state(
+        &mut self,
+    ) -> &mut smithay::wayland::idle_notify::IdleNotifierState<Self> {
+        &mut self.idle_notifier
+    }
+}
+
+smithay::delegate_idle_notify!(ViWm);

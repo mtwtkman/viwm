@@ -24,8 +24,9 @@ Track implementation in issue #2 until native MVP; use separate issues for later
 - [x] Basic toolbar with mode and active tab (nested rendering test).
 - [x] Focused window title in the toolbar (nested rendering test).
 - [ ] Toolbar widgets, hover details and command palette.
-- [ ] Session startup script (external processes only).
-- [ ] ext-session-lock-v1 and ext-idle-notify-v1; invoke swaylock, use swayidle and elogind; fail closed on locker crash. Required before daily use.
+- [x] Session startup script (nested test and X121e maintainer report).
+- [ ] ext-idle-notify-v1 for swayidle.
+- [ ] ext-session-lock-v1; invoke swaylock, integrate with swayidle and elogind, and fail closed on locker crash. Required before daily use.
 - [ ] Compare resource use with river+kwm+fuzzel; assess remaining compatibility scope.
 
 Update this checklist when milestones are verified, not merely implemented. Keep AGENTS.md as the development contract.

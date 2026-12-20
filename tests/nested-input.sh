@@ -6,7 +6,7 @@ if [[ ! -x $binary ]]; then
     printf 'Build viwm first or pass its executable path.\n' >&2
     exit 1
 fi
-for tool in Xvfb xvfb-run xauth xdotool wev foot python3; do
+for tool in Xvfb xvfb-run xauth xdotool wev foot swayidle python3; do
     if ! command -v "$tool" >/dev/null; then
         printf 'Missing test dependency: %s\n' "$tool" >&2
         exit 1
@@ -27,8 +27,13 @@ viwm_pid=
 second_pid=
 third_pid=
 foot_pid=
+idle_pid=
 cleanup() {
     local result=$?
+    if [[ -n $idle_pid ]]; then
+        kill "$idle_pid" 2>/dev/null || :
+        wait "$idle_pid" 2>/dev/null || :
+    fi
     if [[ -n $foot_pid ]]; then
         kill "$foot_pid" 2>/dev/null || :
         wait "$foot_pid" 2>/dev/null || :
@@ -49,7 +54,7 @@ cleanup() {
         kill "$(cat "$test_dir/wev.pid")" 2>/dev/null || :
     fi
     if (( result != 0 )); then
-        tail -n 80 "$test_dir/viwm.log" "$test_dir/wev.log" "$test_dir/wev2.log" "$test_dir/wev3.log" "$test_dir/foot.log" >&2 || :
+        tail -n 80 "$test_dir/viwm.log" "$test_dir/wev.log" "$test_dir/wev2.log" "$test_dir/wev3.log" "$test_dir/foot.log" "$test_dir/swayidle.log" "$test_dir/idle.log" >&2 || :
     fi
     rm -rf -- "$test_dir"
 }
@@ -346,4 +351,21 @@ kill -0 "$foot_pid"
 printf 'foot maps a window with server-managed, frame-free decorations.\n'
 [[ $(wc -l <"$test_dir/startup.log") -eq 1 ]]
 printf 'The startup script ran once on the viwm socket; its nonzero exit did not stop the session.\n'
+
+# Exercise the real daemon with inert commands rather than a locker or suspend.
+touch "$test_dir/idle.log"
+WAYLAND_DISPLAY=$(cat "$test_dir/socket-name") swayidle -w \
+    timeout 1 'echo idle >>"$XDG_RUNTIME_DIR/idle.log"' \
+    resume 'echo resumed >>"$XDG_RUNTIME_DIR/idle.log"' >"$test_dir/swayidle.log" 2>&1 &
+idle_pid=$!
+idle_events() {
+    [[ $(grep -c "^$1$" "$test_dir/idle.log") -ge $2 ]]
+}
+wait_for idle_events idle 1
+xdotool key i
+wait_for idle_events resumed 1
+wait_for idle_events idle 2
+xdotool mousemove --window "$window" 201 181
+wait_for idle_events resumed 2
+printf 'swayidle received idle and resume notifications from keyboard and pointer activity.\n'
 INNER

@@ -298,6 +298,18 @@ impl ViWm {
     }
 
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
+        // Count backend keyboard/pointer input, including consumed WM shortcuts.
+        // Synthetic releases during VT handoff bypass this method.
+        if matches!(
+            &event,
+            InputEvent::Keyboard { .. }
+                | InputEvent::PointerMotion { .. }
+                | InputEvent::PointerMotionAbsolute { .. }
+                | InputEvent::PointerButton { .. }
+                | InputEvent::PointerAxis { .. }
+        ) {
+            self.idle_notifier.notify_activity(&self.seat);
+        }
         match event {
             InputEvent::Keyboard { event, .. } => self.keyboard_event(
                 event.key_code(),
