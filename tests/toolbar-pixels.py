@@ -25,13 +25,19 @@ display = open_display(None)
 if not display:
     raise SystemExit("Could not open the test display")
 try:
-    image = get_image(display, int(argv[1]), 0, 0, 160, 24, c_ulong(-1).value, 2)
+    width = 200
+    image = get_image(display, int(argv[1]), 0, 0, width, 24, c_ulong(-1).value, 2)
     if not image:
         raise SystemExit("Could not read the test window")
     try:
-        colors = [get_pixel(image, x, y) & 0xFFFFFF for y in range(24) for x in range(160)]
+        colors = [get_pixel(image, x, y) & 0xFFFFFF for y in range(24) for x in range(width)]
         if colors[0] != int(argv[2], 16) or 0xEFF2F6 not in colors:
             raise SystemExit(1)
+        if len(argv) > 3:
+            # Single-digit tab counts put the window title at column 160.
+            drawn = any(colors[y * width + x] == 0xEFF2F6 for y in range(24) for x in range(160, width))
+            if drawn != (argv[3] == "title"):
+                raise SystemExit(1)
         print(sha256(b"".join(color.to_bytes(3, "big") for color in colors)).hexdigest())
     finally:
         destroy_image(image)

@@ -406,14 +406,7 @@ fn run_session(
             let rendered = {
                 let mut target = device.renderer.bind(&mut buffer)?;
                 let size = output.current_mode().unwrap().size;
-                let bar = toolbar.element(
-                    &mut device.renderer,
-                    size.w,
-                    size.h,
-                    data.state.input_mode,
-                    data.state.active_tab,
-                    data.state.tabs.len(),
-                )?;
+                let bar = toolbar.element(&mut device.renderer, size.w, size.h, &data.state)?;
                 let mut overlays = vec![cursor];
                 overlays.extend(bar.map(DesktopOverlay::Toolbar));
                 smithay::desktop::space::render_output(

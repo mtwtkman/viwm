@@ -284,7 +284,7 @@ fi
 printf 'Tab pages preserve independent layouts and focus, even when a hidden client exits.\n'
 
 toolbar_image() {
-    bar_hash=$(python3 "$pixel_helper" "$window" "$1")
+    bar_hash=$(python3 "$pixel_helper" "$window" "$@")
 }
 toolbar_changed() {
     toolbar_image "$1" && [[ $bar_hash != "$2" ]]
@@ -292,7 +292,7 @@ toolbar_changed() {
 toolbar_restored() {
     toolbar_image "$1" && [[ $bar_hash == "$2" ]]
 }
-wait_for toolbar_image 202b43
+wait_for toolbar_image 202b43 title
 insert_bar=$bar_hash
 xdotool key Super_L+Escape
 wait_for toolbar_changed 314533 "$insert_bar"
@@ -306,4 +306,16 @@ wait_for toolbar_restored 202b43 "$insert_bar"
 xdotool mousemove --window "$window" 30 12 click 1 key z
 wait_for seen "utf8: 'z'"
 printf 'Toolbar pixels track mode and active tab; tiles reserve the toolbar row.\n'
+
+# A new empty tab clears the title, even though the old clients still exist.
+# Closing that tab brings back both the focused client and its title.
+xdotool key Super_L+Escape Tab
+wait_for toolbar_changed 314533 "$first_tab_bar"
+return_bar=$bar_hash
+xdotool key t
+wait_for toolbar_image 314533 no-title
+xdotool key Shift_L+t
+wait_for toolbar_image 314533 title
+wait_for toolbar_restored 314533 "$return_bar"
+printf 'Toolbar follows the focused client title and clears it on an empty tab.\n'
 INNER

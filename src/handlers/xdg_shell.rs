@@ -9,8 +9,12 @@ use smithay::{
         wayland_server::protocol::{wl_seat, wl_surface::WlSurface},
     },
     utils::{Serial, SERIAL_COUNTER},
-    wayland::shell::xdg::{
-        PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+    wayland::{
+        compositor::with_states,
+        shell::xdg::{
+            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+            XdgToplevelSurfaceData,
+        },
     },
 };
 
@@ -23,6 +27,19 @@ use crate::{
 impl XdgShellHandler for ViWm {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.xdg_shell_state
+    }
+
+    fn title_changed(&mut self, surface: ToplevelSurface) {
+        let root = surface.wl_surface();
+        if self
+            .seat
+            .get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus())
+            .as_ref()
+            == Some(root)
+        {
+            self.refresh_focused_title(Some(root));
+        }
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
@@ -50,8 +67,7 @@ impl XdgShellHandler for ViWm {
         page.layout
             .insert(window.clone(), focused.as_ref(), bounds, axis);
         self.space.map_element(window.clone(), bounds.loc, true);
-        keyboard.set_focus(
-            self,
+        self.set_window_focus(
             window.toplevel().map(|top| top.wl_surface().clone()),
             SERIAL_COUNTER.next_serial(),
         );
@@ -82,7 +98,7 @@ impl XdgShellHandler for ViWm {
             if let Some(window) = next {
                 self.space.raise_element(&window, true);
             }
-            keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
+            self.set_window_focus(focus, SERIAL_COUNTER.next_serial());
         }
         self.retile();
     }
@@ -134,6 +150,33 @@ pub fn handle_popup_commit(popups: &mut PopupManager, surface: &WlSurface) {
 }
 
 impl ViWm {
+    pub(crate) fn set_window_focus(&mut self, focus: Option<WlSurface>, serial: Serial) {
+        let keyboard = self.seat.get_keyboard().unwrap();
+        let clearing = focus.is_none();
+        keyboard.set_focus(self, focus, serial);
+        // Smithay 0.7 reports new focus via SeatHandler, but does not call
+        // that handler for a successful transition to no keyboard focus.
+        if clearing && keyboard.current_focus().is_none() {
+            self.focused_title.clear();
+        }
+    }
+
+    pub(crate) fn refresh_focused_title(&mut self, focused: Option<&WlSurface>) {
+        self.focused_title = focused
+            .and_then(|root| {
+                let (index, _) = self.window_on_tab(root)?;
+                if index != self.active_tab {
+                    return None;
+                }
+                with_states(root, |states| {
+                    let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
+                    let state = data.lock().unwrap();
+                    state.title.as_deref().map(crate::toolbar::display_title)
+                })
+            })
+            .unwrap_or_default();
+    }
+
     pub(crate) fn new_tab(&mut self, time: u32) {
         if self.seat.get_pointer().unwrap().is_grabbed() {
             return;
@@ -218,7 +261,7 @@ impl ViWm {
             }
         }
         let serial = SERIAL_COUNTER.next_serial();
-        keyboard.set_focus(self, surface, serial);
+        self.set_window_focus(surface, serial);
         let location = pointer.current_location();
         let under = self.surface_under(location);
         pointer.motion(
@@ -268,7 +311,6 @@ impl ViWm {
         let Some(bounds) = self.tile_bounds() else {
             return;
         };
-        let keyboard = self.seat.get_keyboard().unwrap();
         let placed = self.tab().layout.placements(bounds);
         let focused = self.focused_tile(&placed);
         let Some(target) = neighbor(&placed, focused, direction) else {
@@ -283,8 +325,7 @@ impl ViWm {
             return;
         }
         self.space.raise_element(target, true);
-        keyboard.set_focus(
-            self,
+        self.set_window_focus(
             target.toplevel().map(|top| top.wl_surface().clone()),
             SERIAL_COUNTER.next_serial(),
         );

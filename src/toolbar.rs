@@ -15,12 +15,29 @@ use smithay::{
     utils::{Rectangle, Transform},
 };
 
-use crate::input::InputMode;
+use crate::{input::InputMode, ViWm};
 
 const HEIGHT: i32 = 24;
 const INSERT: [u8; 4] = [0x20, 0x2b, 0x43, 0xff];
 const NORMAL: [u8; 4] = [0x31, 0x45, 0x33, 0xff];
 const TEXT: [u8; 4] = [0xef, 0xf2, 0xf6, 0xff];
+
+pub(crate) fn display_title(title: &str) -> String {
+    let mut glyphs = title.trim().chars().map(|c| {
+        if c.is_whitespace() || c.is_control() {
+            ' '
+        } else if c.is_ascii() {
+            c
+        } else {
+            '?'
+        }
+    });
+    let mut text: String = glyphs.by_ref().take(512).collect();
+    if glyphs.next().is_some() {
+        text.push_str("...");
+    }
+    text
+}
 
 pub(crate) fn height(output_height: i32) -> i32 {
     if output_height > HEIGHT {
@@ -45,15 +62,27 @@ struct Status {
 }
 
 impl Status {
-    fn label(self) -> String {
+    fn label(self, title: &str) -> String {
         let mode = match self.mode {
             InputMode::Insert => "INSERT",
             InputMode::Normal => "NORMAL",
         };
-        format!("{mode}   TAB {}/{}", self.active_tab + 1, self.tabs)
+        let mut label = format!("{mode}   TAB {}/{}", self.active_tab + 1, self.tabs);
+        let columns = self.width.saturating_sub(8).max(0) as usize / 8;
+        let room = columns.saturating_sub(label.len() + 3);
+        if !title.is_empty() && room > 0 {
+            label.push_str(" | ");
+            if title.len() > room && room >= 4 {
+                label.push_str(&title[..room - 3]);
+                label.push_str("...");
+            } else {
+                label.push_str(&title[..title.len().min(room)]);
+            }
+        }
+        label
     }
 
-    fn paint(self, pixels: &mut [u8]) {
+    fn paint(self, pixels: &mut [u8], title: &str) {
         let background = match self.mode {
             InputMode::Insert => INSERT,
             InputMode::Normal => NORMAL,
@@ -62,7 +91,7 @@ impl Status {
             pixel.copy_from_slice(&background);
         }
         let width = self.width as usize;
-        for (column, c) in self.label().chars().enumerate() {
+        for (column, c) in self.label(title).chars().enumerate() {
             let x0 = 8 + column * 8;
             if x0 + 8 > width {
                 break;
@@ -84,6 +113,7 @@ impl Status {
 #[derive(Default)]
 pub(crate) struct Toolbar {
     status: Option<Status>,
+    title: String,
     buffer: Option<MemoryRenderBuffer>,
 }
 
@@ -93,18 +123,16 @@ impl Toolbar {
         renderer: &mut GlesRenderer,
         width: i32,
         output_height: i32,
-        mode: InputMode,
-        active_tab: usize,
-        tabs: usize,
+        state: &ViWm,
     ) -> Result<Option<MemoryRenderBufferRenderElement<GlesRenderer>>, GlesError> {
         if width <= 0 || height(output_height) == 0 {
             return Ok(None);
         }
         let status = Status {
             width,
-            mode,
-            active_tab,
-            tabs,
+            mode: state.input_mode,
+            active_tab: state.active_tab,
+            tabs: state.tabs.len(),
         };
         let area = Rectangle::from_size((width, HEIGHT).into());
         let buffer = self.buffer.get_or_insert_with(|| {
@@ -116,7 +144,7 @@ impl Toolbar {
                 Some(vec![area]),
             )
         });
-        if Some(status) != self.status {
+        if Some(status) != self.status || self.title != state.focused_title {
             let mut context = buffer.render();
             if self.status.is_some_and(|old| old.width != width) {
                 context.resize(area.size);
@@ -124,11 +152,12 @@ impl Toolbar {
             }
             context
                 .draw::<_, std::convert::Infallible>(|pixels| {
-                    status.paint(pixels);
+                    status.paint(pixels, &state.focused_title);
                     Ok(vec![area])
                 })
                 .unwrap();
             self.status = Some(status);
+            self.title.clone_from(&state.focused_title);
         }
         MemoryRenderBufferRenderElement::from_buffer(
             renderer,
@@ -145,7 +174,7 @@ impl Toolbar {
 
 #[cfg(test)]
 mod tests {
-    use super::{height, Status, HEIGHT, INSERT, TEXT};
+    use super::{display_title, height, Status, HEIGHT, INSERT, TEXT};
     use crate::input::InputMode;
 
     #[test]
@@ -156,12 +185,29 @@ mod tests {
             active_tab: 2,
             tabs: 5,
         };
-        assert_eq!(status.label(), "INSERT   TAB 3/5");
+        assert_eq!(status.label("not enough room"), "INSERT   TAB 3/5");
         let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
-        status.paint(&mut pixels);
+        status.paint(&mut pixels, "");
         assert_eq!(pixels[..4], INSERT);
         assert!(pixels.chunks_exact(4).any(|pixel| pixel == TEXT));
         assert_eq!(height(24), 0);
         assert_eq!(height(25), 24);
+    }
+
+    #[test]
+    fn titles_are_single_line_and_truncated_after_the_tab_status() {
+        assert_eq!(display_title("  shell\n\t日\u{001b}a  "), "shell  ? a");
+        let status = Status {
+            width: 208,
+            mode: InputMode::Normal,
+            active_tab: 0,
+            tabs: 1,
+        };
+        assert_eq!(status.label("wev"), "NORMAL   TAB 1/1 | wev");
+        assert_eq!(
+            status.label("Long title forever"),
+            "NORMAL   TAB 1/1 | Lon..."
+        );
+        assert_eq!(display_title(&"x".repeat(520)).len(), 515);
     }
 }
