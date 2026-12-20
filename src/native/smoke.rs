@@ -516,10 +516,19 @@ fn run_session(
             }
         }
         state.display_handle.flush_clients()?;
+        // Avoid a minute wake while the toolbar is hidden, a VT handoff is
+        // pending, or a queued frame already provides the next wakeup.
+        let clock_deadline =
+            if !state.desktop_hidden && current.pending.is_none() && vt_handoff.is_none() {
+                toolbar.clock_deadline()
+            } else {
+                None
+            };
         let deadline = [
             timeout,
             current.pending.as_ref().map(|frame| frame.deadline),
             vt_handoff,
+            clock_deadline,
         ]
         .into_iter()
         .flatten()

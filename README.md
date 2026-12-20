@@ -130,6 +130,10 @@ The X121e maintainer also confirmed that switching TTYs works with the
 physical function-row fallback. The atomic restore warning has not been
 confirmed resolved.
 
+The right side of the toolbar shows the local time (HH:MM) on displays at
+least 256 px wide. Native mode updates it on the minute without a polling
+process or a clock wake while the lock screen is showing.
+
 ## Session startup script
 
 Pass `--startup /path/to/executable-script` in nested mode or with `--native`.

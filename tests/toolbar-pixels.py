@@ -27,13 +27,25 @@ if not display:
 try:
     black = argv[2] == "black"
     corner = argv[2] == "corner"
-    width, height = (int(argv[3]), int(argv[4])) if black else (1, 1) if corner else (200, 24)
-    image = get_image(display, int(argv[1]), 0, 0, width, height, c_ulong(-1).value, 2)
+    clock = argv[2] == "clock"
+    width, height = (
+        (int(argv[3]), int(argv[4])) if black else
+        (1, 1) if corner else (48, 24) if clock else (200, 24)
+    )
+    x0 = int(argv[3]) - width if clock else 0
+    image = get_image(display, int(argv[1]), x0, 0, width, height, c_ulong(-1).value, 2)
     if not image:
         raise SystemExit("Could not read the test window")
     try:
         if corner:
             raise SystemExit((get_pixel(image, 0, 0) & 0xFFFFFF) not in {int(value, 16) for value in argv[3:]})
+        if clock:
+            # The five HH:MM cells must be drawn in the right rail.
+            raise SystemExit(not all(
+                any(get_pixel(image, x, y) & 0xFFFFFF == 0xEFF2F6
+                    for x in range(column * 8, column * 8 + 8) for y in range(8, 16))
+                for column in range(5)
+            ))
         if black:
             raise SystemExit(any(
                 get_pixel(image, x, y) & 0xFFFFFF
