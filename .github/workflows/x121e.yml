@@ -77,7 +77,7 @@ jobs:
           cd "/tmp/test/$ARCHIVE_NAME"
           sha256sum -c SHA256SUMS
           cat BUILD.txt
-          ldd ./viwm
+          /usr/lib/ld-linux-x86-64.so.2 --list ./viwm
           status=0
           output=$(LD_BIND_NOW=1 ./viwm --native-smoke --invalid-option 2>&1) || status=$?
           test "$status" -eq 1
