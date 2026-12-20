@@ -137,6 +137,35 @@ stop_second() {
     wait_for has_size "$test_dir/wev.log" "$width $height"
 }
 
+check_resize() {
+    local axis=$1 forward backward grown_first shrunk_second
+    if [[ $axis == x ]]; then
+        forward=l
+        backward=h
+        grown_first="$((width * 55 / 100)) $height"
+        shrunk_second="$((width - width * 55 / 100)) $height"
+    else
+        forward=j
+        backward=k
+        grown_first="$width $((height * 55 / 100))"
+        shrunk_second="$width $((height - height * 55 / 100))"
+    fi
+
+    # The second client is focused and has only the opposite edge to move.
+    xdotool key Super_L+Escape "Control_L+$forward"
+    wait_for has_size "$test_dir/wev.log" "$grown_first"
+    wait_for has_size "$test_dir/wev2.log" "$shrunk_second"
+    xdotool key "Control_L+$backward" i "$4"
+    wait_for has_size "$test_dir/wev.log" "$2"
+    wait_for has_size "$test_dir/wev2.log" "$3"
+    wait_for grep -Fq "utf8: '$4'" "$test_dir/wev2.log"
+    if seen "utf8: '$4'" ||
+       grep -E 'wl_keyboard[^]]*\][[:space:]]+key:.*key: (37|43|44|45|46); state:' "$test_dir/wev2.log"; then
+        printf 'Resize changed focus or forwarded a shortcut.\n' >&2
+        exit 1
+    fi
+}
+
 start_second
 wait_for has_size "$test_dir/wev.log" "$first_size"
 wait_for has_size "$test_dir/wev2.log" "$second_size"
@@ -185,11 +214,22 @@ fi
 start_second
 wait_for has_size "$test_dir/wev.log" "$forced_first"
 wait_for has_size "$test_dir/wev2.log" "$forced_second"
+if [[ $override == v ]]; then
+    check_resize x "$forced_first" "$forced_second" m
+else
+    check_resize y "$forced_first" "$forced_second" m
+fi
 stop_second
 
 start_second
 wait_for has_size "$test_dir/wev.log" "$first_size"
 wait_for has_size "$test_dir/wev2.log" "$second_size"
+if [[ $override == v ]]; then
+    check_resize y "$first_size" "$second_size" n
+else
+    check_resize x "$first_size" "$second_size" n
+fi
 stop_second
+printf 'Control directions resize both split axes without changing client focus.\n'
 printf 'The requested split orientation applies once, then automatic splitting returns.\n'
 INNER

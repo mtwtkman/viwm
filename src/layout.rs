@@ -60,6 +60,7 @@ pub(crate) enum Layout<T> {
     Leaf(T),
     Split {
         axis: Axis,
+        first_percent: i32,
         first: Box<Self>,
         second: Box<Self>,
     },
@@ -72,18 +73,25 @@ pub(crate) enum Axis {
 }
 
 impl Axis {
-    fn split(&self, rect: TileRect) -> (TileRect, TileRect) {
+    fn split(&self, rect: TileRect, first_percent: i32) -> (TileRect, TileRect) {
+        let cut = |length: i32| {
+            if length > 1 {
+                ((i64::from(length) * i64::from(first_percent) / 100) as i32).clamp(1, length - 1)
+            } else {
+                0
+            }
+        };
         let mut first = rect;
         let mut second = rect;
         match self {
             Self::X => {
-                let cut = rect.size.w / 2;
+                let cut = cut(rect.size.w);
                 first.size.w = cut.max(1);
                 second.loc.x += cut;
                 second.size.w -= cut;
             }
             Self::Y => {
-                let cut = rect.size.h / 2;
+                let cut = cut(rect.size.h);
                 first.size.h = cut.max(1);
                 second.loc.y += cut;
                 second.size.h -= cut;
@@ -131,6 +139,7 @@ impl<T: Clone + PartialEq> Layout<T> {
                 });
                 *self = Self::Split {
                     axis,
+                    first_percent: 50,
                     first: Box::new(Self::Leaf(current.clone())),
                     second: Box::new(Self::Leaf(item.clone())),
                 };
@@ -138,10 +147,11 @@ impl<T: Clone + PartialEq> Layout<T> {
             }
             Self::Split {
                 axis: branch_axis,
+                first_percent,
                 first,
                 second,
             } => {
-                let (a, b) = branch_axis.split(bounds);
+                let (a, b) = branch_axis.split(bounds, *first_percent);
                 first.split_leaf(target, item, a, axis) || second.split_leaf(target, item, b, axis)
             }
             _ => false,
@@ -150,6 +160,68 @@ impl<T: Clone + PartialEq> Layout<T> {
 
     pub(crate) fn remove(&mut self, item: &T) {
         *self = std::mem::replace(self, Self::Empty).without(item);
+    }
+
+    pub(crate) fn resize(&mut self, item: &T, direction: Direction) -> bool {
+        let (axis, positive) = match direction {
+            Direction::Left => (Axis::X, false),
+            Direction::Right => (Axis::X, true),
+            Direction::Up => (Axis::Y, false),
+            Direction::Down => (Axis::Y, true),
+        };
+        // Prefer the tile's boundary in the requested direction. At an
+        // output edge, move the opposite boundary in the same direction.
+        let delta = if positive { 5 } else { -5 };
+        self.resize_boundary(item, axis, positive, delta)
+            .or_else(|| self.resize_boundary(item, axis, !positive, delta))
+            .unwrap_or(false)
+    }
+
+    fn resize_boundary(
+        &mut self,
+        item: &T,
+        axis: Axis,
+        first_side: bool,
+        delta: i32,
+    ) -> Option<bool> {
+        let percent = self.boundary_on_path(item, axis, first_side)??;
+        let next = (*percent + delta).clamp(20, 80);
+        let changed = next != *percent;
+        *percent = next;
+        Some(changed)
+    }
+
+    // Outer Option: the tile is in this subtree. Inner Option: its nearest
+    // matching divider was found. Search deeper before using this divider.
+    fn boundary_on_path(
+        &mut self,
+        item: &T,
+        wanted_axis: Axis,
+        first_side: bool,
+    ) -> Option<Option<&mut i32>> {
+        match self {
+            Self::Leaf(tile) if tile == item => Some(None),
+            Self::Split {
+                axis,
+                first_percent,
+                first,
+                second,
+            } => {
+                let (divider, in_first) =
+                    if let Some(found) = first.boundary_on_path(item, wanted_axis, first_side) {
+                        (found, true)
+                    } else {
+                        (
+                            second.boundary_on_path(item, wanted_axis, first_side)?,
+                            false,
+                        )
+                    };
+                Some(divider.or_else(|| {
+                    (*axis == wanted_axis && in_first == first_side).then_some(first_percent)
+                }))
+            }
+            _ => None,
+        }
     }
 
     // Both tiles are selected from this layout's current placements.
@@ -170,12 +242,14 @@ impl<T: Clone + PartialEq> Layout<T> {
             Self::Leaf(leaf) if &leaf == item => Self::Empty,
             Self::Split {
                 axis,
+                first_percent,
                 first,
                 second,
             } => match (first.without(item), second.without(item)) {
                 (Self::Empty, branch) | (branch, Self::Empty) => branch,
                 (a, b) => Self::Split {
                     axis,
+                    first_percent,
                     first: Box::new(a),
                     second: Box::new(b),
                 },
@@ -198,10 +272,11 @@ impl<T: Clone + PartialEq> Layout<T> {
             Self::Leaf(item) => placed.push((item.clone(), bounds)),
             Self::Split {
                 axis,
+                first_percent,
                 first,
                 second,
             } => {
-                let (a, b) = axis.split(bounds);
+                let (a, b) = axis.split(bounds, *first_percent);
                 first.place(a, placed);
                 second.place(b, placed);
             }
@@ -233,6 +308,57 @@ mod tests {
                 (3, rect(16, 20, 7, 9)),
             ]
         );
+    }
+
+    #[test]
+    fn resize_prefers_the_boundary_in_that_direction_and_keeps_ratios_on_reflow() {
+        use super::{Axis, Direction};
+        let mut layout = Layout::Empty;
+        let bounds = rect(0, 0, 200, 80);
+        layout.insert(1, None, bounds, None);
+        layout.insert(2, Some(&1), bounds, Some(Axis::X));
+        layout.insert(3, Some(&1), bounds, Some(Axis::X));
+        // Tile 3's right boundary is the root, not its immediate split.
+        assert!(layout.resize(&3, Direction::Right));
+        assert_eq!(
+            layout.placements(bounds),
+            vec![
+                (1, rect(0, 0, 55, 80)),
+                (3, rect(55, 0, 55, 80)),
+                (2, rect(110, 0, 90, 80)),
+            ]
+        );
+        assert!(layout.resize(&3, Direction::Left));
+        assert_eq!(
+            layout.placements(rect(0, 0, 400, 80)),
+            vec![
+                (1, rect(0, 0, 99, 80)),
+                (3, rect(99, 0, 121, 80)),
+                (2, rect(220, 0, 180, 80)),
+            ]
+        );
+        assert!(!layout.resize(&3, Direction::Up));
+        assert!(!layout.resize(&99, Direction::Right));
+    }
+
+    #[test]
+    fn resize_clamps_the_divider_and_uses_the_opposite_edge_when_needed() {
+        use super::{Axis, Direction};
+        let mut layout = Layout::Empty;
+        let bounds = rect(0, 0, 100, 100);
+        layout.insert(1, None, bounds, None);
+        assert!(!layout.resize(&1, Direction::Down));
+        layout.insert(2, Some(&1), bounds, Some(Axis::Y));
+        for _ in 0..6 {
+            assert!(layout.resize(&2, Direction::Down));
+        }
+        assert!(!layout.resize(&2, Direction::Down));
+        assert_eq!(
+            layout.placements(bounds),
+            vec![(1, rect(0, 0, 100, 80)), (2, rect(0, 80, 100, 20)),]
+        );
+        assert!(layout.resize(&2, Direction::Up));
+        assert_eq!(layout.placements(bounds)[1], (2, rect(0, 75, 100, 25)));
     }
 
     #[test]
