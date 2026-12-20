@@ -25,6 +25,9 @@ Each side retains at least 20% of that split; focus stays on the same window.
 **Shift+t** closes the current page only if it is empty. Each page keeps its
 own layout, next split direction and remembered focus. New windows open on
 the active page; switching does not close hidden clients.
+Windows that negotiate XDG decorations, including foot, have no per-window frame
+or title bar. The viwm toolbar remains visible. Apps that draw their own header
+without negotiating decorations may still display it.
 In Normal mode, **v** selects a
 side-by-side split and **s** a top/bottom split for the next window opened.
 The override is consumed by the next actual split; press **Escape** in Normal
@@ -32,7 +35,7 @@ mode to cancel it. Without an override, the longer axis is used. Normal-mode
 keys are not typed into the client. This nested test does not exercise native DRM.
 
 For an automated nested input check without a physical desktop, install
-`Xvfb`, `xauth`, `xdotool`, `wev` plus the X11 xkbcommon runtime and Mesa software GL, then run:
+`Xvfb`, `xauth`, `xdotool`, `wev`, `foot` plus the X11 xkbcommon runtime and Mesa software GL, then run:
 
 ```sh
 cargo build
@@ -51,6 +54,8 @@ clipped to the available width; the current bitmap font displays unsupported
 characters as question marks. Its texture is updated only if the mode, tab
 status, focused title, or output width changes. The nested test also uses Python 3 and
 libX11 to check the bar in the rendered window, not just the tiling geometry.
+It verifies that foot maps after negotiating server-side decoration even when
+requesting client-side decoration.
 It does not exercise native libinput/DRM, the native quit key, or display-state restoration.
 
 ## Native seat probe
