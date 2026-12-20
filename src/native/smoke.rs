@@ -66,9 +66,11 @@ pub fn run_smoke(command: &OsStr) -> RunResult {
     let current_vt = std::fs::read_link("/proc/self/fd/0")
         .ok()
         .and_then(|path| virtual_console_number(&path))
-        .ok_or_else(|| io::Error::other(
+        .ok_or_else(|| {
+            io::Error::other(
             "Run --native-smoke from a local Linux TTY, not inside another compositor or over SSH",
-        ))?;
+        )
+        })?;
     if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|p| Path::new(p).is_dir()) {
         if !Path::new(&runtime).is_absolute() {
             return Err(io::Error::other("XDG_RUNTIME_DIR must be an absolute path").into());
@@ -234,7 +236,9 @@ fn run_session(
                             eprintln!("Native smoke test: requested switch to tty{vt}.");
                             vt_handoff = Some(Instant::now() + VT_HANDOFF_TIMEOUT);
                         }
-                        Err(err) => eprintln!("Native smoke test: could not switch to tty{vt}: {err}"),
+                        Err(err) => {
+                            eprintln!("Native smoke test: could not switch to tty{vt}: {err}")
+                        }
                     }
                 }
             }

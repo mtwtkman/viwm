@@ -37,7 +37,9 @@ fn smoke_key_action(
             .map(|symbol| symbol.raw())
             .find(|raw| (keysyms::KEY_F1..=keysyms::KEY_F12).contains(raw))
         {
-            return Some(NativeKeyAction::SwitchVt((raw - keysyms::KEY_F1 + 1) as i32));
+            return Some(NativeKeyAction::SwitchVt(
+                (raw - keysyms::KEY_F1 + 1) as i32,
+            ));
         }
         if symbols.contains(&keysyms::KEY_Escape.into()) {
             return Some(NativeKeyAction::Quit);
@@ -232,8 +234,14 @@ mod tests {
 
     #[test]
     fn f12_still_quits_without_the_vt_chord() {
-        assert_eq!(shortcut(keysyms::KEY_F12, false, false), Some(NativeKeyAction::Quit));
-        assert_eq!(shortcut(keysyms::KEY_Escape, true, true), Some(NativeKeyAction::Quit));
+        assert_eq!(
+            shortcut(keysyms::KEY_F12, false, false),
+            Some(NativeKeyAction::Quit)
+        );
+        assert_eq!(
+            shortcut(keysyms::KEY_Escape, true, true),
+            Some(NativeKeyAction::Quit)
+        );
         assert_eq!(shortcut(keysyms::KEY_Escape, true, false), None);
         assert_eq!(shortcut(keysyms::KEY_Escape, false, true), None);
         assert_eq!(shortcut(keysyms::KEY_a, true, true), None);
@@ -244,7 +252,10 @@ mod tests {
         for offset in 0..12 {
             let expected = Some(NativeKeyAction::SwitchVt((offset + 1) as i32));
             assert_eq!(shortcut(keysyms::KEY_F1 + offset, true, true), expected);
-            assert_eq!(shortcut(keysyms::KEY_XF86Switch_VT_1 + offset, false, false), expected);
+            assert_eq!(
+                shortcut(keysyms::KEY_XF86Switch_VT_1 + offset, false, false),
+                expected
+            );
         }
         assert_eq!(shortcut(keysyms::KEY_F2, false, false), None);
         assert_eq!(shortcut(keysyms::KEY_F13, true, true), None);
