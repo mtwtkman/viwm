@@ -35,7 +35,7 @@ mode to cancel it. Without an override, the longer axis is used. Normal-mode
 keys are not typed into the client. This nested test does not exercise native DRM.
 
 For an automated nested input check without a physical desktop, install
-`Xvfb`, `xauth`, `xdotool`, `wev`, `foot` plus the X11 xkbcommon runtime and Mesa software GL, then run:
+`Xvfb`, `xauth`, `xdotool`, `wev`, `foot`, `swayidle` plus the X11 xkbcommon runtime and Mesa software GL, then run:
 
 ```sh
 cargo build
@@ -144,6 +144,14 @@ An error does not stop viwm. The directly launched script is reaped without
 polling (Linux 5.3 or newer) and stopped on normal session shutdown if still
 running; background descendants are not managed. Native smoke mode does not
 run a startup script.
+
+## Idle notifications
+
+viwm exposes `ext-idle-notify-v1` for clients such as swayidle. Keyboard and
+pointer input reset its timers, including compositor shortcuts. The nested
+test uses swayidle with inert commands to check that both idle and resume
+notifications arrive. Idle notifications do not lock the screen.
+Do not configure automatic suspend on the assumption that viwm locks first.
 
 ## Experimental persistent native session
 

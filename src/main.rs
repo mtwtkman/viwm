@@ -12,16 +12,8 @@ mod winit;
 
 use std::{ffi::OsString, io};
 
-use smithay::reexports::{
-    calloop::EventLoop,
-    wayland_server::{Display, DisplayHandle},
-};
+use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 pub use state::ViWm;
-
-pub struct CalloopData {
-    state: ViWm,
-    display_handle: DisplayHandle,
-}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(env_filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
@@ -48,24 +40,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let options = session_options("", args)?;
-    let mut event_loop: EventLoop<CalloopData> = EventLoop::try_new()?;
+    let mut event_loop: EventLoop<ViWm> = EventLoop::try_new()?;
+    let display = Display::new()?;
+    let mut state = ViWm::new(&mut event_loop, display, "winit");
 
-    let display: Display<ViWm> = Display::new()?;
-    let display_handle = display.handle();
-    let state = ViWm::new(&mut event_loop, display, "winit");
-
-    let mut data = CalloopData {
-        state,
-        display_handle,
-    };
-
-    crate::winit::init_winit(&mut event_loop, &mut data)?;
+    crate::winit::init_winit(&mut event_loop, &mut state)?;
 
     std::process::Command::new(options.command).spawn().ok();
-    startup::run(&event_loop, &data.state, options.startup.as_deref());
+    startup::run(&event_loop, &state, options.startup.as_deref());
 
-    event_loop.run(None, &mut data, move |_| {
-        // ViWm is running
+    event_loop.run(None, &mut state, |state| {
+        // Timer events can produce Wayland messages even without a redraw.
+        let _ = state.display_handle.flush_clients();
     })?;
 
     Ok(())

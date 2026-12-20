@@ -14,6 +14,7 @@ use smithay::{
     utils::{Logical, Point},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
+        idle_notify::IdleNotifierState,
         output::OutputManagerState,
         selection::data_device::DataDeviceState,
         shell::xdg::{decoration::XdgDecorationState, XdgShellState},
@@ -25,7 +26,6 @@ use smithay::{
 use crate::{
     input::{InputMode, NativeKeyAction, NativeMode},
     layout::{Axis, Layout},
-    CalloopData,
 };
 
 pub struct ViWm {
@@ -49,6 +49,7 @@ pub struct ViWm {
     pub shm_state: ShmState,
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<ViWm>,
+    pub(crate) idle_notifier: IdleNotifierState<Self>,
     pub data_device_state: DataDeviceState,
     pub popups: PopupManager,
 
@@ -72,11 +73,7 @@ impl TabPage {
 }
 
 impl ViWm {
-    pub fn new(
-        event_loop: &mut EventLoop<CalloopData>,
-        display: Display<Self>,
-        seat_name: &str,
-    ) -> Self {
+    pub fn new(event_loop: &mut EventLoop<ViWm>, display: Display<Self>, seat_name: &str) -> Self {
         let start_time = std::time::Instant::now();
 
         let dh = display.handle();
@@ -87,6 +84,7 @@ impl ViWm {
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let mut seat_state = SeatState::new();
+        let idle_notifier = IdleNotifierState::new(&dh, event_loop.handle());
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let popups = PopupManager::default();
 
@@ -133,6 +131,7 @@ impl ViWm {
             shm_state,
             output_manager_state,
             seat_state,
+            idle_notifier,
             data_device_state,
             popups,
             seat,
@@ -159,10 +158,7 @@ impl ViWm {
         })
     }
 
-    fn init_wayland_listener(
-        display: Display<ViWm>,
-        event_loop: &mut EventLoop<CalloopData>,
-    ) -> OsString {
+    fn init_wayland_listener(display: Display<ViWm>, event_loop: &mut EventLoop<ViWm>) -> OsString {
         // Creates a new listening socket, automatically choosing the next available `wayland` socket name.
         let listening_socket = ListeningSocketSource::new_auto().unwrap();
 
@@ -191,10 +187,7 @@ impl ViWm {
                 |_, display, state| {
                     // Safety: we don't drop the display
                     unsafe {
-                        display
-                            .get_mut()
-                            .dispatch_clients(&mut state.state)
-                            .unwrap();
+                        display.get_mut().dispatch_clients(state).unwrap();
                     }
                     Ok(PostAction::Continue)
                 },

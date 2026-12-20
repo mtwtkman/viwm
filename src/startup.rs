@@ -9,7 +9,7 @@ use smithay::reexports::{
     rustix::process::{pidfd_open, Pid, PidfdFlags},
 };
 
-use crate::{CalloopData, ViWm};
+use crate::ViWm;
 
 pub(crate) struct SessionChild(pub Child);
 
@@ -28,14 +28,14 @@ impl Drop for SessionChild {
     }
 }
 
-pub(crate) fn run(event_loop: &EventLoop<CalloopData>, state: &ViWm, path: Option<&OsStr>) {
+pub(crate) fn run(event_loop: &EventLoop<ViWm>, state: &ViWm, path: Option<&OsStr>) {
     let Some(path) = path else { return };
     if let Err(error) = spawn(event_loop, state, path) {
         eprintln!("Could not start session script {path:?}: {error}");
     }
 }
 
-fn spawn(event_loop: &EventLoop<CalloopData>, state: &ViWm, path: &OsStr) -> io::Result<()> {
+fn spawn(event_loop: &EventLoop<ViWm>, state: &ViWm, path: &OsStr) -> io::Result<()> {
     let mut child = SessionChild(
         Command::new(std::path::absolute(path)?)
             .env("WAYLAND_DISPLAY", &state.socket_name)

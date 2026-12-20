@@ -21,7 +21,7 @@ jobs:
         run: cargo +stable build
       - name: Install nested input test tools
         if: github.event_name == 'pull_request'
-        run: sudo apt-get install -y libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool wev foot
+        run: sudo apt-get install -y libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool wev foot swayidle
       - name: Check nested Wayland input
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
