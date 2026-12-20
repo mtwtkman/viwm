@@ -80,16 +80,7 @@ pub fn init_winit(
 
                     {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
-                        let bar = toolbar
-                            .element(
-                                renderer,
-                                size.w,
-                                size.h,
-                                state.input_mode,
-                                state.active_tab,
-                                state.tabs.len(),
-                            )
-                            .unwrap();
+                        let bar = toolbar.element(renderer, size.w, size.h, state).unwrap();
                         smithay::desktop::space::render_output::<
                             _,
                             MemoryRenderBufferRenderElement<GlesRenderer>,

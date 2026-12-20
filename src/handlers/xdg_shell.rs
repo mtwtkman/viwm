@@ -9,8 +9,12 @@ use smithay::{
         wayland_server::protocol::{wl_seat, wl_surface::WlSurface},
     },
     utils::{Serial, SERIAL_COUNTER},
-    wayland::shell::xdg::{
-        PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+    wayland::{
+        compositor::with_states,
+        shell::xdg::{
+            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+            XdgToplevelSurfaceData,
+        },
     },
 };
 
@@ -23,6 +27,19 @@ use crate::{
 impl XdgShellHandler for ViWm {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.xdg_shell_state
+    }
+
+    fn title_changed(&mut self, surface: ToplevelSurface) {
+        let root = surface.wl_surface();
+        if self
+            .seat
+            .get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus())
+            .as_ref()
+            == Some(root)
+        {
+            self.refresh_focused_title(Some(root));
+        }
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
@@ -134,6 +151,22 @@ pub fn handle_popup_commit(popups: &mut PopupManager, surface: &WlSurface) {
 }
 
 impl ViWm {
+    pub(crate) fn refresh_focused_title(&mut self, focused: Option<&WlSurface>) {
+        self.focused_title = focused
+            .and_then(|root| {
+                let (index, _) = self.window_on_tab(root)?;
+                if index != self.active_tab {
+                    return None;
+                }
+                with_states(root, |states| {
+                    let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
+                    let state = data.lock().unwrap();
+                    state.title.as_deref().map(crate::toolbar::display_title)
+                })
+            })
+            .unwrap_or_default();
+    }
+
     pub(crate) fn new_tab(&mut self, time: u32) {
         if self.seat.get_pointer().unwrap().is_grabbed() {
             return;
