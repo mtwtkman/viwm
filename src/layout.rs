@@ -2,6 +2,59 @@ use smithay::utils::{Logical, Rectangle};
 
 pub(crate) type TileRect = Rectangle<i32, Logical>;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Direction {
+    Left,
+    Down,
+    Up,
+    Right,
+}
+
+pub(crate) fn neighbor<'a, T: PartialEq>(
+    placements: &'a [(T, TileRect)],
+    focused: Option<&T>,
+    direction: Direction,
+) -> Option<&'a T> {
+    let Some((_, origin)) = placements.iter().find(|(tile, _)| Some(tile) == focused) else {
+        return placements.first().map(|(tile, _)| tile);
+    };
+    placements
+        .iter()
+        .filter_map(|(tile, rect)| {
+            neighbor_rank(*origin, *rect, direction).map(|rank| (rank, tile))
+        })
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, tile)| tile)
+}
+
+fn neighbor_rank(
+    origin: TileRect,
+    target: TileRect,
+    direction: Direction,
+) -> Option<(bool, i64, i64)> {
+    let intervals = |rect: TileRect| {
+        let (x, y) = (i64::from(rect.loc.x), i64::from(rect.loc.y));
+        (
+            (x, x + i64::from(rect.size.w)),
+            (y, y + i64::from(rect.size.h)),
+        )
+    };
+    let (ox, oy) = intervals(origin);
+    let (tx, ty) = intervals(target);
+    let (distance, a, b) = match direction {
+        Direction::Left => (ox.0 - tx.1, oy, ty),
+        Direction::Right => (tx.0 - ox.1, oy, ty),
+        Direction::Up => (oy.0 - ty.1, ox, tx),
+        Direction::Down => (ty.0 - oy.1, ox, tx),
+    };
+    if distance < 0 {
+        return None;
+    }
+    let off_axis = a.0.max(b.0) >= a.1.min(b.1);
+    let offset = ((a.0 + a.1) - (b.0 + b.1)).abs();
+    Some((off_axis, distance, offset))
+}
+
 pub(crate) enum Layout<T> {
     Empty,
     Leaf(T),
@@ -175,6 +228,21 @@ mod tests {
         assert_eq!(layout.placements(bounds), vec![(3, bounds)]);
         layout.remove(&3);
         assert!(layout.placements(bounds).is_empty());
+    }
+
+    #[test]
+    fn focus_prefers_aligned_tiles_and_does_not_wrap() {
+        use super::{neighbor, Direction};
+        let placed = [
+            (1, rect(0, 0, 8, 8)),
+            (2, rect(8, 8, 8, 8)),
+            (3, rect(16, 0, 8, 8)),
+        ];
+        assert_eq!(neighbor(&placed, Some(&1), Direction::Right), Some(&3));
+        assert_eq!(neighbor(&placed, Some(&3), Direction::Left), Some(&1));
+        assert_eq!(neighbor(&placed, Some(&1), Direction::Down), Some(&2));
+        assert_eq!(neighbor(&placed, Some(&3), Direction::Right), None);
+        assert_eq!(neighbor(&placed, None, Direction::Up), Some(&1));
     }
 
     #[test]

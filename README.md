@@ -14,7 +14,10 @@ Install Rust, Wayland, EGL/GLES and xkbcommon development libraries, and foot. F
 cargo run --release -- -c foot
 ```
 
-Check terminal rendering, typing, pointer clicks and scrolling. Close the host window to exit. This baseline is adapted from Smithay v0.7.0 Smallvil (MIT; see LICENSE-SMITHAY). It still uses continuous redraw in nested mode. Opening another toplevel splits the focused tile along its longer axis; closing a tile lets its sibling fill the space. Modal controls are not implemented yet. This nested test does not exercise native DRM.
+Check terminal rendering, typing, pointer clicks and scrolling. Close the host window to exit. This baseline is adapted from Smithay v0.7.0 Smallvil (MIT; see LICENSE-SMITHAY). It still uses continuous redraw in nested mode. Opening another toplevel splits the focused tile along its longer axis; closing a tile lets its sibling fill the space. The default Insert mode forwards keys to the client. Press **Super+Escape** to
+enter Normal mode, use **h/j/k/l** to focus the window to the left/down/up/right,
+and press **i** to return to Insert mode. Normal-mode keys are not typed into
+the client. This nested test does not exercise native DRM.
 
 For an automated nested input check without a physical desktop, install
 `Xvfb`, `xauth`, `xdotool`, `wev` plus the X11 xkbcommon runtime and Mesa software GL, then run:
@@ -26,9 +29,9 @@ bash tests/nested-input.sh ./target/debug/viwm
 
 The script starts a private Xvfb display and checks that a Wayland client
 receives real nested motion, click, scroll and keyboard events. It also checks
-that opening a second client divides the first tile and closing it fills the
-output again. It does not
-exercise native libinput/DRM, the native quit key, or display-state restoration.
+that opening a second client divides the first tile, modal keys move focus
+without leaking to either client, and closing the client fills the output again.
+It does not exercise native libinput/DRM, the native quit key, or display-state restoration.
 
 ## Native seat probe
 
@@ -72,8 +75,8 @@ RUST_LOG=info ./target/debug/viwm --native-smoke 2> ~/viwm-native-smoke.log
    The test stops after 60 seconds of wall time as a fallback, including time
    away from the source TTY.
 4. From a fresh smoke run, press **Ctrl+Alt+F1–F12** for a different TTY
-   with a getty. Before switching, start `sh` in `foot` and run `echo $`.
-   Switch back before 60 seconds expire, run `echo $` again, and check that the
+   with a getty. Before switching, start `sh` in `foot` and run `echo $$`.
+   Switch back before 60 seconds expire, run `echo $$` again, and check that the
    PID and on-screen text are unchanged, keyboard modifiers are not stuck, and
    the pointer responds. The log should show `paused`, `resumed`, and
    `first page flip after resume`.
