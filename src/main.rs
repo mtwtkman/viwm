@@ -31,9 +31,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let first = args.next();
     match first.as_deref().and_then(|arg| arg.to_str()) {
         Some("--native-probe") => return native::probe(),
-        Some("--native-smoke") => {
-            let command = smoke_command(args)?;
-            return native::run_smoke(&command);
+        Some(flag @ ("--native-smoke" | "--native")) => {
+            let command = native_command(flag, args)?;
+            let mode = if flag == "--native-smoke" {
+                input::NativeMode::Smoke
+            } else {
+                input::NativeMode::Session
+            };
+            return native::run_native(&command, mode);
         }
         _ => {}
     }
@@ -64,13 +69,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn smoke_command(
+fn native_command(
+    flag: &str,
     mut args: impl Iterator<Item = std::ffi::OsString>,
 ) -> std::io::Result<std::ffi::OsString> {
     let error = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "Usage: viwm --native-smoke [-c PROGRAM]",
+            format!("Usage: viwm {flag} [-c PROGRAM]"),
         )
     };
     let Some(flag) = args.next() else {
@@ -91,12 +97,13 @@ fn smoke_command(
 
 #[cfg(test)]
 mod tests {
-    use super::smoke_command;
+    use super::native_command;
     use std::ffi::OsString;
 
     #[test]
     fn native_smoke_accepts_only_one_executable() {
-        let parse = |args: &[&str]| smoke_command(args.iter().map(OsString::from));
+        let parse =
+            |args: &[&str]| native_command("--native-smoke", args.iter().map(OsString::from));
         assert_eq!(parse(&[]).unwrap(), "foot");
         assert_eq!(
             parse(&["-c", "weston-terminal"]).unwrap(),
@@ -105,5 +112,15 @@ mod tests {
         for bad in [&["-c"][..], &["-c", ""], &["--oops"], &["-c", "foot", "-L"]] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn native_session_has_its_own_usage() {
+        assert_eq!(
+            native_command("--native", std::iter::empty()).unwrap(),
+            "foot"
+        );
+        let error = native_command("--native", [OsString::from("-c")].into_iter()).unwrap_err();
+        assert_eq!(error.to_string(), "Usage: viwm --native [-c PROGRAM]");
     }
 }

@@ -23,7 +23,7 @@ use smithay::{
 };
 
 use crate::{
-    input::{InputMode, NativeKeyAction},
+    input::{InputMode, NativeKeyAction, NativeMode},
     layout::{Axis, Layout},
     CalloopData,
 };
@@ -38,7 +38,7 @@ pub struct ViWm {
     pub(crate) active_tab: usize,
     pub(crate) focused_title: String,
     pub loop_signal: LoopSignal,
-    pub native_smoke: bool,
+    pub(crate) native_mode: Option<NativeMode>,
     pub(crate) native_action: Option<NativeKeyAction>,
     pub(crate) input_mode: InputMode,
     pub(crate) intercepted_keys: HashSet<Keycode>,
@@ -121,7 +121,7 @@ impl ViWm {
             active_tab: 0,
             focused_title: String::new(),
             loop_signal,
-            native_smoke: false,
+            native_mode: None,
             native_action: None,
             input_mode: InputMode::default(),
             intercepted_keys: HashSet::new(),

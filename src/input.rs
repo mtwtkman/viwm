@@ -19,6 +19,13 @@ use crate::{
 pub(crate) enum NativeKeyAction {
     Quit,
     SwitchVt(i32),
+    LaunchClient,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum NativeMode {
+    Smoke,
+    Session,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -98,6 +105,7 @@ fn smoke_key_action(
     ctrl: bool,
     alt: bool,
     physical_f: Option<i32>,
+    smoke: bool,
 ) -> Option<NativeKeyAction> {
     let modified = modified.raw();
     if (keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12).contains(&modified) {
@@ -118,13 +126,30 @@ fn smoke_key_action(
         if let Some(vt) = physical_f {
             return Some(NativeKeyAction::SwitchVt(vt));
         }
-        if symbols.contains(&keysyms::KEY_Escape.into()) {
+        if smoke && symbols.contains(&keysyms::KEY_Escape.into()) {
             return Some(NativeKeyAction::Quit);
         }
     }
-    symbols
-        .contains(&keysyms::KEY_F12.into())
-        .then_some(NativeKeyAction::Quit)
+    (smoke && symbols.contains(&keysyms::KEY_F12.into())).then_some(NativeKeyAction::Quit)
+}
+
+fn session_key_action(
+    raw: &[Keysym],
+    logo: bool,
+    shift: bool,
+    ctrl: bool,
+    alt: bool,
+) -> Option<NativeKeyAction> {
+    if !logo || ctrl || alt {
+        return None;
+    }
+    if shift && raw.contains(&keysyms::KEY_Escape.into()) {
+        Some(NativeKeyAction::Quit)
+    } else if !shift && raw.contains(&keysyms::KEY_Return.into()) {
+        Some(NativeKeyAction::LaunchClient)
+    } else {
+        None
+    }
 }
 
 // Smithay's libinput backend passes the Linux evdev code plus the XKB offset.
@@ -164,7 +189,7 @@ impl ViWm {
                 if state.intercepted_keys.contains(&code) {
                     return FilterResult::Intercept(KeyboardAction::Swallow);
                 }
-                let action = if state.native_smoke {
+                let action = if let Some(mode) = state.native_mode {
                     let physical_f = physical_function_key(code);
                     let physical = if physical_f.is_some() && !(modifiers.ctrl && modifiers.alt) {
                         physical_vt_modifiers(keyboard.pressed_keys())
@@ -173,13 +198,28 @@ impl ViWm {
                     };
                     let ctrl = modifiers.ctrl || physical.0;
                     let alt = modifiers.alt || physical.1;
+                    let raw = key.raw_syms();
                     let action = smoke_key_action(
-                        &key.raw_syms(),
+                        &raw,
                         key.modified_sym(),
                         ctrl,
                         alt,
                         physical_f,
-                    );
+                        mode == NativeMode::Smoke,
+                    )
+                    .or_else(|| {
+                        (mode == NativeMode::Session)
+                            .then(|| {
+                                session_key_action(
+                                    &raw,
+                                    modifiers.logo,
+                                    modifiers.shift,
+                                    modifiers.ctrl,
+                                    modifiers.alt,
+                                )
+                            })
+                            .flatten()
+                    });
                     // Report only function-key attempts and VT requests, not client text.
                     if let Some(NativeKeyAction::SwitchVt(vt)) = action {
                         eprintln!("Native smoke test: shortcut recognized for tty{vt}.");
@@ -414,12 +454,12 @@ impl ViWm {
 
 #[cfg(test)]
 mod tests {
-    use super::{smoke_key_action, Keysym, NativeKeyAction};
+    use super::{session_key_action, smoke_key_action, Keysym, NativeKeyAction};
     use smithay::input::keyboard::keysyms;
 
     fn shortcut(raw: u32, ctrl: bool, alt: bool) -> Option<NativeKeyAction> {
         let symbol = Keysym::from(raw);
-        smoke_key_action(&[symbol], symbol, ctrl, alt, None)
+        smoke_key_action(&[symbol], symbol, ctrl, alt, None, true)
     }
 
     #[test]
@@ -524,17 +564,45 @@ mod tests {
             assert_eq!(f, Some(vt));
             let (ctrl, alt) = physical_vt_modifiers([37_u32.into(), 108_u32.into()]);
             assert_eq!(
-                smoke_key_action(&[altgr], altgr, ctrl, alt, f),
+                smoke_key_action(&[altgr], altgr, ctrl, alt, f, true),
                 Some(NativeKeyAction::SwitchVt(vt))
             );
-            assert_eq!(smoke_key_action(&[altgr], altgr, ctrl, false, f), None);
-            assert_eq!(smoke_key_action(&[altgr], altgr, false, alt, f), None);
+            assert_eq!(
+                smoke_key_action(&[altgr], altgr, ctrl, false, f, true),
+                None
+            );
+            assert_eq!(smoke_key_action(&[altgr], altgr, false, alt, f, true), None);
         }
         assert_eq!(physical_function_key(0_u32.into()), None);
         assert_eq!(physical_function_key((183_u32 + 8).into()), None);
         assert_eq!(
             physical_vt_modifiers([50_u32.into(), 133_u32.into()]),
             (false, false)
+        );
+    }
+
+    #[test]
+    fn experimental_session_keeps_normal_f12_and_uses_explicit_controls() {
+        let f12 = keysyms::KEY_F12.into();
+        assert_eq!(
+            smoke_key_action(&[f12], f12, false, false, Some(12), false),
+            None
+        );
+        assert_eq!(
+            smoke_key_action(&[f12], f12, true, true, Some(12), false),
+            Some(NativeKeyAction::SwitchVt(12))
+        );
+        let escape = [keysyms::KEY_Escape.into()];
+        let enter = [keysyms::KEY_Return.into()];
+        assert_eq!(session_key_action(&escape, true, false, false, false), None);
+        assert_eq!(
+            session_key_action(&escape, true, true, false, false),
+            Some(NativeKeyAction::Quit)
+        );
+        assert_eq!(session_key_action(&enter, false, false, false, false), None);
+        assert_eq!(
+            session_key_action(&enter, true, false, false, false),
+            Some(NativeKeyAction::LaunchClient)
         );
     }
 }
