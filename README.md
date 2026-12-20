@@ -14,7 +14,7 @@ Install Rust, Wayland, EGL/GLES and xkbcommon development libraries, and foot. F
 cargo run --release -- -c foot
 ```
 
-Check terminal rendering, typing, pointer clicks and scrolling. Close the host window to exit. This is a temporary baseline adapted from Smithay v0.7.0 Smallvil (MIT; see LICENSE-SMITHAY). It still uses the upstream floating grabs and continuous redraw; neither is the intended production design. Native DRM and modal tiling are not implemented yet.
+Check terminal rendering, typing, pointer clicks and scrolling. Close the host window to exit. This is a temporary baseline adapted from Smithay v0.7.0 Smallvil (MIT; see LICENSE-SMITHAY). It still uses the upstream floating grabs and continuous redraw; neither is the intended production design. This nested test does not exercise native DRM. Modal tiling is not implemented yet.
 
 ## Native seat probe
 
@@ -29,3 +29,33 @@ and GLES. It submits a blue test frame and waits up to three seconds for a
 page-flip event before releasing resources and exiting. Run only from a local
 TTY, not inside an active graphical session. This is not a compositor session;
 VT switching and session pause/resume are not supported yet.
+
+## First interactive native smoke test (X121e / Void Linux)
+
+This is a single-output test, not a login session or a replacement for river.
+Keep the existing session configuration. Build on Void (the debug build is
+sufficient); run the binary as your regular user from a local TTY with no other
+compositor running and external displays disconnected. Use the existing libseat provider (elogind or seatd) and an
+absolute, user-owned `XDG_RUNTIME_DIR`. See the
+[Void session and seat guide](https://docs.voidlinux.org/config/session-management.html).
+Use Rust/Cargo, a C linker and `pkg-config`, plus `foot`, `wayland-devel`,
+`libxkbcommon-devel`, `MesaLib-devel` (EGL/GLES and GBM), `eudev-libudev-devel`,
+`libinput-devel` and `libseat-devel`. Reuse packages already installed.
+
+```sh
+cargo build
+./target/debug/viwm --native-probe
+RUST_LOG=info ./target/debug/viwm --native-smoke 2> ~/viwm-native-smoke.log
+```
+
+1. The probe displays a blue test frame and reports `Test frame presented`.
+2. The interactive test opens `foot` on the laptop panel. Confirm text is
+   readable and upright. Type and run `printf 'viwm-ok\n'`. Move the pointer
+   using the touchpad or TrackPoint; check that the yellow marker moves and
+   that terminal selection works.
+3. Press **Ctrl+Alt+Esc** and confirm the same TTY shell reappears. The test stops
+   on seat deactivation or after 60 seconds as a fallback. If it fails, keep the
+   log and note which step failed. A missing DRM page flip is reported separately.
+
+The smoke mode does not resume a session after seat loss, handle display
+hotplug, or provide screen locking. Do not use it as a daily session.

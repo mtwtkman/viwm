@@ -9,9 +9,9 @@ Track implementation in issue #2 until native MVP; use separate issues for later
 - [x] Initialize DRM device with atomic/legacy KMS fallback (merged; hardware validation pending).
 - [x] Initialize GBM/EGL/GLES (merged; hardware validation pending).
 - [x] Initialize DRM surface and scanout buffer (merged; hardware validation pending).
-- [ ] Render and present a test frame (current increment).
-- [ ] Handle session pause/resume.
-- [ ] Native libinput, Wayland terminal interaction, X121e validation.
+- [x] Implement native test-frame presentation (merged; hardware validation pending).
+- [ ] Verify native test-frame presentation and the interactive libinput / foot smoke on X121e.
+- [ ] Implement persistent native session pause/resume and VT switching (the smoke exits on seat loss).
 - [ ] Modal binary split layout, tab pages, toolbar and command palette.
 - [ ] Session startup script (external processes only).
 - [ ] ext-session-lock-v1 and ext-idle-notify-v1; invoke swaylock, use swayidle and elogind; fail closed on locker crash. Required before daily use.

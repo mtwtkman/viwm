@@ -1,10 +1,10 @@
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     input::{
-        keyboard::FilterResult,
+        keyboard::{keysyms, FilterResult},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -20,14 +20,27 @@ impl ViWm {
                 let serial = SERIAL_COUNTER.next_serial();
                 let time = Event::time_msec(&event);
 
-                self.seat.get_keyboard().unwrap().input::<(), _>(
+                let native_smoke = self.native_smoke;
+                let quit = self.seat.get_keyboard().unwrap().input::<(), _>(
                     self,
                     event.key_code(),
                     event.state(),
                     serial,
                     time,
-                    |_, _, _| FilterResult::Forward,
+                    |_, modifiers, key| {
+                        if native_smoke
+                            && event.state() == KeyState::Pressed
+                            && modifiers.ctrl
+                            && modifiers.alt
+                            && key.raw_syms().contains(&keysyms::KEY_Escape.into())
+                        {
+                            FilterResult::Intercept(())
+                        } else {
+                            FilterResult::Forward
+                        }
+                    },
                 );
+                self.quit_requested |= quit.is_some();
             }
             InputEvent::PointerMotion { event, .. } => {
                 let Some(output) = self.space.outputs().next() else {

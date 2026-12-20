@@ -14,7 +14,7 @@ use smithay::{
             Resource,
         },
     },
-    utils::{Rectangle, Serial},
+    utils::{Rectangle, Serial, SERIAL_COUNTER},
     wayland::{
         compositor::with_states,
         shell::xdg::{
@@ -35,8 +35,16 @@ impl XdgShellHandler for ViWm {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        let focus = self.native_smoke.then(|| surface.wl_surface().clone());
         let window = Window::new_wayland_window(surface);
-        self.space.map_element(window, (0, 0), false);
+        self.space.map_element(window, (0, 0), self.native_smoke);
+        if let Some(focus) = focus {
+            self.seat.get_keyboard().unwrap().set_focus(
+                self,
+                Some(focus),
+                SERIAL_COUNTER.next_serial(),
+            );
+        }
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
