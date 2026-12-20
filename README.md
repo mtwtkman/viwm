@@ -16,6 +16,18 @@ cargo run --release -- -c foot
 
 Check terminal rendering, typing, pointer clicks and scrolling. Close the host window to exit. This is a temporary baseline adapted from Smithay v0.7.0 Smallvil (MIT; see LICENSE-SMITHAY). It still uses the upstream floating grabs and continuous redraw; neither is the intended production design. This nested test does not exercise native DRM. Modal tiling is not implemented yet.
 
+For an automated nested input check without a physical desktop, install
+`Xvfb`, `xauth`, `xdotool`, `wev` and Mesa software GL, then run:
+
+```sh
+cargo build
+bash tests/nested-input.sh ./target/debug/viwm
+```
+
+The script starts a private Xvfb display and checks that a Wayland client
+receives real nested motion, click, scroll and keyboard events. It does not
+exercise native libinput/DRM, the native quit key, or display-state restoration.
+
 ## Native seat probe
 
 From a local TTY with a working libseat provider, run:
@@ -61,7 +73,8 @@ RUST_LOG=info ./target/debug/viwm --native-smoke 2> ~/viwm-native-smoke.log
 On X121e, the maintainer observed the blue probe, `foot` rendering, typing
 and a return to the TTY after `exit`. The original Ctrl+Alt+Esc did not work,
 and Smithay logged an atomic restore error (`EINVAL`) during teardown
-despite the TTY coming back. Pointer input and F12 are not yet confirmed.
+despite the TTY coming back. F12 was subsequently verified on the X121e.
+Native pointer input and the restore warning still need a hardware check.
 To isolate the restore warning, repeat with `SMITHAY_USE_LEGACY=1` for that
 invocation only and compare the log; do not change the system configuration.
 
