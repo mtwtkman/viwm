@@ -51,6 +51,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     crate::winit::init_winit(&mut event_loop, &mut state)?;
+    #[cfg(feature = "test-privacy-shield")]
+    if std::env::var_os("VIWM_TEST_SESSION_LOCK").is_some_and(|value| value == "1") {
+        state.enable_nested_lock();
+    }
 
     std::process::Command::new(options.command).spawn().ok();
     startup::run(&event_loop, &state, options.startup.as_deref());

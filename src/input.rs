@@ -308,7 +308,7 @@ impl ViWm {
     }
 
     #[cfg(feature = "test-privacy-shield")]
-    fn hide_desktop(&mut self, serial: Serial, time: u32) {
+    pub(crate) fn hide_desktop(&mut self, serial: Serial, time: u32) {
         use smithay::wayland::selection::data_device::set_data_device_focus;
 
         self.desktop_hidden = true;
@@ -354,6 +354,15 @@ impl ViWm {
             self.idle_notifier.notify_activity(&self.seat);
         }
         if self.desktop_hidden {
+            #[cfg(feature = "test-privacy-shield")]
+            if let InputEvent::Keyboard { event, .. } = event {
+                self.lock_key(
+                    event.key_code(),
+                    event.state(),
+                    SERIAL_COUNTER.next_serial(),
+                    event.time_msec(),
+                );
+            }
             return;
         }
         match event {

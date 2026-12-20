@@ -21,13 +21,14 @@ jobs:
         run: cargo +stable build
       - name: Install nested input test tools
         if: github.event_name == 'pull_request'
-        run: sudo apt-get install -y libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool wev foot swayidle
+        run: sudo apt-get install -y libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool wev foot swayidle swaylock wayland-protocols
       - name: Check nested Wayland input
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
         run: |
           cargo +stable build --features test-privacy-shield
           VIWM_TEST_PRIVACY_SHIELD=1 bash tests/nested-input.sh ./target/debug/viwm
+          bash tests/nested-lock.sh ./target/debug/viwm
       - run: cargo +stable test
       - if: github.ref == 'refs/heads/main'
         run: cargo +stable build --release
