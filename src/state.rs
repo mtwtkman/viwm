@@ -73,7 +73,11 @@ impl TabPage {
 }
 
 impl ViWm {
-    pub fn new(event_loop: &mut EventLoop<ViWm>, display: Display<Self>, seat_name: &str) -> Self {
+    pub fn new(
+        event_loop: &mut EventLoop<'static, ViWm>,
+        display: Display<Self>,
+        seat_name: &str,
+    ) -> Self {
         let start_time = std::time::Instant::now();
 
         let dh = display.handle();
