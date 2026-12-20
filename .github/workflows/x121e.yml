@@ -70,8 +70,8 @@ jobs:
           set -euo pipefail
           docker run --rm -i --platform linux/amd64 \
             -v "$PWD/dist:/dist:ro" -e ARCHIVE_NAME="$ARTIFACT_NAME" \
-            ghcr.io/void-linux/void-glibc:latest bash -se <<'VERIFY'
-          xbps-install -Sy libgbm libseat libinput wayland libxkbcommon libgcc eudev-libudev
+            ghcr.io/void-linux/void-glibc:latest /bin/sh -se <<'VERIFY'
+          xbps-install -Sy tar gzip libgbm libseat libinput wayland libxkbcommon libgcc eudev-libudev
           mkdir /tmp/test
           tar -xzf "/dist/$ARCHIVE_NAME.tar.gz" -C /tmp/test
           cd "/tmp/test/$ARCHIVE_NAME"
