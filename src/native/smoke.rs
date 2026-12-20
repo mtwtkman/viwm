@@ -3,6 +3,7 @@ use super::{
     SeatFd,
 };
 use crate::{
+    handlers::session_lock::LockFrame,
     input::{NativeKeyAction, NativeMode},
     toolbar::{DesktopOverlay, Toolbar},
     ViWm,
@@ -52,6 +53,7 @@ struct ScanoutEvents {
 struct PendingFrame {
     id: FrameId,
     deadline: Instant,
+    lock: Option<LockFrame>,
 }
 
 // Each active period owns its own DRM descriptor and its own event source.
@@ -161,7 +163,12 @@ fn virtual_console_number(path: &Path) -> Option<i32> {
     number.parse().ok()
 }
 
-pub(crate) fn run_native(command: &OsStr, mode: NativeMode, startup: Option<&OsStr>) -> RunResult {
+pub(crate) fn run_native(
+    command: &OsStr,
+    mode: NativeMode,
+    startup: Option<&OsStr>,
+    experimental_lock: bool,
+) -> RunResult {
     let current_vt = std::fs::read_link("/proc/self/fd/0")
         .ok()
         .and_then(|path| virtual_console_number(&path))
@@ -207,6 +214,7 @@ pub(crate) fn run_native(command: &OsStr, mode: NativeMode, startup: Option<&OsS
         current_vt,
         mode,
         startup,
+        experimental_lock,
     );
     input.suspend();
     result
@@ -221,6 +229,7 @@ fn run_session(
     current_vt: i32,
     mode: NativeMode,
     startup: Option<&OsStr>,
+    experimental_lock: bool,
 ) -> RunResult {
     let mut event_loop = EventLoop::<ViWm>::try_new()?;
     let display = Display::new()?;
@@ -241,6 +250,9 @@ fn run_session(
     let mut scanout = Some(Scanout::open(&session, &handle)?);
     scanout.as_ref().unwrap().configure_output(&output);
     state.space.map_output(&output, (0, 0));
+    if experimental_lock {
+        state.enable_session_lock();
+    }
     let input_paused = paused.clone();
     let input_ready = Rc::new(Cell::new(false));
     let accepts_input = input_ready.clone();
@@ -274,8 +286,13 @@ fn run_session(
             SMOKE_DURATION.as_secs()
         ),
         NativeMode::Session => eprintln!(
-            "Experimental native session: tty{current_vt}; Super+Enter reopens the client; Super+Shift+Esc exits; no screen lock."
+            "Experimental native session: tty{current_vt}; Super+Enter reopens the client; Super+Shift+Esc exits."
         ),
+    }
+    if experimental_lock {
+        eprintln!("Native experiment: session-lock enabled for supervised testing only.");
+    } else if mode == NativeMode::Session {
+        eprintln!("Screen lock is disabled.");
     }
     let mut child = Some(spawn_client(command, &state)?);
     crate::startup::run(&event_loop, &state, startup);
@@ -346,6 +363,9 @@ fn run_session(
         if matches!(transition, ScanoutChange::Open | ScanoutChange::Replace) {
             let current = Scanout::open(&session, &handle)?;
             current.configure_output(&output);
+            if let Some(mode) = output.current_mode() {
+                state.resize_lock_surface(mode.size.to_logical(1));
+            }
             state.retile();
             damage = OutputDamageTracker::from_output(&output);
             toolbar = Toolbar::default();
@@ -365,6 +385,18 @@ fn run_session(
         if flipped {
             if let Some(frame) = current.pending.take() {
                 confirm_presented(frame.id, device.buffered.frame_submitted()?)?;
+                if let Some(lock) = frame.lock {
+                    if let Some(surface) = &lock.surface {
+                        smithay::desktop::utils::send_frames_surface_tree(
+                            surface,
+                            &output,
+                            state.start_time.elapsed(),
+                            None,
+                            |_, _| Some(output.clone()),
+                        );
+                    }
+                    state.lock_frame_presented(lock);
+                }
                 if awaiting_resume_flip {
                     input
                         .resume()
@@ -419,38 +451,46 @@ fn run_session(
         state.space.refresh();
         state.popups.cleanup();
         if current.pending.is_none() && vt_handoff.is_none() {
-            let pos = state.seat.get_pointer().unwrap().current_location();
-            let cursor = DesktopOverlay::Cursor(SolidColorRenderElement::new(
-                cursor_id.clone(),
-                Rectangle::new((pos.x as i32, pos.y as i32).into(), (8, 8).into()),
-                smithay::backend::renderer::utils::CommitCounter::default(),
-                [0.95, 0.75, 0.25, 1.0],
-                Kind::Cursor,
-            ));
             let (mut buffer, age) = device.next_buffer()?;
+            let mut lock_frame = None;
             let rendered = {
                 let mut target = device.renderer.bind(&mut buffer)?;
                 let size = output.current_mode().unwrap().size;
-                let spaces = [&state.space];
-                let (visible, overlays, background): (&[_], _, _) = if state.desktop_hidden {
-                    (&[], Vec::new(), [0.0, 0.0, 0.0, 1.0])
+                if state.desktop_hidden {
+                    let (frame, elements) =
+                        state.lock_elements(&mut device.renderer, size.to_logical(1));
+                    lock_frame = frame;
+                    damage.render_output(
+                        &mut device.renderer,
+                        &mut target,
+                        age,
+                        &elements,
+                        [0.0, 0.0, 0.0, 1.0],
+                    )?
                 } else {
+                    let pos = state.seat.get_pointer().unwrap().current_location();
+                    let cursor = DesktopOverlay::Cursor(SolidColorRenderElement::new(
+                        cursor_id.clone(),
+                        Rectangle::new((pos.x as i32, pos.y as i32).into(), (8, 8).into()),
+                        smithay::backend::renderer::utils::CommitCounter::default(),
+                        [0.95, 0.75, 0.25, 1.0],
+                        Kind::Cursor,
+                    ));
                     let bar = toolbar.element(&mut device.renderer, size.w, size.h, &state)?;
                     let mut overlays = vec![cursor];
                     overlays.extend(bar.map(DesktopOverlay::Toolbar));
-                    (&spaces, overlays, [0.1, 0.1, 0.1, 1.0])
-                };
-                smithay::desktop::space::render_output(
-                    &output,
-                    &mut device.renderer,
-                    &mut target,
-                    1.0,
-                    age,
-                    visible.iter().copied(),
-                    &overlays,
-                    &mut damage,
-                    background,
-                )?
+                    smithay::desktop::space::render_output(
+                        &output,
+                        &mut device.renderer,
+                        &mut target,
+                        1.0,
+                        age,
+                        [&state.space],
+                        &overlays,
+                        &mut damage,
+                        [0.1, 0.1, 0.1, 1.0],
+                    )?
+                }
             };
             if let Some(damaged) = rendered.damage {
                 let id = FrameId(next_frame);
@@ -463,6 +503,7 @@ fn run_session(
                 current.pending = Some(PendingFrame {
                     id,
                     deadline: Instant::now() + PAGE_FLIP_TIMEOUT,
+                    lock: lock_frame,
                 });
             }
             // An undamaged frame may still carry a client frame request.

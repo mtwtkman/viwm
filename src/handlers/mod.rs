@@ -1,5 +1,4 @@
 mod compositor;
-#[cfg(feature = "test-privacy-shield")]
 pub(crate) mod session_lock;
 mod xdg_shell;
 

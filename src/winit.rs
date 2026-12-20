@@ -66,21 +66,18 @@ pub fn init_winit(
                         None,
                     );
                     state.retile();
-                    #[cfg(feature = "test-privacy-shield")]
-                    state.resize_nested_lock(size.to_logical(1));
+                    state.resize_lock_surface(size.to_logical(1));
                 }
                 WinitEvent::Input(event) => state.process_input_event(event),
                 WinitEvent::Redraw => {
                     let size = backend.window_size();
                     let damage = Rectangle::from_size(size);
 
-                    #[cfg(feature = "test-privacy-shield")]
-                    let mut lock_surface = None;
+                    let mut lock_frame = None;
                     {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
-                        #[cfg(feature = "test-privacy-shield")]
                         if state.desktop_hidden {
-                            let (surface, elements) =
+                            let (frame, elements) =
                                 state.lock_elements(renderer, size.to_logical(1));
                             damage_tracker
                                 .render_output(
@@ -91,23 +88,9 @@ pub fn init_winit(
                                     [0.0, 0.0, 0.0, 1.0],
                                 )
                                 .unwrap();
-                            lock_surface = surface;
-                        }
-                        #[cfg(feature = "test-privacy-shield")]
-                        let draw_desktop = !state.desktop_hidden;
-                        #[cfg(not(feature = "test-privacy-shield"))]
-                        let draw_desktop = true;
-                        if draw_desktop {
-                            let spaces = [&state.space];
-                            let (visible, bar, background): (&[_], _, _) = if state.desktop_hidden {
-                                (&[], None, [0.0, 0.0, 0.0, 1.0])
-                            } else {
-                                (
-                                    &spaces,
-                                    toolbar.element(renderer, size.w, size.h, state).unwrap(),
-                                    [0.1, 0.1, 0.1, 1.0],
-                                )
-                            };
+                            lock_frame = frame;
+                        } else {
+                            let bar = toolbar.element(renderer, size.w, size.h, state).unwrap();
                             smithay::desktop::space::render_output::<
                                 _,
                                 MemoryRenderBufferRenderElement<GlesRenderer>,
@@ -119,18 +102,17 @@ pub fn init_winit(
                                 &mut framebuffer,
                                 1.0,
                                 0,
-                                visible.iter().copied(),
+                                [&state.space],
                                 bar.as_slice(),
                                 &mut damage_tracker,
-                                background,
+                                [0.1, 0.1, 0.1, 1.0],
                             )
                             .unwrap();
                         }
                     }
                     backend.submit(Some(&[damage])).unwrap();
-                    #[cfg(feature = "test-privacy-shield")]
-                    if state.desktop_hidden {
-                        if let Some(surface) = &lock_surface {
+                    if let Some(frame) = lock_frame {
+                        if let Some(surface) = &frame.surface {
                             smithay::desktop::utils::send_frames_surface_tree(
                                 surface,
                                 &output,
@@ -139,7 +121,8 @@ pub fn init_winit(
                                 |_, _| Some(output.clone()),
                             );
                         }
-                        state.nested_lock_frame_submitted(lock_surface);
+                        // This backend only exposes the protocol in the nested CI fixture.
+                        state.lock_frame_presented(frame);
                     }
 
                     if !state.desktop_hidden {

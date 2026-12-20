@@ -34,7 +34,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             args.next();
             let options = session_options(flag, args)?;
-            return native::run_native(&options.command, mode, options.startup.as_deref());
+            return native::run_native(
+                &options.command,
+                mode,
+                options.startup.as_deref(),
+                options.experimental_lock,
+            );
         }
         _ => {}
     }
@@ -53,7 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     crate::winit::init_winit(&mut event_loop, &mut state)?;
     #[cfg(feature = "test-privacy-shield")]
     if std::env::var_os("VIWM_TEST_SESSION_LOCK").is_some_and(|value| value == "1") {
-        state.enable_nested_lock();
+        state.enable_session_lock();
     }
 
     std::process::Command::new(options.command).spawn().ok();
@@ -71,6 +76,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 struct SessionOptions {
     command: OsString,
     startup: Option<OsString>,
+    experimental_lock: bool,
 }
 
 fn session_options(
@@ -84,14 +90,27 @@ fn session_options(
     } else {
         ""
     };
+    let lock_suffix = if mode == "--native" {
+        " [--experimental-lock]"
+    } else {
+        ""
+    };
     let usage = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("Usage: viwm{prefix}{mode} [-c PROGRAM]{suffix}"),
+            format!("Usage: viwm{prefix}{mode} [-c PROGRAM]{suffix}{lock_suffix}"),
         )
     };
     let (mut command, mut startup) = (None, None);
+    let mut experimental_lock = false;
     while let Some(flag) = args.next() {
+        if flag == "--experimental-lock" {
+            if mode != "--native" || experimental_lock {
+                return Err(usage());
+            }
+            experimental_lock = true;
+            continue;
+        }
         let option = match flag.to_str() {
             Some("-c" | "--command") if command.is_none() => &mut command,
             Some("--startup") if allow_startup && startup.is_none() => &mut startup,
@@ -106,6 +125,7 @@ fn session_options(
     Ok(SessionOptions {
         command: command.unwrap_or_else(|| "foot".into()),
         startup,
+        experimental_lock,
     })
 }
 
@@ -154,5 +174,19 @@ mod tests {
                 assert!(parse(bad).is_err(), "{bad:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_native_lock_is_explicitly_opted_in() {
+        let parse =
+            |mode: &str, args: &[&str]| session_options(mode, args.iter().map(OsString::from));
+        assert!(!parse("--native", &[]).unwrap().experimental_lock);
+        assert!(
+            parse("--native", &["--experimental-lock"])
+                .unwrap()
+                .experimental_lock
+        );
+        assert!(parse("", &["--experimental-lock"]).is_err());
+        assert!(parse("--native-smoke", &["--experimental-lock"]).is_err());
     }
 }
