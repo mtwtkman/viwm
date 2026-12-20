@@ -130,6 +130,21 @@ The X121e maintainer also confirmed that switching TTYs works with the
 physical function-row fallback. The atomic restore warning has not been
 confirmed resolved.
 
+## Session startup script
+
+Pass `--startup /path/to/executable-script` in nested mode or with `--native`.
+viwm runs it once after the output and Wayland listener are set up. It runs
+asynchronously, uses viwm's `WAYLAND_DISPLAY`, and receives
+`XDG_SESSION_TYPE=wayland` and `XDG_CURRENT_DESKTOP=viwm`. It inherits the
+other session environment except `DISPLAY` and `WAYLAND_SOCKET`, with no
+terminal input. Give it a shebang if it is a shell script. viwm does not
+interpret the path as a shell command.
+
+An error does not stop viwm. The directly launched script is reaped without
+polling (Linux 5.3 or newer) and stopped on normal session shutdown if still
+running; background descendants are not managed. Native smoke mode does not
+run a startup script.
+
 ## Experimental persistent native session
 
 Use the same local TTY and seat setup as the smoke test. This mode does not

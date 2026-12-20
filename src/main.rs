@@ -5,9 +5,12 @@ mod handlers;
 mod input;
 mod layout;
 mod native;
+mod startup;
 mod state;
 mod toolbar;
 mod winit;
+
+use std::{ffi::OsString, io};
 
 use smithay::reexports::{
     calloop::EventLoop,
@@ -27,22 +30,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing_subscriber::fmt().init();
     }
 
-    let mut args = std::env::args_os().skip(1);
-    let first = args.next();
-    match first.as_deref().and_then(|arg| arg.to_str()) {
+    let mut args = std::env::args_os().skip(1).peekable();
+    let first = args.peek();
+    match first.and_then(|arg| arg.to_str()) {
         Some("--native-probe") => return native::probe(),
         Some(flag @ ("--native-smoke" | "--native")) => {
-            let command = native_command(flag, args)?;
-            let mode = if flag == "--native-smoke" {
-                input::NativeMode::Smoke
+            let (flag, mode) = if flag == "--native-smoke" {
+                ("--native-smoke", input::NativeMode::Smoke)
             } else {
-                input::NativeMode::Session
+                ("--native", input::NativeMode::Session)
             };
-            return native::run_native(&command, mode);
+            args.next();
+            let options = session_options(flag, args)?;
+            return native::run_native(&options.command, mode, options.startup.as_deref());
         }
         _ => {}
     }
 
+    let options = session_options("", args)?;
     let mut event_loop: EventLoop<CalloopData> = EventLoop::try_new()?;
 
     let display: Display<ViWm> = Display::new()?;
@@ -56,11 +61,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     crate::winit::init_winit(&mut event_loop, &mut data)?;
 
-    let command = match (first.as_deref(), args.next()) {
-        (Some(flag), Some(command)) if flag == "-c" || flag == "--command" => command,
-        _ => "foot".into(),
-    };
-    std::process::Command::new(command).spawn().ok();
+    std::process::Command::new(options.command).spawn().ok();
+    startup::run(&event_loop, &data.state, options.startup.as_deref());
 
     event_loop.run(None, &mut data, move |_| {
         // ViWm is running
@@ -69,58 +71,92 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn native_command(
-    flag: &str,
-    mut args: impl Iterator<Item = std::ffi::OsString>,
-) -> std::io::Result<std::ffi::OsString> {
-    let error = || {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("Usage: viwm {flag} [-c PROGRAM]"),
+#[derive(Debug)]
+struct SessionOptions {
+    command: OsString,
+    startup: Option<OsString>,
+}
+
+fn session_options(
+    mode: &str,
+    mut args: impl Iterator<Item = OsString>,
+) -> io::Result<SessionOptions> {
+    let allow_startup = mode != "--native-smoke";
+    let prefix = if mode.is_empty() { "" } else { " " };
+    let suffix = if allow_startup {
+        " [--startup PATH]"
+    } else {
+        ""
+    };
+    let usage = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Usage: viwm{prefix}{mode} [-c PROGRAM]{suffix}"),
         )
     };
-    let Some(flag) = args.next() else {
-        return Ok("foot".into());
-    };
-    if flag != "-c" && flag != "--command" {
-        return Err(error());
+    let (mut command, mut startup) = (None, None);
+    while let Some(flag) = args.next() {
+        let option = match flag.to_str() {
+            Some("-c" | "--command") if command.is_none() => &mut command,
+            Some("--startup") if allow_startup && startup.is_none() => &mut startup,
+            _ => return Err(usage()),
+        };
+        *option = Some(
+            args.next()
+                .filter(|value| !value.is_empty() && !value.as_encoded_bytes().starts_with(b"-"))
+                .ok_or_else(usage)?,
+        );
     }
-    let command = args
-        .next()
-        .filter(|arg| !arg.is_empty())
-        .ok_or_else(error)?;
-    if args.next().is_some() {
-        return Err(error());
-    }
-    Ok(command)
+    Ok(SessionOptions {
+        command: command.unwrap_or_else(|| "foot".into()),
+        startup,
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::native_command;
+    use super::session_options;
     use std::ffi::OsString;
 
     #[test]
-    fn native_smoke_accepts_only_one_executable() {
+    fn native_smoke_has_no_startup_hook() {
         let parse =
-            |args: &[&str]| native_command("--native-smoke", args.iter().map(OsString::from));
-        assert_eq!(parse(&[]).unwrap(), "foot");
+            |args: &[&str]| session_options("--native-smoke", args.iter().map(OsString::from));
+        assert_eq!(parse(&[]).unwrap().command, "foot");
         assert_eq!(
-            parse(&["-c", "weston-terminal"]).unwrap(),
+            parse(&["-c", "weston-terminal"]).unwrap().command,
             "weston-terminal"
         );
-        for bad in [&["-c"][..], &["-c", ""], &["--oops"], &["-c", "foot", "-L"]] {
+        for bad in [
+            &["-c"][..],
+            &["-c", ""],
+            &["--oops"],
+            &["-c", "foot", "-L"],
+            &["--startup", "./init"],
+        ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
     }
 
     #[test]
-    fn native_session_has_its_own_usage() {
-        assert_eq!(
-            native_command("--native", std::iter::empty()).unwrap(),
-            "foot"
-        );
-        let error = native_command("--native", [OsString::from("-c")].into_iter()).unwrap_err();
-        assert_eq!(error.to_string(), "Usage: viwm --native [-c PROGRAM]");
+    fn desktop_modes_accept_one_optional_startup_path() {
+        for mode in ["", "--native"] {
+            let parse = |args: &[&str]| session_options(mode, args.iter().map(OsString::from));
+            assert!(parse(&[]).unwrap().startup.is_none());
+            let options = parse(&["--startup", "./init script", "-c", "weston-terminal"]).unwrap();
+            assert_eq!(
+                options.startup.as_deref(),
+                Some(std::ffi::OsStr::new("./init script"))
+            );
+            assert_eq!(options.command, "weston-terminal");
+            for bad in [
+                &["--startup"][..],
+                &["--startup", "-c", "foot"],
+                &["--startup", "./init", "--startup", "./other"],
+                &["-c", "foot", "--command", "foot"],
+            ] {
+                assert!(parse(bad).is_err(), "{bad:?}");
+            }
+        }
     }
 }

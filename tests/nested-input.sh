@@ -61,8 +61,15 @@ echo "$$" >"$XDG_RUNTIME_DIR/wev.pid"
 printf '%s\n' "$WAYLAND_DISPLAY" >"$XDG_RUNTIME_DIR/socket-name"
 exec stdbuf -oL wev >"$XDG_RUNTIME_DIR/wev.log" 2>&1
 CLIENT
-chmod +x "$test_dir/client"
-"$1" -c "$test_dir/client" >"$test_dir/viwm.log" 2>&1 &
+cat >"$test_dir/startup" <<'STARTUP'
+#!/bin/sh
+printf '%s|%s|%s|%s|%s\n' "$WAYLAND_DISPLAY" "$XDG_SESSION_TYPE" \
+    "$XDG_CURRENT_DESKTOP" "${DISPLAY-unset}" "${WAYLAND_SOCKET-unset}" \
+    >>"$XDG_RUNTIME_DIR/startup.log"
+exit 7
+STARTUP
+chmod +x "$test_dir/client" "$test_dir/startup"
+"$1" -c "$test_dir/client" --startup "$test_dir/startup" >"$test_dir/viwm.log" 2>&1 &
 viwm_pid=$!
 
 wait_for() {
@@ -92,6 +99,8 @@ pointer_entered() {
 
 wait_for window_ready
 wait_for seen 'xdg_surface[^]]*\][[:space:]]+configure:'
+wait_for grep -Fq 'Session startup script exited: exit status: 7' "$test_dir/viwm.log"
+[[ $(cat "$test_dir/startup.log") == "$(cat "$test_dir/socket-name")|wayland|viwm|unset|unset" ]]
 xdotool windowfocus "$window"
 wait_for pointer_entered
 
@@ -335,4 +344,6 @@ wait_for grep -Eq 'xdg_surface[@#][0-9]+\.ack_configure\(' "$test_dir/foot.log"
 wait_for grep -Eq 'wl_surface[@#][0-9]+\.attach\(wl_buffer[@#][0-9]+' "$test_dir/foot.log"
 kill -0 "$foot_pid"
 printf 'foot maps a window with server-managed, frame-free decorations.\n'
+[[ $(wc -l <"$test_dir/startup.log") -eq 1 ]]
+printf 'The startup script ran once on the viwm socket; its nonzero exit did not stop the session.\n'
 INNER
