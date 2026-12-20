@@ -70,35 +70,42 @@ VT switching and session pause/resume are not supported yet.
 ## First interactive native smoke test (X121e / Void Linux)
 
 This is a single-output test, not a login session or a replacement for river.
-Keep the existing session configuration. Build on Void (the debug build is
-sufficient); run the binary as your regular user from a local TTY with no other
+Keep the existing session configuration. A prebuilt binary for x86-64 Void
+Linux glibc is available from [X121e smoke binary](https://github.com/mtwtkman/viwm/actions/workflows/x121e.yml).
+Use the **Run workflow** button to build the selected branch when needed.
+Download the artifact ZIP, extract the tarball inside it, then run
+`sha256sum -c SHA256SUMS` and `ldd ./viwm` in the extracted directory.
+`BUILD.txt` lists the source revision and required glibc symbol version.
+The CI check loads the binary in a Void container; it cannot verify your GPU,
+seat or input devices. Rust and build packages are not needed on the X121e.
+
+Run the binary as your regular user from a local TTY with no other
 compositor running and external displays disconnected. Use the existing libseat provider (elogind or seatd) and an
 absolute, user-owned `XDG_RUNTIME_DIR`. See the
 [Void session and seat guide](https://docs.voidlinux.org/config/session-management.html).
-Use Rust/Cargo, a C linker and `pkg-config`, plus `foot`, `wayland-devel`,
-`libxkbcommon-devel`, `MesaLib-devel` (EGL/GLES and GBM), `eudev-libudev-devel`,
-`libinput-devel` and `libseat-devel`. Reuse packages already installed.
 
 ```sh
-cargo build
-./target/debug/viwm --native-probe
-RUST_LOG=info ./target/debug/viwm --native-smoke 2> ~/viwm-native-smoke.log
+RUST_LOG=info ./viwm --native-smoke -c foot 2> ~/viwm-native-smoke.log
 ```
 
-1. The probe displays a blue test frame and reports `Test frame presented`.
-2. The interactive test opens `foot` on the laptop panel. Confirm text is
+To build locally instead, install Rust/Cargo, a C linker, `pkg-config`,
+`wayland-devel`, `libxkbcommon-devel`, `MesaLib-devel`,
+`eudev-libudev-devel`, `libinput-devel` and `libseat-devel`, then
+substitute `./target/debug/viwm` after `cargo build`.
+
+1. The interactive test opens `foot` on the laptop panel. Confirm text is
    readable and upright. Type and run `printf 'viwm-ok\n'`. Move the pointer
    using the touchpad or TrackPoint; check that the yellow marker moves and
-   that terminal selection works.
-3. Press **F12** or type `exit` in `foot` and confirm the same TTY shell reappears.
+   that terminal selection works. The toolbar should show the mode, tab and title.
+2. Press **F12** or type `exit` in `foot` and confirm the same TTY shell reappears.
    **Ctrl+Alt+Esc** is also accepted when the keymap supplies those modifiers.
    The test stops after 60 seconds of wall time as a fallback, including time
    away from the source TTY.
-4. From a fresh smoke run, press **Ctrl+Alt+F1–F12** for a different TTY
+3. From a fresh smoke run, press **Ctrl+Alt+F1–F12** for a different TTY
    with a getty. Before switching, start `sh` in `foot` and run `echo $$`.
    Switch back before 60 seconds expire, run `echo $$` again, and check that the
    PID and on-screen text are unchanged, keyboard modifiers are not stuck, and
-   the pointer responds. The log should show `paused`, `resumed`, and
+   the pointer and toolbar still work. The log should show `paused`, `resumed`, and
    `first page flip after resume`.
    This test uses the same output and clients; it reopens DRM on reactivation.
    A declined switch or missing deactivation leaves the current session running.
