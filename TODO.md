@@ -12,8 +12,9 @@ Track implementation in issue #2 until native MVP; use separate issues for later
 - [x] Implement native test-frame presentation (merged; hardware validation pending).
 - [x] X121e: verify the blue test frame, native foot display, text input and TTY return via `exit` and F12 (maintainer report).
 - [x] Build a downloadable x86-64 glibc smoke binary; verify loading on Void in CI.
-- [ ] X121e: verify native pointer input; investigate Smithay's atomic KMS restore warning on exit.
-- [ ] Verify native Ctrl+Alt+Fn handoff and pause/resume on hardware: same foot process, restored drawing, keyboard and pointer input.
+- [x] X121e: verify native pointer input and Ctrl+Alt+Fn TTY switching (maintainer report).
+- [ ] Investigate Smithay's atomic KMS restore warning on exit if it recurs.
+- [ ] X121e: keep `--native` running past the smoke timeout, close and reopen foot, and verify the intentional exit.
 - [x] Single-output binary tiling: split focused tile, reflow on resize, and expand siblings on close (nested test).
 - [x] Normal/Insert switch and directional h/j/k/l focus (nested test).
 - [x] One-shot v/s split direction override (nested test).

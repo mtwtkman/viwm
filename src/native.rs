@@ -230,4 +230,4 @@ fn flip_timeout() -> std::io::Error {
 }
 
 mod smoke;
-pub use smoke::run_smoke;
+pub(crate) use smoke::run_native;

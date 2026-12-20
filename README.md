@@ -121,5 +121,22 @@ Native pointer input and the restore warning still need a hardware check.
 To isolate the restore warning, repeat with `SMITHAY_USE_LEGACY=1` for that
 invocation only and compare the log; do not change the system configuration.
 
-VT reactivation still needs a hardware check. The smoke mode does not handle
-display hotplug or provide screen locking. Do not use it as a daily session.
+The X121e maintainer also confirmed that switching TTYs works with the
+physical function-row fallback. The atomic restore warning has not been
+confirmed resolved.
+
+## Experimental persistent native session
+
+Use the same local TTY and seat setup as the smoke test. This mode does not
+have a 60-second timeout and stays alive after the startup client exits:
+
+```sh
+RUST_LOG=info ./viwm --native -c foot 2> ~/viwm-native.log
+```
+
+**Super+Enter** reopens the startup client if it is not running.
+**Super+Shift+Escape** intentionally ends the session and returns to the TTY.
+Plain **F12** remains available to applications in this mode; the smoke test
+still uses F12 to quit. The standard **Ctrl+Alt+F1–F12** VT shortcuts still
+work. Use only for supervised tests. Neither native mode has screen locking
+or display hotplug support yet.

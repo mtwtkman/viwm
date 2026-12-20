@@ -80,13 +80,15 @@ jobs:
           sha256sum -c SHA256SUMS
           cat BUILD.txt
           /usr/lib/ld-linux-x86-64.so.2 --list ./viwm
-          status=0
-          output=$(LD_BIND_NOW=1 ./viwm --native-smoke --invalid-option 2>&1) || status=$?
-          test "$status" -eq 1
-          case "$output" in
-            *'Usage: viwm --native-smoke'*) ;;
-            *) printf '%s\n' "$output" >&2; exit 1 ;;
-          esac
+          for mode in --native-smoke --native; do
+            status=0
+            output=$(LD_BIND_NOW=1 ./viwm "$mode" --invalid-option 2>&1) || status=$?
+            test "$status" -eq 1
+            case "$output" in
+              *"Usage: viwm $mode "*) ;;
+              *) printf '%s\n' "$output" >&2; exit 1 ;;
+            esac
+          done
           printf 'Void glibc loader and native command entry point verified; no DRM hardware used.\n'
           VERIFY
       - uses: actions/upload-artifact@v4

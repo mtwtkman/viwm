@@ -1,6 +1,6 @@
 use super::{flip_timeout, LibSeatSessionNotifier, NativeDevice, RunResult, SeatFd};
 use crate::{
-    input::NativeKeyAction,
+    input::{NativeKeyAction, NativeMode},
     toolbar::{DesktopOverlay, Toolbar},
     CalloopData, ViWm,
 };
@@ -165,14 +165,14 @@ fn virtual_console_number(path: &Path) -> Option<i32> {
     number.parse().ok()
 }
 
-pub fn run_smoke(command: &OsStr) -> RunResult {
+pub(crate) fn run_native(command: &OsStr, mode: NativeMode) -> RunResult {
     let current_vt = std::fs::read_link("/proc/self/fd/0")
         .ok()
         .and_then(|path| virtual_console_number(&path))
         .ok_or_else(|| {
             io::Error::other(
-            "Run --native-smoke from a local Linux TTY, not inside another compositor or over SSH",
-        )
+                "Run native mode from a local Linux TTY, not inside another compositor or over SSH",
+            )
         })?;
     if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|p| Path::new(p).is_dir()) {
         if !Path::new(&runtime).is_absolute() {
@@ -209,6 +209,7 @@ pub fn run_smoke(command: &OsStr) -> RunResult {
         input.clone(),
         paused,
         current_vt,
+        mode,
     );
     input.suspend();
     result
@@ -221,12 +222,13 @@ fn run_session(
     mut input: Libinput,
     paused: Rc<Cell<bool>>,
     current_vt: i32,
+    mode: NativeMode,
 ) -> RunResult {
     let mut event_loop = EventLoop::<CalloopData>::try_new()?;
     let display = Display::new()?;
     let display_handle = display.handle();
     let mut state = ViWm::new(&mut event_loop, display, &session.seat());
-    state.native_smoke = true;
+    state.native_mode = Some(mode);
     let output = Output::new(
         "native-smoke".into(),
         PhysicalProperties {
@@ -271,21 +273,20 @@ fn run_session(
         )
         .map_err(|err| io::Error::other(err.to_string()))?;
 
-    eprintln!(
-        "Native smoke test: tty{current_vt}; F12 or exit; Ctrl+Alt+F1-F12 switches TTY; timeout {} s.",
-        SMOKE_DURATION.as_secs()
-    );
-    let mut child = SmokeChild(
-        Command::new(command)
-            .env("WAYLAND_DISPLAY", &data.state.socket_name)
-            .env_remove("WAYLAND_SOCKET")
-            .env_remove("DISPLAY")
-            .spawn()?,
-    );
+    match mode {
+        NativeMode::Smoke => eprintln!(
+            "Native smoke test: tty{current_vt}; F12 or exit; Ctrl+Alt+F1-F12 switches TTY; timeout {} s.",
+            SMOKE_DURATION.as_secs()
+        ),
+        NativeMode::Session => eprintln!(
+            "Experimental native session: tty{current_vt}; Super+Enter reopens the client; Super+Shift+Esc exits; no screen lock."
+        ),
+    }
+    let mut child = Some(spawn_client(command, &data.state)?);
     let mut damage = OutputDamageTracker::from_output(&output);
     let mut toolbar = Toolbar::default();
     let cursor_id = Id::new();
-    let timeout = Instant::now() + SMOKE_DURATION;
+    let timeout = (mode == NativeMode::Smoke).then(|| Instant::now() + SMOKE_DURATION);
     let mut pending = None;
     let mut vt_handoff = None;
     let mut presented = false;
@@ -311,26 +312,38 @@ fn run_session(
             eprintln!("Native smoke test stopped: quit shortcut.");
             break;
         }
-        if now >= timeout {
+        if timeout.is_some_and(|timeout| now >= timeout) {
             eprintln!("Native smoke test stopped: timeout.");
             break;
         }
-        if let Some(status) = child.0.try_wait()? {
-            if !status.success() {
-                return Err(io::Error::other(format!("Smoke client exited with {status}")).into());
+        if let Some(client) = child.as_mut() {
+            if let Some(status) = client.0.try_wait()? {
+                if mode == NativeMode::Smoke {
+                    if !status.success() {
+                        return Err(
+                            io::Error::other(format!("Smoke client exited with {status}")).into(),
+                        );
+                    }
+                    if !presented {
+                        return Err(io::Error::other(
+                            "Smoke client exited before the first page flip",
+                        )
+                        .into());
+                    }
+                    eprintln!("Native smoke test stopped: client exited.");
+                    break;
+                }
+                child = None;
+                eprintln!("Native client exited ({status}); Super+Enter reopens it.");
             }
-            if !presented {
-                return Err(
-                    io::Error::other("Smoke client exited before the first page flip").into(),
-                );
-            }
-            eprintln!("Native smoke test stopped: client exited.");
-            break;
         }
 
         if !active {
             data.display_handle.flush_clients()?;
-            event_loop.dispatch(timeout.saturating_duration_since(Instant::now()), &mut data)?;
+            event_loop.dispatch(
+                timeout.map(|deadline| deadline.saturating_duration_since(Instant::now())),
+                &mut data,
+            )?;
             continue;
         }
 
@@ -372,6 +385,15 @@ fn run_session(
         if vt_handoff.is_some_and(|deadline| now >= deadline) {
             eprintln!("Native smoke test: no seat deactivation after VT request.");
             vt_handoff = None;
+        }
+        if data.state.native_action == Some(NativeKeyAction::LaunchClient) {
+            data.state.native_action = None;
+            if child.is_none() {
+                match spawn_client(command, &data.state) {
+                    Ok(client) => child = Some(client),
+                    Err(error) => eprintln!("Could not reopen native client: {error}"),
+                }
+            }
         }
         // Retire in-flight scanout before asking the provider to switch seats.
         if pending.is_none() {
@@ -435,16 +457,22 @@ fn run_session(
             });
         }
         data.display_handle.flush_clients()?;
-        let deadline = [pending, vt_handoff]
-            .into_iter()
-            .flatten()
-            .fold(timeout, Instant::min);
+        let deadline = [timeout, pending, vt_handoff].into_iter().flatten().min();
         event_loop.dispatch(
-            deadline.saturating_duration_since(Instant::now()),
+            deadline.map(|deadline| deadline.saturating_duration_since(Instant::now())),
             &mut data,
         )?;
     }
     Ok(())
+}
+
+fn spawn_client(command: &OsStr, state: &ViWm) -> io::Result<SmokeChild> {
+    Command::new(command)
+        .env("WAYLAND_DISPLAY", &state.socket_name)
+        .env_remove("WAYLAND_SOCKET")
+        .env_remove("DISPLAY")
+        .spawn()
+        .map(SmokeChild)
 }
 
 #[cfg(test)]
