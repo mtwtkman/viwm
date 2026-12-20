@@ -59,7 +59,7 @@ wait_for() {
 }
 window_ready() {
     local ids
-    ids=$(xdotool search --onlyvisible --pid "$viwm_pid") || return 1
+    ids=$(xdotool search --onlyvisible --pid "$viwm_pid" 2>/dev/null) || return 1
     window=${ids%%$'\n'*}
     [[ -n $window ]]
 }
@@ -82,8 +82,9 @@ xdotool click 1
 xdotool click 4
 xdotool key a
 wait_for seen 'wl_pointer[^]]*\][[:space:]]+motion:'
-wait_for seen 'wl_pointer[^]]*\][[:space:]]+button:.*state: 1'
+wait_for seen 'wl_pointer[^]]*\][[:space:]]+button:.*button: 272 .*state: 1'
 wait_for seen 'wl_pointer[^]]*\][[:space:]]+axis:'
-wait_for seen 'wl_keyboard[^]]*\][[:space:]]+key:.*key: 30; state: 1'
+wait_for seen 'wl_keyboard[^]]*\][[:space:]]+key:.*state: 1'
+wait_for seen "utf8: 'a'"
 printf 'Nested Wayland client received pointer motion, click, scroll and the A key.\n'
 INNER
