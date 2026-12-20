@@ -34,16 +34,20 @@ impl CompositorHandler for ViWm {
             while let Some(parent) = get_parent(&root) {
                 root = parent;
             }
-            if let Some(window) = self
-                .space
-                .elements()
-                .find(|w| w.toplevel().unwrap().wl_surface() == &root)
-            {
+            if let Some((_, window)) = self.window_on_tab(&root) {
                 window.on_commit();
+                if &root == surface {
+                    if let Some(top) = window
+                        .toplevel()
+                        .filter(|top| !top.is_initial_configure_sent())
+                    {
+                        top.send_configure();
+                    }
+                }
             }
         };
 
-        xdg_shell::handle_commit(&mut self.popups, &self.space, surface);
+        xdg_shell::handle_popup_commit(&mut self.popups, surface);
     }
 }
 

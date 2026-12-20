@@ -34,8 +34,8 @@ pub struct ViWm {
     pub display_handle: DisplayHandle,
 
     pub space: Space<Window>,
-    pub(crate) layout: Layout<Window>,
-    pub(crate) next_split: Option<Axis>,
+    pub(crate) tabs: Vec<TabPage>,
+    pub(crate) active_tab: usize,
     pub loop_signal: LoopSignal,
     pub native_smoke: bool,
     pub(crate) native_action: Option<NativeKeyAction>,
@@ -52,6 +52,22 @@ pub struct ViWm {
     pub popups: PopupManager,
 
     pub seat: Seat<Self>,
+}
+
+pub(crate) struct TabPage {
+    pub layout: Layout<Window>,
+    pub next_split: Option<Axis>,
+    pub focus: Option<WlSurface>,
+}
+
+impl TabPage {
+    pub fn new() -> Self {
+        Self {
+            layout: Layout::Empty,
+            next_split: None,
+            focus: None,
+        }
+    }
 }
 
 impl ViWm {
@@ -100,8 +116,8 @@ impl ViWm {
             display_handle: dh,
 
             space,
-            layout: Layout::Empty,
-            next_split: None,
+            tabs: vec![TabPage::new()],
+            active_tab: 0,
             loop_signal,
             native_smoke: false,
             native_action: None,
@@ -118,6 +134,26 @@ impl ViWm {
             popups,
             seat,
         }
+    }
+
+    pub(crate) fn tab(&self) -> &TabPage {
+        &self.tabs[self.active_tab]
+    }
+
+    pub(crate) fn tab_mut(&mut self) -> &mut TabPage {
+        &mut self.tabs[self.active_tab]
+    }
+
+    pub(crate) fn window_on_tab(&self, root: &WlSurface) -> Option<(usize, &Window)> {
+        self.tabs.iter().enumerate().find_map(|(index, page)| {
+            page.layout
+                .find(&|window| {
+                    window
+                        .toplevel()
+                        .is_some_and(|top| top.wl_surface() == root)
+                })
+                .map(|window| (index, window))
+        })
     }
 
     fn init_wayland_listener(

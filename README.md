@@ -21,6 +21,10 @@ window with the neighbor in that direction, keeping focus on the moved window.
 **Ctrl+h/j/k/l** moves the focused tile's divider left/down/up/right by five
 percentage points. It uses the opposite divider if there is none on that side.
 Each side retains at least 20% of that split; focus stays on the same window.
+**t** opens a new tab page, **Tab / Shift+Tab** cycle forward/back, and
+**Shift+t** closes the current page only if it is empty. Each page keeps its
+own layout, next split direction and remembered focus. New windows open on
+the active page; switching does not close hidden clients.
 In Normal mode, **v** selects a
 side-by-side split and **s** a top/bottom split for the next window opened.
 The override is consumed by the next actual split; press **Escape** in Normal
@@ -39,7 +43,8 @@ The script starts a private Xvfb display and checks that a Wayland client
 receives real nested motion, click, scroll and keyboard events. It also checks
 that opening a second client divides the first tile, modal keys move focus
 or swap and resize tiles without leaking to either client, closing the client fills the output again,
-and an explicit split direction only applies once.
+an explicit split direction only applies once, and tab pages keep separate
+layouts and focus even when a hidden client exits.
 It does not exercise native libinput/DRM, the native quit key, or display-state restoration.
 
 ## Native seat probe
