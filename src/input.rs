@@ -302,17 +302,18 @@ impl ViWm {
                 }
             }
             #[cfg(feature = "test-privacy-shield")]
-            KeyboardAction::TestPrivacyShield => self.hide_desktop(serial, time),
+            KeyboardAction::TestPrivacyShield => {
+                self.hide_desktop(serial, time);
+                eprintln!("Privacy shield CI fixture active.");
+            }
             KeyboardAction::Swallow => {}
         }
     }
 
-    #[cfg(feature = "test-privacy-shield")]
     pub(crate) fn hide_desktop(&mut self, serial: Serial, time: u32) {
         use smithay::wayland::selection::data_device::set_data_device_focus;
 
         self.desktop_hidden = true;
-        eprintln!("Privacy shield CI fixture active.");
         self.release_pressed_keys(time);
         self.set_window_focus(None, serial);
         // Clearing keyboard focus does not always call SeatHandler::focus_changed.
@@ -354,7 +355,6 @@ impl ViWm {
             self.idle_notifier.notify_activity(&self.seat);
         }
         if self.desktop_hidden {
-            #[cfg(feature = "test-privacy-shield")]
             if let InputEvent::Keyboard { event, .. } = event {
                 self.lock_key(
                     event.key_code(),

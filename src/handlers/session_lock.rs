@@ -1,4 +1,4 @@
-//! Test-only nested lock protocol. X11 submission is not proof of native scanout.
+//! ext-session-lock with explicit native presentation and exact lock ownership.
 use smithay::{
     backend::{
         input::KeyState,
@@ -33,9 +33,14 @@ use smithay::{
 use crate::ViWm;
 
 #[derive(Default)]
-pub(crate) struct NestedLock {
+pub(crate) struct SessionLock {
     manager: Option<SessionLockManagerState>,
     active: Option<ActiveLock>,
+}
+
+pub(crate) struct LockFrame {
+    owner: ExtSessionLockV1,
+    pub(crate) surface: Option<WlSurface>,
 }
 
 struct ActiveLock {
@@ -46,15 +51,15 @@ struct ActiveLock {
 }
 
 impl ViWm {
-    pub(crate) fn enable_nested_lock(&mut self) {
-        self.nested_lock.manager = Some(SessionLockManagerState::new::<Self, _>(
+    pub(crate) fn enable_session_lock(&mut self) {
+        self.session_lock.manager = Some(SessionLockManagerState::new::<Self, _>(
             &self.display_handle,
             |_| true,
         ));
     }
 
-    pub(crate) fn resize_nested_lock(&self, size: Size<i32, Logical>) {
-        if let Some(lock) = &self.nested_lock.active {
+    pub(crate) fn resize_lock_surface(&self, size: Size<i32, Logical>) {
+        if let Some(lock) = &self.session_lock.active {
             if let Some(surface) = lock.surface.as_ref().filter(|s| s.alive()) {
                 surface.with_pending_state(|state| {
                     state.size = Some((size.w as u32, size.h as u32).into())
@@ -69,41 +74,53 @@ impl ViWm {
         renderer: &mut GlesRenderer,
         size: Size<i32, Logical>,
     ) -> (
-        Option<WlSurface>,
+        Option<LockFrame>,
         Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
     ) {
-        let Some(lock) = self
-            .nested_lock
-            .active
-            .as_ref()
-            .filter(|lock| lock.confirmation.is_none() && lock.resource.is_alive())
-        else {
+        let Some(lock) = self.session_lock.active.as_ref() else {
             return (None, vec![]);
         };
+        let mut frame = LockFrame {
+            owner: lock.resource.clone(),
+            surface: None,
+        };
+        // Start with an opaque frame even if the client already committed a
+        // surface. On client loss keep drawing black and never restore apps.
         let Some(surface) = lock.surface.as_ref().filter(|s| {
-            s.alive() && s.current_state().size == Some((size.w as u32, size.h as u32).into())
+            lock.confirmation.is_none()
+                && lock.resource.is_alive()
+                && s.alive()
+                && s.current_state().size == Some((size.w as u32, size.h as u32).into())
         }) else {
-            return (None, vec![]);
+            return (Some(frame), vec![]);
         };
         let root = surface.wl_surface();
         let elements =
             render_elements_from_surface_tree(renderer, root, (0, 0), 1.0, 1.0, Kind::Unspecified);
-        ((!elements.is_empty()).then(|| root.clone()), elements)
+        frame.surface = (!elements.is_empty()).then(|| root.clone());
+        (Some(frame), elements)
     }
 
-    pub(crate) fn nested_lock_frame_submitted(&mut self, surface: Option<WlSurface>) {
-        if let Some(lock) = &mut self.nested_lock.active {
-            if lock.resource.is_alive() {
-                if let Some(confirmation) = lock.confirmation.take() {
-                    // Only the nested test backend acknowledges here. DRM must
-                    // instead wait for acknowledgment of the protected buffer.
-                    confirmation.lock();
-                }
+    pub(crate) fn lock_frame_presented(&mut self, frame: LockFrame) {
+        let Some(lock) = self
+            .session_lock
+            .active
+            .as_mut()
+            .filter(|lock| lock.resource == frame.owner)
+        else {
+            return;
+        };
+        let focus = if lock.resource.is_alive() {
+            if let Some(confirmation) = lock.confirmation.take() {
+                confirmation.lock();
             }
-            let keyboard = self.seat.get_keyboard().unwrap();
-            if keyboard.current_focus() != surface {
-                keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
-            }
+            frame.surface.filter(|surface| surface.is_alive())
+        } else {
+            None
+        };
+        let keyboard = self.seat.get_keyboard().unwrap();
+        if keyboard.current_focus() != focus {
+            keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
         }
     }
 
@@ -115,7 +132,7 @@ impl ViWm {
         time: u32,
     ) {
         let Some(lock) = self
-            .nested_lock
+            .session_lock
             .active
             .as_ref()
             .filter(|lock| lock.confirmation.is_none() && lock.resource.is_alive())
@@ -136,7 +153,7 @@ impl ViWm {
 
 impl SessionLockHandler for ViWm {
     fn lock_state(&mut self) -> &mut SessionLockManagerState {
-        self.nested_lock
+        self.session_lock
             .manager
             .as_mut()
             .expect("lock global registered")
@@ -151,7 +168,7 @@ impl SessionLockHandler for ViWm {
             SERIAL_COUNTER.next_serial(),
             Clock::<Monotonic>::new().now().as_millis(),
         );
-        self.nested_lock.active = Some(ActiveLock {
+        self.session_lock.active = Some(ActiveLock {
             resource: confirmation.ext_session_lock().clone(),
             confirmation: Some(confirmation),
             surface: None,
@@ -161,7 +178,7 @@ impl SessionLockHandler for ViWm {
 
     fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
         if let (Some(lock), Some(mode)) = (
-            &mut self.nested_lock.active,
+            &mut self.session_lock.active,
             Output::from_resource(&output).and_then(|o| o.current_mode()),
         ) {
             surface.with_pending_state(|state| {
@@ -172,7 +189,7 @@ impl SessionLockHandler for ViWm {
     }
 
     fn unlock(&mut self) {
-        let Some(lock) = self.nested_lock.active.take() else {
+        let Some(lock) = self.session_lock.active.take() else {
             return;
         };
         // Release held keys to the old focus before re-entering an app. Do
@@ -204,7 +221,7 @@ impl Dispatch<ExtSessionLockV1, SessionLockState> for ViWm {
         data_init: &mut DataInit<'_, Self>,
     ) {
         let active = state
-            .nested_lock
+            .session_lock
             .active
             .as_ref()
             .filter(|lock| lock.resource == *resource);

@@ -153,6 +153,24 @@ test uses swayidle with inert commands to check that both idle and resume
 notifications arrive. Idle notifications do not lock the screen.
 Do not configure automatic suspend on the assumption that viwm locks first.
 
+## Supervised native lock experiment
+
+The lock is disabled by default. Enable it only for a disposable local test
+session with `--native --experimental-lock`. Run the compositor as the login
+shell's final command using `exec`, so compositor failure ends the login
+instead of revealing an interactive shell. A time limit can end the entire
+test session if the locker fails; it does not unlock viwm:
+
+```sh
+exec timeout --foreground --kill-after=5s 120s ./viwm --native --experimental-lock -c foot
+```
+
+Run `swaylock` in foot, wait for its screen, and unlock using the local
+swaylock/PAM configuration. Use a test session with no unsaved work;
+the timeout still ends the session after unlocking if it is not exited manually.
+Idle-driven locking and automatic suspend are not enabled by this flag.
+Physical native lock behavior has not been qualified for daily use.
+
 ## Experimental persistent native session
 
 Use the same local TTY and seat setup as the smoke test. This mode does not
@@ -166,5 +184,5 @@ RUST_LOG=info ./viwm --native -c foot 2> ~/viwm-native.log
 **Super+Shift+Escape** intentionally ends the session and returns to the TTY.
 Plain **F12** remains available to applications in this mode; the smoke test
 still uses F12 to quit. The standard **Ctrl+Alt+F1–F12** VT shortcuts still
-work. Use only for supervised tests. Neither native mode has screen locking
+work. Use only for supervised tests. Neither native mode locks the screen by default
 or display hotplug support yet.
