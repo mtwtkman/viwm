@@ -31,6 +31,8 @@ pub struct ViWm {
 
     pub space: Space<Window>,
     pub loop_signal: LoopSignal,
+    pub native_smoke: bool,
+    pub quit_requested: bool,
 
     // Smithay State
     pub compositor_state: CompositorState,
@@ -45,7 +47,11 @@ pub struct ViWm {
 }
 
 impl ViWm {
-    pub fn new(event_loop: &mut EventLoop<CalloopData>, display: Display<Self>) -> Self {
+    pub fn new(
+        event_loop: &mut EventLoop<CalloopData>,
+        display: Display<Self>,
+        seat_name: &str,
+    ) -> Self {
         let start_time = std::time::Instant::now();
 
         let dh = display.handle();
@@ -60,7 +66,7 @@ impl ViWm {
 
         // A seat is a group of keyboards, pointer and touch devices.
         // A seat typically has a pointer and maintains a keyboard focus and a pointer focus.
-        let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "winit");
+        let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, seat_name);
 
         // Notify clients that we have a keyboard, for the sake of the example we assume that keyboard is always present.
         // You may want to track keyboard hot-plug in real compositor.
@@ -87,6 +93,8 @@ impl ViWm {
 
             space,
             loop_signal,
+            native_smoke: false,
+            quit_requested: false,
             socket_name,
 
             compositor_state,
