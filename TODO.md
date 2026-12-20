@@ -15,7 +15,8 @@ Track implementation in issue #2 until native MVP; use separate issues for later
 - [ ] Verify native Ctrl+Alt+Fn handoff and pause/resume on hardware: same foot process, restored drawing, keyboard and pointer input.
 - [x] Single-output binary tiling: split focused tile, reflow on resize, and expand siblings on close (nested test).
 - [x] Normal/Insert switch and directional h/j/k/l focus (nested test).
-- [ ] Explicit split controls, modal move/resize, tab pages, toolbar and command palette.
+- [x] One-shot v/s split direction override (nested test).
+- [ ] Modal move/resize, tab pages, toolbar and command palette.
 - [ ] Session startup script (external processes only).
 - [ ] ext-session-lock-v1 and ext-idle-notify-v1; invoke swaylock, use swayidle and elogind; fail closed on locker crash. Required before daily use.
 - [ ] Compare resource use with river+kwm+fuzzel; assess remaining compatibility scope.

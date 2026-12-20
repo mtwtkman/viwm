@@ -109,15 +109,31 @@ if (( width >= height )); then
     second_size="$((width - width / 2)) $height"
     previous=h
     next=l
+    override=s
+    forced_first="$width $((height / 2))"
+    forced_second="$width $((height - height / 2))"
 else
     first_size="$width $((height / 2))"
     second_size="$width $((height - height / 2))"
     previous=k
     next=j
+    override=v
+    forced_first="$((width / 2)) $height"
+    forced_second="$((width - width / 2)) $height"
 fi
 
-WAYLAND_DISPLAY=$(cat "$test_dir/socket-name") stdbuf -oL wev >"$test_dir/wev2.log" 2>&1 &
-second_pid=$!
+start_second() {
+    WAYLAND_DISPLAY=$(cat "$test_dir/socket-name") stdbuf -oL wev >"$test_dir/wev2.log" 2>&1 &
+    second_pid=$!
+}
+stop_second() {
+    kill "$second_pid"
+    wait "$second_pid" 2>/dev/null || :
+    second_pid=
+    wait_for has_size "$test_dir/wev.log" "$width $height"
+}
+
+start_second
 wait_for has_size "$test_dir/wev.log" "$first_size"
 wait_for has_size "$test_dir/wev2.log" "$second_size"
 
@@ -134,9 +150,25 @@ if grep -Fq "utf8: 'b'" "$test_dir/wev2.log" ||
     exit 1
 fi
 printf 'Modal focus routes keys to each intended tile without forwarding the control keys.\n'
-kill "$second_pid"
-wait "$second_pid" 2>/dev/null || :
-second_pid=
-wait_for has_size "$test_dir/wev.log" "$width $height"
+stop_second
 printf 'Opening a second Wayland client splits the tile; closing it restores the whole output.\n'
+
+# A normal text key acknowledges that viwm processed the shortcut before
+# the next Wayland client connects.
+xdotool key Super_L+Escape "$override" i d
+wait_for seen "utf8: 'd'"
+if seen "utf8: '$override'"; then
+    printf 'The split command leaked to the Wayland client.\n' >&2
+    exit 1
+fi
+start_second
+wait_for has_size "$test_dir/wev.log" "$forced_first"
+wait_for has_size "$test_dir/wev2.log" "$forced_second"
+stop_second
+
+start_second
+wait_for has_size "$test_dir/wev.log" "$first_size"
+wait_for has_size "$test_dir/wev2.log" "$second_size"
+stop_second
+printf 'The requested split orientation applies once, then automatic splitting returns.\n'
 INNER

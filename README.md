@@ -16,8 +16,11 @@ cargo run --release -- -c foot
 
 Check terminal rendering, typing, pointer clicks and scrolling. Close the host window to exit. This baseline is adapted from Smithay v0.7.0 Smallvil (MIT; see LICENSE-SMITHAY). It still uses continuous redraw in nested mode. Opening another toplevel splits the focused tile along its longer axis; closing a tile lets its sibling fill the space. The default Insert mode forwards keys to the client. Press **Super+Escape** to
 enter Normal mode, use **h/j/k/l** to focus the window to the left/down/up/right,
-and press **i** to return to Insert mode. Normal-mode keys are not typed into
-the client. This nested test does not exercise native DRM.
+and press **i** to return to Insert mode. In Normal mode, **v** selects a
+side-by-side split and **s** a top/bottom split for the next window opened.
+The override is consumed by the next actual split; press **Escape** in Normal
+mode to cancel it. Without an override, the longer axis is used. Normal-mode
+keys are not typed into the client. This nested test does not exercise native DRM.
 
 For an automated nested input check without a physical desktop, install
 `Xvfb`, `xauth`, `xdotool`, `wev` plus the X11 xkbcommon runtime and Mesa software GL, then run:
@@ -30,7 +33,8 @@ bash tests/nested-input.sh ./target/debug/viwm
 The script starts a private Xvfb display and checks that a Wayland client
 receives real nested motion, click, scroll and keyboard events. It also checks
 that opening a second client divides the first tile, modal keys move focus
-without leaking to either client, and closing the client fills the output again.
+without leaking to either client, closing the client fills the output again,
+and an explicit split direction only applies once.
 It does not exercise native libinput/DRM, the native quit key, or display-state restoration.
 
 ## Native seat probe
