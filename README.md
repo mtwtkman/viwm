@@ -184,5 +184,5 @@ RUST_LOG=info ./viwm --native -c foot 2> ~/viwm-native.log
 **Super+Shift+Escape** intentionally ends the session and returns to the TTY.
 Plain **F12** remains available to applications in this mode; the smoke test
 still uses F12 to quit. The standard **Ctrl+Alt+F1–F12** VT shortcuts still
-work. Use only for supervised tests. Neither native mode locks the screen by default
-or display hotplug support yet.
+work. Use only for supervised tests. Screen locking is off by default, and
+display hotplug is not supported yet.
