@@ -189,6 +189,24 @@ it obtains the lock, the session may remain unlocked. Do not use this as a
 security guarantee for suspend: a logind/elogind delay inhibitor expires
 even if the lock command fails or never returns.
 
+### Manual lock-and-suspend experiment
+
+With no unsaved work, run the bundled script from foot in the same
+supervised X121e session. Stop the idle-only test first so it cannot contend
+for the lock. Do not run the script with sudo.
+
+```sh
+sh contrib/lock-and-suspend.sh
+```
+
+This explicitly asks elogind to suspend, only after swaylock acknowledges
+the lock. A refused or failed lock does not request suspend. If elogind
+denies suspend, unlock normally; the script does not unlock for you.
+After waking, verify that the lock is still covering the desktop before
+authenticating. The script does not manage lid events or requests from
+other processes, and does not make lock and suspend an atomic operation.
+It is not a swayidle `before-sleep` hook. Automatic suspend stays off.
+
 ## Experimental persistent native session
 
 Use the same local TTY and seat setup as the smoke test. This mode does not

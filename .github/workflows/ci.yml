@@ -30,6 +30,7 @@ jobs:
           VIWM_TEST_PRIVACY_SHIELD=1 bash tests/nested-input.sh ./target/debug/viwm
           bash tests/nested-lock.sh ./target/debug/viwm
           bash tests/nested-lock.sh ./target/debug/viwm idle
+          bash tests/nested-lock.sh ./target/debug/viwm suspend
       - run: cargo +stable test
       - if: github.ref == 'refs/heads/main'
         run: cargo +stable build --release

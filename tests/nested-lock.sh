@@ -3,7 +3,7 @@ set -euo pipefail
 binary=$(realpath "${1:-target/debug/viwm}")
 tests=$(realpath "$(dirname "$0")")
 mode=${2:-lifecycle}
-case "$mode" in lifecycle|idle) ;; *) exit 2 ;; esac
+case "$mode" in lifecycle|idle|suspend) ;; *) exit 2 ;; esac
 xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp' bash -s -- "$binary" "$tests" "$mode" <<'INNER'
 set -euo pipefail
 unset WAYLAND_DISPLAY WAYLAND_SOCKET
@@ -16,9 +16,10 @@ wm_pid=
 swaylock_pid=
 fixture_pid=
 idle_pid=
+suspend_pid=
 cleanup() {
     result=$?
-    for pid in "$idle_pid" "$swaylock_pid" "$fixture_pid" "$wm_pid"; do
+    for pid in "$suspend_pid" "$idle_pid" "$swaylock_pid" "$fixture_pid" "$wm_pid"; do
         if [[ -n $pid ]]; then
             kill "$pid" 2>/dev/null || :
             wait "$pid" 2>/dev/null || :
@@ -28,7 +29,7 @@ cleanup() {
         kill "$(cat "$d/client.pid")" 2>/dev/null || :
     fi
     if (( result != 0 )); then
-        tail -n 50 "$d"/{wm,wev,fixture,swaylock,idle}.log >&2 || :
+        tail -n 50 "$d"/{wm,wev,fixture,swaylock,idle,suspend,rejected}.log >&2 || :
     fi
     rm -rf -- "$d"
 }
@@ -72,15 +73,35 @@ black() {
 }
 export WAYLAND_DISPLAY
 WAYLAND_DISPLAY=$(cat "$d/socket")
-if [[ $3 == idle ]]; then
+helper=$tests/../contrib/lock-and-suspend.sh
+# Use an isolated loginctl substitute for every invocation of the helper.
+mkdir "$d/bin"
+cat >"$d/bin/loginctl" <<'LOGINCTL'
+#!/bin/sh
+[ "$#" -eq 1 ] && [ "$1" = suspend ] || exit 2
+python3 "$TEST_PIXELS" "$TEST_WINDOW" corner 000000 224466 || exit 1
+printf 'suspend\n' >"$XDG_RUNTIME_DIR/suspend-request"
+LOGINCTL
+chmod +x "$d/bin/loginctl"
+export TEST_PIXELS=$tests/toolbar-pixels.py TEST_WINDOW=$window
+export PATH="$d/bin:$PATH"
+if [[ $3 != lifecycle ]]; then
     wait_for python3 "$tests/toolbar-pixels.py" "$window" 202b43 title
-    # Run the documented idle-only setup on the real Wayland socket.
-    swayidle -C /dev/null -w timeout 1 \
-        'swaylock --config /dev/null -f --color 224466 && touch "$XDG_RUNTIME_DIR/lock-ready"' \
-        >"$d/idle.log" 2>&1 &
-    idle_pid=$!
-    wait_for test -f "$d/lock-ready"
-    kill -0 "$idle_pid"
+    if [[ $3 == idle ]]; then
+        # Run the documented idle-only setup on the real Wayland socket.
+        swayidle -C /dev/null -w timeout 1 \
+            'swaylock --config /dev/null -f --color 224466 && touch "$XDG_RUNTIME_DIR/lock-ready"' \
+            >"$d/idle.log" 2>&1 &
+        idle_pid=$!
+        wait_for test -f "$d/lock-ready"
+        kill -0 "$idle_pid"
+    else
+        sh "$helper" >"$d/suspend.log" 2>&1 &
+        suspend_pid=$!
+        wait_for grep -qx suspend "$d/suspend-request"
+        wait "$suspend_pid"
+        suspend_pid=
+    fi
     python3 "$tests/toolbar-pixels.py" "$window" corner 000000 224466
     wait_for python3 "$tests/toolbar-pixels.py" "$window" corner 224466
     xdotool key g
@@ -89,7 +110,11 @@ if [[ $3 == idle ]]; then
         echo 'Normal client received a key during idle lock' >&2
         exit 1
     fi
-    printf 'Real swayidle triggered swaylock; daemonization acknowledged a protected frame, and app input stayed blocked.\n'
+    if [[ $3 == idle ]]; then
+        printf 'Real swayidle triggered swaylock; daemonization acknowledged a protected frame, and app input stayed blocked.\n'
+    else
+        printf 'Manual suspend helper requested sleep from the test double only after the protected frame.\n'
+    fi
     exit 0
 fi
 mkfifo "$d/commands"
@@ -99,12 +124,13 @@ fixture_pid=$!
 wait_for grep -qx locked "$d/fixture.log"
 wait_for black
 status=0
-timeout 5s swaylock --config /dev/null -f >"$d/rejected.log" 2>&1 || status=$?
-if [[ $status != 2 ]]; then
-    echo "Expected the competing locker to be refused, got status $status" >&2
+timeout 5s sh "$helper" >"$d/rejected.log" 2>&1 || status=$?
+if [[ $status != 2 || -e $d/suspend-request ]]; then
+    echo "Expected a refused locker and no suspend request; got status $status" >&2
     cat "$d/rejected.log" >&2
     exit 1
 fi
+printf 'Manual suspend helper did not request sleep when the locker was refused.\n'
 xdotool key b
 printf u >&3
 wait "$fixture_pid"
