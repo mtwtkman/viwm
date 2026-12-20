@@ -17,7 +17,8 @@ Track implementation in issue #2 until native MVP; use separate issues for later
 - [x] Normal/Insert switch and directional h/j/k/l focus (nested test).
 - [x] One-shot v/s split direction override (nested test).
 - [x] Directional tile swaps in Normal mode (nested test).
-- [ ] Modal resize, tab pages, toolbar and command palette.
+- [x] Directional tile resize in Normal mode (nested test).
+- [ ] Tab pages, toolbar and command palette.
 - [ ] Session startup script (external processes only).
 - [ ] ext-session-lock-v1 and ext-idle-notify-v1; invoke swaylock, use swayidle and elogind; fail closed on locker crash. Required before daily use.
 - [ ] Compare resource use with river+kwm+fuzzel; assess remaining compatibility scope.

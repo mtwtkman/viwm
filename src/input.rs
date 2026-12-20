@@ -36,6 +36,7 @@ enum KeyboardAction {
     Mode(InputMode),
     Focus(Direction),
     Move(Direction),
+    Resize(Direction),
     Split(Option<SplitAxis>),
 }
 
@@ -53,17 +54,25 @@ fn modal_action(
     if mode == InputMode::Insert {
         return None;
     }
-    let action = if !logo && !ctrl && !alt {
-        let directional = if shift {
-            KeyboardAction::Move
-        } else {
-            KeyboardAction::Focus
+    if !logo && !alt {
+        let direction = match symbol.raw() {
+            keysyms::KEY_h => Some(Direction::Left),
+            keysyms::KEY_j => Some(Direction::Down),
+            keysyms::KEY_k => Some(Direction::Up),
+            keysyms::KEY_l => Some(Direction::Right),
+            _ => None,
         };
+        if let Some(direction) = direction {
+            return Some(match (ctrl, shift) {
+                (false, false) => KeyboardAction::Focus(direction),
+                (false, true) => KeyboardAction::Move(direction),
+                (true, false) => KeyboardAction::Resize(direction),
+                (true, true) => KeyboardAction::Swallow,
+            });
+        }
+    }
+    let action = if !logo && !ctrl && !alt {
         match symbol.raw() {
-            keysyms::KEY_h => directional(Direction::Left),
-            keysyms::KEY_j => directional(Direction::Down),
-            keysyms::KEY_k => directional(Direction::Up),
-            keysyms::KEY_l => directional(Direction::Right),
             keysyms::KEY_v => KeyboardAction::Split(Some(SplitAxis::X)),
             keysyms::KEY_s => KeyboardAction::Split(Some(SplitAxis::Y)),
             keysyms::KEY_Escape => KeyboardAction::Split(None),
@@ -165,6 +174,7 @@ impl ViWm {
             Some(KeyboardAction::Mode(mode)) => self.input_mode = mode,
             Some(KeyboardAction::Focus(direction)) => self.select_neighbor(direction, false),
             Some(KeyboardAction::Move(direction)) => self.select_neighbor(direction, true),
+            Some(KeyboardAction::Resize(direction)) => self.resize_focused_tile(direction),
             Some(KeyboardAction::Split(axis)) => self.next_split = axis,
             Some(KeyboardAction::Native(action)) => {
                 if action == NativeKeyAction::Quit || self.native_action.is_none() {
@@ -385,7 +395,7 @@ mod tests {
     }
 
     #[test]
-    fn shifted_directions_move_only_in_normal_mode() {
+    fn modified_directions_move_or_resize_only_in_normal_mode() {
         use super::{modal_action, Direction, InputMode, KeyboardAction};
         for (raw, direction) in [
             (keysyms::KEY_h, Direction::Left),
@@ -399,6 +409,14 @@ mod tests {
             );
             assert_eq!(
                 modal_action(InputMode::Insert, raw.into(), false, false, false, true),
+                None
+            );
+            assert_eq!(
+                modal_action(InputMode::Normal, raw.into(), false, true, false, false),
+                Some(KeyboardAction::Resize(direction))
+            );
+            assert_eq!(
+                modal_action(InputMode::Insert, raw.into(), false, true, false, false),
                 None
             );
         }

@@ -18,6 +18,9 @@ Check terminal rendering, typing, pointer clicks and scrolling. Close the host w
 enter Normal mode, use **h/j/k/l** to focus the window to the left/down/up/right,
 and press **i** to return to Insert mode. **Shift+h/j/k/l** swaps the focused
 window with the neighbor in that direction, keeping focus on the moved window.
+**Ctrl+h/j/k/l** moves the focused tile's divider left/down/up/right by five
+percentage points. It uses the opposite divider if there is none on that side.
+Each side retains at least 20% of that split; focus stays on the same window.
 In Normal mode, **v** selects a
 side-by-side split and **s** a top/bottom split for the next window opened.
 The override is consumed by the next actual split; press **Escape** in Normal
@@ -35,7 +38,7 @@ bash tests/nested-input.sh ./target/debug/viwm
 The script starts a private Xvfb display and checks that a Wayland client
 receives real nested motion, click, scroll and keyboard events. It also checks
 that opening a second client divides the first tile, modal keys move focus
-or swap tiles without leaking to either client, closing the client fills the output again,
+or swap and resize tiles without leaking to either client, closing the client fills the output again,
 and an explicit split direction only applies once.
 It does not exercise native libinput/DRM, the native quit key, or display-state restoration.
 

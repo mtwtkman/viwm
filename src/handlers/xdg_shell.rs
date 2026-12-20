@@ -150,20 +150,35 @@ impl ViWm {
             .filter(|bounds| bounds.size.w > 0 && bounds.size.h > 0)
     }
 
+    fn focused_tile<'a>(&self, placed: &'a [(Window, TileRect)]) -> Option<&'a Window> {
+        let surface = self.seat.get_keyboard()?.current_focus()?;
+        placed.iter().map(|(window, _)| window).find(|window| {
+            window
+                .toplevel()
+                .is_some_and(|top| top.wl_surface() == &surface)
+        })
+    }
+
+    pub(crate) fn resize_focused_tile(&mut self, direction: Direction) {
+        let Some(bounds) = self.tile_bounds() else {
+            return;
+        };
+        let placed = self.layout.placements(bounds);
+        let Some(focused) = self.focused_tile(&placed) else {
+            return;
+        };
+        if self.layout.resize(focused, direction) {
+            self.retile();
+        }
+    }
+
     pub(crate) fn select_neighbor(&mut self, direction: Direction, swap: bool) {
         let Some(bounds) = self.tile_bounds() else {
             return;
         };
         let keyboard = self.seat.get_keyboard().unwrap();
-        let current = keyboard.current_focus();
         let placed = self.layout.placements(bounds);
-        let focused = current.and_then(|surface| {
-            placed.iter().map(|(window, _)| window).find(|window| {
-                window
-                    .toplevel()
-                    .is_some_and(|top| top.wl_surface() == &surface)
-            })
-        });
+        let focused = self.focused_tile(&placed);
         let Some(target) = neighbor(&placed, focused, direction) else {
             return;
         };
