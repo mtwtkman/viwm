@@ -199,7 +199,9 @@ impl ViWm {
                     && !modifiers.ctrl
                     && !modifiers.alt
                     && !modifiers.shift
-                    && key.modified_sym().raw() == keysyms::KEY_F12
+                    && key
+                        .raw_latin_sym_or_raw_current_sym()
+                        .is_some_and(|sym| sym.raw() == keysyms::KEY_b)
                 {
                     state.intercepted_keys.insert(code);
                     return FilterResult::Intercept(KeyboardAction::TestPrivacyShield);

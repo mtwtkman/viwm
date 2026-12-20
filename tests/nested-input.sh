@@ -372,7 +372,7 @@ printf 'swayidle received idle and resume notifications from keyboard and pointe
 if [[ ${VIWM_TEST_PRIVACY_SHIELD:-} == 1 ]]; then
     test_width=$(xdotool getwindowgeometry --shell "$window" | sed -n 's/^WIDTH=//p')
     wait_for idle_events idle 3
-    xdotool key Super_L+F12
+    xdotool key Super_L+b
     wait_for grep -Fq "Privacy shield CI fixture active." "$test_dir/viwm.log"
     wait_for python3 "$pixel_helper" "$window" black "$test_width" "$host_height"
     wait_for idle_events resumed 3
