@@ -33,7 +33,7 @@ try:
         raise SystemExit("Could not read the test window")
     try:
         if corner:
-            raise SystemExit((get_pixel(image, 0, 0) & 0xFFFFFF) != int(argv[3], 16))
+            raise SystemExit((get_pixel(image, 0, 0) & 0xFFFFFF) not in {int(value, 16) for value in argv[3:]})
         if black:
             raise SystemExit(any(
                 get_pixel(image, x, y) & 0xFFFFFF
