@@ -168,8 +168,26 @@ exec timeout --foreground --kill-after=5s 120s ./viwm --native --experimental-lo
 Run `swaylock` in foot, wait for its screen, and unlock using the local
 swaylock/PAM configuration. Use a test session with no unsaved work;
 the timeout still ends the session after unlocking if it is not exited manually.
-Idle-driven locking and automatic suspend are not enabled by this flag.
-Physical native lock behavior has not been qualified for daily use.
+The X121e showed the lock screen and accepted local authentication during
+this supervised test. That does not qualify this mode for daily use.
+
+### Optional idle-lock experiment (no suspend)
+
+Inside a foot window in the same disposable session, run this command.
+Leave it idle for 15 seconds, authenticate in swaylock, then press **Ctrl+C**
+in foot to stop the test:
+
+```sh
+swayidle -C /dev/null -w timeout 15 'swaylock --config /dev/null -f --color 224466'
+```
+
+This ignores existing swayidle and swaylock configs during the test. It
+neither requests sleep nor registers a sleep hook. swayidle waits for the
+swaylock command, whose daemonization in its ext-session-lock path follows
+the compositor lock acknowledgment. If launching the locker fails before
+it obtains the lock, the session may remain unlocked. Do not use this as a
+security guarantee for suspend: a logind/elogind delay inhibitor expires
+even if the lock command fails or never returns.
 
 ## Experimental persistent native session
 

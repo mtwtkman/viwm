@@ -27,7 +27,8 @@ Track implementation in issue #2 until native MVP; use separate issues for later
 - [x] Session startup script (nested test and X121e maintainer report).
 - [x] ext-idle-notify-v1 for swayidle (nested test and X121e maintainer report).
 - [x] Validate native presentation tracking and input gating on the first frame after VT resume (X121e maintainer report).
-- [ ] Gate the desktop render/input path and validate an opaque fallback in nested CI.
+- [x] Gate the desktop render/input path and validate an opaque fallback in nested CI.
+- [x] X121e: see the actual swaylock screen and authenticate successfully in the supervised native experiment (maintainer report).
 - [ ] ext-session-lock-v1; invoke swaylock, integrate with swayidle and elogind, and fail closed on locker crash. Required before daily use.
   - Do not advertise the lock global until a compositor can validate unlock authority against the active lock object and accept surfaces only from that locker.
   - Confirm lock only after the frame covering the output is presented, never on queue submission or completion of an earlier desktop frame. Recreate the protected output after a VT handoff.
