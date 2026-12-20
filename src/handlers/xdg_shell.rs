@@ -13,7 +13,10 @@ use smithay::{
     },
 };
 
-use crate::{layout::TileRect, ViWm};
+use crate::{
+    layout::{neighbor, Direction, TileRect},
+    ViWm,
+};
 
 impl XdgShellHandler for ViWm {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
@@ -139,6 +142,36 @@ impl ViWm {
         self.space
             .output_geometry(output)
             .filter(|bounds| bounds.size.w > 0 && bounds.size.h > 0)
+    }
+
+    pub(crate) fn focus_tile_in(&mut self, direction: Direction) {
+        let Some(bounds) = self.tile_bounds() else {
+            return;
+        };
+        let keyboard = self.seat.get_keyboard().unwrap();
+        let current = keyboard.current_focus();
+        let placed = self.layout.placements(bounds);
+        let focused = current.and_then(|surface| {
+            placed.iter().map(|(window, _)| window).find(|window| {
+                window
+                    .toplevel()
+                    .is_some_and(|top| top.wl_surface() == &surface)
+            })
+        });
+        let Some(target) = neighbor(&placed, focused, direction) else {
+            return;
+        };
+        self.space.raise_element(target, true);
+        keyboard.set_focus(
+            self,
+            target.toplevel().map(|top| top.wl_surface().clone()),
+            SERIAL_COUNTER.next_serial(),
+        );
+        for top in self.space.elements().filter_map(Window::toplevel) {
+            if top.is_initial_configure_sent() {
+                top.send_pending_configure();
+            }
+        }
     }
 
     pub(crate) fn retile(&mut self) {

@@ -1,8 +1,8 @@
-use std::{ffi::OsString, sync::Arc};
+use std::{collections::HashSet, ffi::OsString, sync::Arc};
 
 use smithay::{
     desktop::{PopupManager, Space, Window, WindowSurfaceType},
-    input::{Seat, SeatState},
+    input::{keyboard::Keycode, Seat, SeatState},
     reexports::{
         calloop::{generic::Generic, EventLoop, Interest, LoopSignal, Mode, PostAction},
         wayland_server::{
@@ -22,7 +22,11 @@ use smithay::{
     },
 };
 
-use crate::{input::NativeKeyAction, layout::Layout, CalloopData};
+use crate::{
+    input::{InputMode, NativeKeyAction},
+    layout::Layout,
+    CalloopData,
+};
 
 pub struct ViWm {
     pub start_time: std::time::Instant,
@@ -34,6 +38,8 @@ pub struct ViWm {
     pub loop_signal: LoopSignal,
     pub native_smoke: bool,
     pub(crate) native_action: Option<NativeKeyAction>,
+    pub(crate) input_mode: InputMode,
+    pub(crate) intercepted_keys: HashSet<Keycode>,
 
     // Smithay State
     pub compositor_state: CompositorState,
@@ -97,6 +103,8 @@ impl ViWm {
             loop_signal,
             native_smoke: false,
             native_action: None,
+            input_mode: InputMode::default(),
+            intercepted_keys: HashSet::new(),
             socket_name,
 
             compositor_state,

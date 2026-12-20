@@ -4,19 +4,62 @@ use smithay::{
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     input::{
-        keyboard::{keysyms, FilterResult, Keysym},
+        keyboard::{keysyms, FilterResult, Keycode, Keysym},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::SERIAL_COUNTER,
+    utils::{Serial, SERIAL_COUNTER},
 };
 
-use crate::state::ViWm;
+use crate::{layout::Direction, state::ViWm};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum NativeKeyAction {
     Quit,
     SwitchVt(i32),
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum InputMode {
+    #[default]
+    Insert,
+    Normal,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum KeyboardAction {
+    Swallow,
+    Native(NativeKeyAction),
+    Mode(InputMode),
+    Focus(Direction),
+}
+
+fn modal_action(
+    mode: InputMode,
+    symbol: Keysym,
+    logo: bool,
+    ctrl: bool,
+    alt: bool,
+) -> Option<KeyboardAction> {
+    if logo && !ctrl && !alt && symbol.raw() == keysyms::KEY_Escape {
+        return Some(KeyboardAction::Mode(InputMode::Normal));
+    }
+    if mode == InputMode::Insert {
+        return None;
+    }
+    let action = if !logo && !ctrl && !alt {
+        match symbol.raw() {
+            keysyms::KEY_h => KeyboardAction::Focus(Direction::Left),
+            keysyms::KEY_j => KeyboardAction::Focus(Direction::Down),
+            keysyms::KEY_k => KeyboardAction::Focus(Direction::Up),
+            keysyms::KEY_l => KeyboardAction::Focus(Direction::Right),
+            keysyms::KEY_i => KeyboardAction::Mode(InputMode::Insert),
+            _ => KeyboardAction::Swallow,
+        }
+    } else {
+        KeyboardAction::Swallow
+    };
+    Some(action)
 }
 
 fn smoke_key_action(
@@ -51,37 +94,87 @@ fn smoke_key_action(
 }
 
 impl ViWm {
-    pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
-        match event {
-            InputEvent::Keyboard { event, .. } => {
-                let serial = SERIAL_COUNTER.next_serial();
-                let time = Event::time_msec(&event);
-
-                let native_smoke = self.native_smoke;
-                let action = self.seat.get_keyboard().unwrap().input(
-                    self,
-                    event.key_code(),
-                    event.state(),
-                    serial,
-                    time,
-                    |_, modifiers, key| {
-                        if native_smoke && event.state() == KeyState::Pressed {
-                            if let Some(action) = smoke_key_action(
-                                &key.raw_syms(),
-                                key.modified_sym(),
-                                modifiers.ctrl,
-                                modifiers.alt,
-                            ) {
-                                return FilterResult::Intercept(action);
-                            }
-                        }
+    fn keyboard_event(&mut self, code: Keycode, key_state: KeyState, serial: Serial, time: u32) {
+        let action = self.seat.get_keyboard().unwrap().input(
+            self,
+            code,
+            key_state,
+            serial,
+            time,
+            |state, modifiers, key| {
+                if key_state == KeyState::Released {
+                    return if state.intercepted_keys.remove(&code) {
+                        FilterResult::Intercept(KeyboardAction::Swallow)
+                    } else {
                         FilterResult::Forward
-                    },
-                );
-                if action == Some(NativeKeyAction::Quit) || self.native_action.is_none() {
-                    self.native_action = action;
+                    };
+                }
+                if state.intercepted_keys.contains(&code) {
+                    return FilterResult::Intercept(KeyboardAction::Swallow);
+                }
+                let action = if state.native_smoke {
+                    smoke_key_action(
+                        &key.raw_syms(),
+                        key.modified_sym(),
+                        modifiers.ctrl,
+                        modifiers.alt,
+                    )
+                    .map(KeyboardAction::Native)
+                } else {
+                    None
+                };
+                let action = action.or_else(|| {
+                    if state.input_mode == InputMode::Insert && !modifiers.logo {
+                        return None;
+                    }
+                    let symbol = key
+                        .raw_latin_sym_or_raw_current_sym()
+                        .unwrap_or_else(|| key.modified_sym());
+                    modal_action(
+                        state.input_mode,
+                        symbol,
+                        modifiers.logo,
+                        modifiers.ctrl,
+                        modifiers.alt,
+                    )
+                });
+                if let Some(action) = action {
+                    state.intercepted_keys.insert(code);
+                    FilterResult::Intercept(action)
+                } else {
+                    FilterResult::Forward
+                }
+            },
+        );
+        match action {
+            Some(KeyboardAction::Mode(mode)) => self.input_mode = mode,
+            Some(KeyboardAction::Focus(direction)) => self.focus_tile_in(direction),
+            Some(KeyboardAction::Native(action)) => {
+                if action == NativeKeyAction::Quit || self.native_action.is_none() {
+                    self.native_action = Some(action);
                 }
             }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn release_pressed_keys(&mut self, time: u32) {
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            for code in keyboard.pressed_keys() {
+                self.keyboard_event(code, KeyState::Released, SERIAL_COUNTER.next_serial(), time);
+            }
+        }
+        self.intercepted_keys.clear();
+    }
+
+    pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
+        match event {
+            InputEvent::Keyboard { event, .. } => self.keyboard_event(
+                event.key_code(),
+                event.state(),
+                SERIAL_COUNTER.next_serial(),
+                event.time_msec(),
+            ),
             InputEvent::PointerMotion { event, .. } => {
                 let Some(output) = self.space.outputs().next() else {
                     return;
@@ -236,6 +329,29 @@ mod tests {
     fn shortcut(raw: u32, ctrl: bool, alt: bool) -> Option<NativeKeyAction> {
         let symbol = Keysym::from(raw);
         smoke_key_action(&[symbol], symbol, ctrl, alt)
+    }
+
+    #[test]
+    fn window_navigation_is_modal() {
+        use super::{modal_action, Direction, InputMode, KeyboardAction};
+        let key = |mode, raw, logo| modal_action(mode, raw.into(), logo, false, false);
+        assert_eq!(key(InputMode::Insert, keysyms::KEY_h, false), None);
+        assert_eq!(
+            key(InputMode::Insert, keysyms::KEY_Escape, true),
+            Some(KeyboardAction::Mode(InputMode::Normal))
+        );
+        assert_eq!(
+            key(InputMode::Normal, keysyms::KEY_h, false),
+            Some(KeyboardAction::Focus(Direction::Left))
+        );
+        assert_eq!(
+            key(InputMode::Normal, keysyms::KEY_i, false),
+            Some(KeyboardAction::Mode(InputMode::Insert))
+        );
+        assert_eq!(
+            key(InputMode::Normal, keysyms::KEY_a, false),
+            Some(KeyboardAction::Swallow)
+        );
     }
 
     #[test]

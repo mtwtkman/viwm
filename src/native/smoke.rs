@@ -3,7 +3,7 @@ use crate::{input::NativeKeyAction, CalloopData, ViWm};
 use smithay::{
     backend::{
         drm::DrmEvent,
-        input::{ButtonState, InputEvent, KeyState, PointerButtonEvent},
+        input::{ButtonState, InputEvent, PointerButtonEvent},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{
             damage::OutputDamageTracker,
@@ -12,7 +12,7 @@ use smithay::{
         },
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
     },
-    input::{keyboard::FilterResult, pointer::ButtonEvent},
+    input::pointer::ButtonEvent,
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
         calloop::{Dispatcher, EventLoop, LoopHandle, RegistrationToken},
@@ -133,18 +133,7 @@ fn scanout_change(has_scanout: bool, active: bool, saw_pause: bool) -> ScanoutCh
 
 fn release_input(state: &mut ViWm, pressed_buttons: &mut BTreeSet<u32>) {
     let time = Clock::<Monotonic>::new().now().as_millis();
-    if let Some(keyboard) = state.seat.get_keyboard() {
-        for key in keyboard.pressed_keys() {
-            keyboard.input::<(), _>(
-                state,
-                key,
-                KeyState::Released,
-                SERIAL_COUNTER.next_serial(),
-                time,
-                |_, _, _| FilterResult::Forward,
-            );
-        }
-    }
+    state.release_pressed_keys(time);
     if let Some(pointer) = state.seat.get_pointer() {
         for button in std::mem::take(pressed_buttons) {
             pointer.button(

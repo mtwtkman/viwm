@@ -46,7 +46,7 @@ trap cleanup EXIT
 
 cat >"$test_dir/client" <<'CLIENT'
 #!/usr/bin/env bash
-echo "$" >"$XDG_RUNTIME_DIR/wev.pid"
+echo "$$" >"$XDG_RUNTIME_DIR/wev.pid"
 printf '%s\n' "$WAYLAND_DISPLAY" >"$XDG_RUNTIME_DIR/socket-name"
 exec stdbuf -oL wev >"$XDG_RUNTIME_DIR/wev.log" 2>&1
 CLIENT
@@ -107,15 +107,33 @@ read -r width height < <(latest_size "$test_dir/wev.log")
 if (( width >= height )); then
     first_size="$((width / 2)) $height"
     second_size="$((width - width / 2)) $height"
+    previous=h
+    next=l
 else
     first_size="$width $((height / 2))"
     second_size="$width $((height - height / 2))"
+    previous=k
+    next=j
 fi
 
 WAYLAND_DISPLAY=$(cat "$test_dir/socket-name") stdbuf -oL wev >"$test_dir/wev2.log" 2>&1 &
 second_pid=$!
 wait_for has_size "$test_dir/wev.log" "$first_size"
 wait_for has_size "$test_dir/wev2.log" "$second_size"
+
+# The new client is initially focused. Prove that modal movement changes the
+# receiver and that the mode/control key presses and releases do not leak.
+xdotool key Super_L+Escape "$previous" i b
+wait_for grep -Fq "utf8: 'b'" "$test_dir/wev.log"
+xdotool key Super_L+Escape "$next" i c
+wait_for grep -Fq "utf8: 'c'" "$test_dir/wev2.log"
+if grep -Fq "utf8: 'b'" "$test_dir/wev2.log" ||
+   grep -Fq "utf8: 'c'" "$test_dir/wev.log" ||
+   grep -E 'wl_keyboard[^]]*\][[:space:]]+key:.*key: (9|31|43|44|45|46); state:' "$test_dir/wev.log" "$test_dir/wev2.log"; then
+    printf 'Modal key or input reached the wrong client.\n' >&2
+    exit 1
+fi
+printf 'Modal focus routes keys to each intended tile without forwarding the control keys.\n'
 kill "$second_pid"
 wait "$second_pid" 2>/dev/null || :
 second_pid=
