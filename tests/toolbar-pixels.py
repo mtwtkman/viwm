@@ -1,0 +1,39 @@
+"""Read a small strip of the isolated Xvfb window in the nested test."""
+from ctypes import CDLL, c_char_p, c_int, c_uint, c_ulong, c_void_p
+from hashlib import sha256
+from sys import argv
+
+x11 = CDLL("libX11.so.6")
+
+
+def function(name, result, *args):
+    fn = getattr(x11, name)
+    fn.restype = result
+    fn.argtypes = args
+    return fn
+
+
+open_display = function("XOpenDisplay", c_void_p, c_char_p)
+get_image = function(
+    "XGetImage", c_void_p, c_void_p, c_ulong, c_int, c_int, c_uint, c_uint, c_ulong, c_int
+)
+get_pixel = function("XGetPixel", c_ulong, c_void_p, c_int, c_int)
+destroy_image = function("XDestroyImage", c_int, c_void_p)
+close_display = function("XCloseDisplay", c_int, c_void_p)
+
+display = open_display(None)
+if not display:
+    raise SystemExit("Could not open the test display")
+try:
+    image = get_image(display, int(argv[1]), 0, 0, 160, 24, c_ulong(-1).value, 2)
+    if not image:
+        raise SystemExit("Could not read the test window")
+    try:
+        colors = [get_pixel(image, x, y) & 0xFFFFFF for y in range(24) for x in range(160)]
+        if colors[0] != int(argv[2], 16) or 0xEFF2F6 not in colors:
+            raise SystemExit(1)
+        print(sha256(b"".join(color.to_bytes(3, "big") for color in colors)).hexdigest())
+    finally:
+        destroy_image(image)
+finally:
+    close_display(display)

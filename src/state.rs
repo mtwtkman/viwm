@@ -205,12 +205,26 @@ impl ViWm {
         &self,
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        if self.on_toolbar(pos) {
+            return None;
+        }
         self.space
             .element_under(pos)
             .and_then(|(window, location)| {
                 window
                     .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
                     .map(|(s, p)| (s, (p + location).to_f64()))
+            })
+    }
+
+    pub(crate) fn on_toolbar(&self, pos: Point<f64, Logical>) -> bool {
+        self.space
+            .outputs()
+            .next()
+            .and_then(|output| self.space.output_geometry(output))
+            .is_some_and(|mut bounds| {
+                bounds.size.h = crate::toolbar::height(bounds.size.h);
+                bounds.to_f64().contains(pos)
             })
     }
 }

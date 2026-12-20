@@ -6,7 +6,7 @@ if [[ ! -x $binary ]]; then
     printf 'Build viwm first or pass its executable path.\n' >&2
     exit 1
 fi
-for tool in Xvfb xvfb-run xauth xdotool wev; do
+for tool in Xvfb xvfb-run xauth xdotool wev python3; do
     if ! command -v "$tool" >/dev/null; then
         printf 'Missing test dependency: %s\n' "$tool" >&2
         exit 1
@@ -14,7 +14,7 @@ for tool in Xvfb xvfb-run xauth xdotool wev; do
 done
 
 # Never inject input into the user's existing display.
-xvfb-run -a -s '-screen 0 1024x768x24 -nolisten tcp' bash -s -- "$binary" <<'INNER'
+xvfb-run -a -s '-screen 0 1024x768x24 -nolisten tcp' bash -s -- "$binary" "$(realpath "$(dirname "$0")/toolbar-pixels.py")" <<'INNER'
 set -euo pipefail
 unset WAYLAND_DISPLAY WAYLAND_SOCKET
 unset XKB_DEFAULT_RULES XKB_DEFAULT_MODEL XKB_DEFAULT_LAYOUT XKB_DEFAULT_VARIANT XKB_DEFAULT_OPTIONS
@@ -22,6 +22,7 @@ export LIBGL_ALWAYS_SOFTWARE=1
 export XDG_RUNTIME_DIR
 XDG_RUNTIME_DIR=$(mktemp -d)
 test_dir=$XDG_RUNTIME_DIR
+pixel_helper=$2
 viwm_pid=
 second_pid=
 third_pid=
@@ -109,6 +110,8 @@ has_size() {
 
 read -r width height < <(latest_size "$test_dir/wev.log")
 (( width > 1 && height > 1 ))
+host_height=$(xdotool getwindowgeometry --shell "$window" | sed -n 's/^HEIGHT=//p')
+(( height == host_height - 24 ))
 if (( width >= height )); then
     first_size="$((width / 2)) $height"
     second_size="$((width - width / 2)) $height"
@@ -279,4 +282,28 @@ if grep -Eq "utf8: '[pru]'" "$test_dir/wev.log" "$test_dir/wev2.log" ||
     exit 1
 fi
 printf 'Tab pages preserve independent layouts and focus, even when a hidden client exits.\n'
+
+toolbar_image() {
+    bar_hash=$(python3 "$pixel_helper" "$window" "$1")
+}
+toolbar_changed() {
+    toolbar_image "$1" && [[ $bar_hash != "$2" ]]
+}
+toolbar_restored() {
+    toolbar_image "$1" && [[ $bar_hash == "$2" ]]
+}
+wait_for toolbar_image 202b43
+insert_bar=$bar_hash
+xdotool key Super_L+Escape
+wait_for toolbar_changed 314533 "$insert_bar"
+first_tab_bar=$bar_hash
+xdotool key Tab
+wait_for toolbar_changed 314533 "$first_tab_bar"
+xdotool key Shift_L+Tab
+wait_for toolbar_restored 314533 "$first_tab_bar"
+xdotool key i
+wait_for toolbar_restored 202b43 "$insert_bar"
+xdotool mousemove --window "$window" 30 12 click 1 key z
+wait_for seen "utf8: 'z'"
+printf 'Toolbar pixels track mode and active tab; tiles reserve the toolbar row.\n'
 INNER
