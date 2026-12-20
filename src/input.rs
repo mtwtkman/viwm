@@ -13,9 +13,41 @@ use smithay::{
 
 use crate::state::ViWm;
 
-fn smoke_exit_key(symbols: &[Keysym], ctrl: bool, alt: bool) -> bool {
-    symbols.contains(&keysyms::KEY_F12.into())
-        || (ctrl && alt && symbols.contains(&keysyms::KEY_Escape.into()))
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum NativeKeyAction {
+    Quit,
+    SwitchVt(i32),
+}
+
+fn smoke_key_action(
+    symbols: &[Keysym],
+    modified: Keysym,
+    ctrl: bool,
+    alt: bool,
+) -> Option<NativeKeyAction> {
+    let modified = modified.raw();
+    if (keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12).contains(&modified) {
+        return Some(NativeKeyAction::SwitchVt(
+            (modified - keysyms::KEY_XF86Switch_VT_1 + 1) as i32,
+        ));
+    }
+    if ctrl && alt {
+        if let Some(raw) = symbols
+            .iter()
+            .map(|symbol| symbol.raw())
+            .find(|raw| (keysyms::KEY_F1..=keysyms::KEY_F12).contains(raw))
+        {
+            return Some(NativeKeyAction::SwitchVt(
+                (raw - keysyms::KEY_F1 + 1) as i32,
+            ));
+        }
+        if symbols.contains(&keysyms::KEY_Escape.into()) {
+            return Some(NativeKeyAction::Quit);
+        }
+    }
+    symbols
+        .contains(&keysyms::KEY_F12.into())
+        .then_some(NativeKeyAction::Quit)
 }
 
 impl ViWm {
@@ -26,24 +58,29 @@ impl ViWm {
                 let time = Event::time_msec(&event);
 
                 let native_smoke = self.native_smoke;
-                let quit = self.seat.get_keyboard().unwrap().input::<(), _>(
+                let action = self.seat.get_keyboard().unwrap().input(
                     self,
                     event.key_code(),
                     event.state(),
                     serial,
                     time,
                     |_, modifiers, key| {
-                        if native_smoke
-                            && event.state() == KeyState::Pressed
-                            && smoke_exit_key(&key.raw_syms(), modifiers.ctrl, modifiers.alt)
-                        {
-                            FilterResult::Intercept(())
-                        } else {
-                            FilterResult::Forward
+                        if native_smoke && event.state() == KeyState::Pressed {
+                            if let Some(action) = smoke_key_action(
+                                &key.raw_syms(),
+                                key.modified_sym(),
+                                modifiers.ctrl,
+                                modifiers.alt,
+                            ) {
+                                return FilterResult::Intercept(action);
+                            }
                         }
+                        FilterResult::Forward
                     },
                 );
-                self.quit_requested |= quit.is_some();
+                if action == Some(NativeKeyAction::Quit) || self.native_action.is_none() {
+                    self.native_action = action;
+                }
             }
             InputEvent::PointerMotion { event, .. } => {
                 let Some(output) = self.space.outputs().next() else {
@@ -187,16 +224,40 @@ impl ViWm {
 
 #[cfg(test)]
 mod tests {
-    use super::smoke_exit_key;
+    use super::{smoke_key_action, Keysym, NativeKeyAction};
     use smithay::input::keyboard::keysyms;
 
+    fn shortcut(raw: u32, ctrl: bool, alt: bool) -> Option<NativeKeyAction> {
+        let symbol = Keysym::from(raw);
+        smoke_key_action(&[symbol], symbol, ctrl, alt)
+    }
+
     #[test]
-    fn smoke_can_exit_without_xkb_modifiers() {
-        assert!(smoke_exit_key(&[keysyms::KEY_F12.into()], false, false));
-        assert!(smoke_exit_key(&[keysyms::KEY_Escape.into()], true, true));
-        assert!(!smoke_exit_key(&[keysyms::KEY_Escape.into()], false, false));
-        assert!(!smoke_exit_key(&[keysyms::KEY_Escape.into()], true, false));
-        assert!(!smoke_exit_key(&[keysyms::KEY_Escape.into()], false, true));
-        assert!(!smoke_exit_key(&[keysyms::KEY_a.into()], true, true));
+    fn f12_still_quits_without_the_vt_chord() {
+        assert_eq!(
+            shortcut(keysyms::KEY_F12, false, false),
+            Some(NativeKeyAction::Quit)
+        );
+        assert_eq!(
+            shortcut(keysyms::KEY_Escape, true, true),
+            Some(NativeKeyAction::Quit)
+        );
+        assert_eq!(shortcut(keysyms::KEY_Escape, true, false), None);
+        assert_eq!(shortcut(keysyms::KEY_Escape, false, true), None);
+        assert_eq!(shortcut(keysyms::KEY_a, true, true), None);
+    }
+
+    #[test]
+    fn native_vt_shortcuts_cover_all_twelve_consoles() {
+        for offset in 0..12 {
+            let expected = Some(NativeKeyAction::SwitchVt((offset + 1) as i32));
+            assert_eq!(shortcut(keysyms::KEY_F1 + offset, true, true), expected);
+            assert_eq!(
+                shortcut(keysyms::KEY_XF86Switch_VT_1 + offset, false, false),
+                expected
+            );
+        }
+        assert_eq!(shortcut(keysyms::KEY_F2, false, false), None);
+        assert_eq!(shortcut(keysyms::KEY_F13, true, true), None);
     }
 }

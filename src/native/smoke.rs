@@ -1,5 +1,5 @@
 use super::{flip_timeout, LibSeatSessionNotifier, NativeDevice, RunResult};
-use crate::{CalloopData, ViWm};
+use crate::{input::NativeKeyAction, CalloopData, ViWm};
 use smithay::{
     backend::{
         drm::{DrmDeviceNotifier, DrmEvent},
@@ -31,6 +31,7 @@ use std::{
 
 const SMOKE_DURATION: Duration = Duration::from_secs(60);
 const PAGE_FLIP_TIMEOUT: Duration = Duration::from_secs(3);
+const VT_HANDOFF_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct SmokeChild(Child);
 
@@ -50,24 +51,26 @@ struct NativeEvents {
     drm_error: Option<String>,
 }
 
-fn is_virtual_console(path: &Path) -> bool {
-    path.parent() == Some(Path::new("/dev"))
-        && path
-            .file_name()
-            .and_then(OsStr::to_str)
-            .and_then(|name| name.strip_prefix("tty"))
-            .is_some_and(|n| {
-                !n.is_empty() && n.as_bytes()[0] != b'0' && n.bytes().all(|b| b.is_ascii_digit())
-            })
+fn virtual_console_number(path: &Path) -> Option<i32> {
+    if path.parent() != Some(Path::new("/dev")) {
+        return None;
+    }
+    let number = path.file_name()?.to_str()?.strip_prefix("tty")?;
+    if number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    number.parse().ok()
 }
 
 pub fn run_smoke(command: &OsStr) -> RunResult {
-    if !std::fs::read_link("/proc/self/fd/0").is_ok_and(|path| is_virtual_console(&path)) {
-        return Err(io::Error::other(
+    let current_vt = std::fs::read_link("/proc/self/fd/0")
+        .ok()
+        .and_then(|path| virtual_console_number(&path))
+        .ok_or_else(|| {
+            io::Error::other(
             "Run --native-smoke from a local Linux TTY, not inside another compositor or over SSH",
         )
-        .into());
-    }
+        })?;
     if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|p| Path::new(p).is_dir()) {
         if !Path::new(&runtime).is_absolute() {
             return Err(io::Error::other("XDG_RUNTIME_DIR must be an absolute path").into());
@@ -105,6 +108,7 @@ pub fn run_smoke(command: &OsStr) -> RunResult {
         drm_notifier,
         input.clone(),
         events,
+        current_vt,
     );
     input.suspend();
     result
@@ -112,12 +116,13 @@ pub fn run_smoke(command: &OsStr) -> RunResult {
 
 fn run_session(
     command: &OsStr,
-    session: LibSeatSession,
+    mut session: LibSeatSession,
     dispatcher: Dispatcher<'static, LibSeatSessionNotifier, CalloopData>,
     device: &mut NativeDevice,
     drm_notifier: DrmDeviceNotifier,
     input: Libinput,
     events: Rc<RefCell<NativeEvents>>,
+    current_vt: i32,
 ) -> RunResult {
     let mut event_loop = EventLoop::<CalloopData>::try_new()?;
     let display = Display::new()?;
@@ -171,7 +176,7 @@ fn run_session(
         .map_err(|err| io::Error::other(err.to_string()))?;
 
     eprintln!(
-        "Native smoke test: F12, Ctrl+Alt+Esc or exit in foot; timeout {} s.",
+        "Native smoke test: F12 or exit; Ctrl+Alt+F1-F12 switches TTY; timeout {} s.",
         SMOKE_DURATION.as_secs()
     );
     let mut child = SmokeChild(
@@ -185,11 +190,14 @@ fn run_session(
     let cursor_id = Id::new();
     let timeout = Instant::now() + SMOKE_DURATION;
     let mut pending = None;
+    let mut vt_handoff = None;
     let mut presented = false;
 
     loop {
         let mut events = events.borrow_mut();
         if events.paused || !session.is_active() {
+            // The new VT now owns the display; don't restore modes on a lost seat.
+            device.drm.pause();
             eprintln!("Native smoke test stopped: seat deactivated.");
             break;
         }
@@ -209,9 +217,31 @@ fn run_session(
         if pending.is_some_and(|deadline| now >= deadline) {
             return Err(flip_timeout().into());
         }
-        if data.state.quit_requested {
+        if data.state.native_action == Some(NativeKeyAction::Quit) {
             eprintln!("Native smoke test stopped: quit shortcut.");
             break;
+        }
+        if vt_handoff.is_some_and(|deadline| now >= deadline) {
+            eprintln!("Native smoke test: no seat deactivation after VT request.");
+            vt_handoff = None;
+        }
+        // Retire in-flight scanout before asking the provider to switch seats.
+        if pending.is_none() {
+            if let Some(NativeKeyAction::SwitchVt(vt)) = data.state.native_action.take() {
+                if vt == current_vt || vt_handoff.is_some() {
+                    eprintln!("Native smoke test: ignoring redundant VT request for tty{vt}.");
+                } else {
+                    match session.change_vt(vt) {
+                        Ok(()) => {
+                            eprintln!("Native smoke test: requested switch to tty{vt}.");
+                            vt_handoff = Some(Instant::now() + VT_HANDOFF_TIMEOUT);
+                        }
+                        Err(err) => {
+                            eprintln!("Native smoke test: could not switch to tty{vt}: {err}")
+                        }
+                    }
+                }
+            }
         }
         if now >= timeout {
             eprintln!("Native smoke test stopped: timeout.");
@@ -231,7 +261,7 @@ fn run_session(
         }
         data.state.space.refresh();
         data.state.popups.cleanup();
-        if pending.is_none() {
+        if pending.is_none() && vt_handoff.is_none() {
             let pos = data.state.seat.get_pointer().unwrap().current_location();
             let cursor = [SolidColorRenderElement::new(
                 cursor_id.clone(),
@@ -269,7 +299,10 @@ fn run_session(
             });
         }
         data.display_handle.flush_clients()?;
-        let deadline = pending.map_or(timeout, |deadline| deadline.min(timeout));
+        let deadline = [pending, vt_handoff]
+            .into_iter()
+            .flatten()
+            .fold(timeout, Instant::min);
         event_loop.dispatch(
             deadline.saturating_duration_since(Instant::now()),
             &mut data,
@@ -280,12 +313,13 @@ fn run_session(
 
 #[cfg(test)]
 mod tests {
-    use super::is_virtual_console;
+    use super::virtual_console_number;
     use std::path::Path;
 
     #[test]
     fn allows_linux_vt_but_not_pty_or_indirect_devices() {
-        assert!(is_virtual_console(Path::new("/dev/tty2")));
+        assert_eq!(virtual_console_number(Path::new("/dev/tty2")), Some(2));
+        assert_eq!(virtual_console_number(Path::new("/dev/tty12")), Some(12));
         for path in [
             "/dev/tty0",
             "/dev/tty",
@@ -294,7 +328,7 @@ mod tests {
             "/tmp/tty2",
             "pipe:[42]",
         ] {
-            assert!(!is_virtual_console(Path::new(path)), "{path}");
+            assert_eq!(virtual_console_number(Path::new(path)), None, "{path}");
         }
     }
 }

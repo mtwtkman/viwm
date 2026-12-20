@@ -22,7 +22,7 @@ use smithay::{
     },
 };
 
-use crate::CalloopData;
+use crate::{input::NativeKeyAction, CalloopData};
 
 pub struct ViWm {
     pub start_time: std::time::Instant,
@@ -32,7 +32,7 @@ pub struct ViWm {
     pub space: Space<Window>,
     pub loop_signal: LoopSignal,
     pub native_smoke: bool,
-    pub quit_requested: bool,
+    pub(crate) native_action: Option<NativeKeyAction>,
 
     // Smithay State
     pub compositor_state: CompositorState,
@@ -94,7 +94,7 @@ impl ViWm {
             space,
             loop_signal,
             native_smoke: false,
-            quit_requested: false,
+            native_action: None,
             socket_name,
 
             compositor_state,
