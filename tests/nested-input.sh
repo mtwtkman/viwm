@@ -309,10 +309,13 @@ printf 'Toolbar pixels track mode and active tab; tiles reserve the toolbar row.
 
 # A new empty tab clears the title, even though the old clients still exist.
 # Closing that tab brings back both the focused client and its title.
-xdotool key Super_L+Escape t
+xdotool key Super_L+Escape Tab
+wait_for toolbar_changed 314533 "$first_tab_bar"
+return_bar=$bar_hash
+xdotool key t
 wait_for toolbar_image 314533 no-title
 xdotool key Shift_L+t
 wait_for toolbar_image 314533 title
-wait_for toolbar_restored 314533 "$first_tab_bar"
+wait_for toolbar_restored 314533 "$return_bar"
 printf 'Toolbar follows the focused client title and clears it on an empty tab.\n'
 INNER
