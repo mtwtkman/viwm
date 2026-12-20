@@ -16,7 +16,9 @@ cargo run --release -- -c foot
 
 Check terminal rendering, typing, pointer clicks and scrolling. Close the host window to exit. This baseline is adapted from Smithay v0.7.0 Smallvil (MIT; see LICENSE-SMITHAY). It still uses continuous redraw in nested mode. Opening another toplevel splits the focused tile along its longer axis; closing a tile lets its sibling fill the space. The default Insert mode forwards keys to the client. Press **Super+Escape** to
 enter Normal mode, use **h/j/k/l** to focus the window to the left/down/up/right,
-and press **i** to return to Insert mode. In Normal mode, **v** selects a
+and press **i** to return to Insert mode. **Shift+h/j/k/l** swaps the focused
+window with the neighbor in that direction, keeping focus on the moved window.
+In Normal mode, **v** selects a
 side-by-side split and **s** a top/bottom split for the next window opened.
 The override is consumed by the next actual split; press **Escape** in Normal
 mode to cancel it. Without an override, the longer axis is used. Normal-mode
@@ -33,7 +35,7 @@ bash tests/nested-input.sh ./target/debug/viwm
 The script starts a private Xvfb display and checks that a Wayland client
 receives real nested motion, click, scroll and keyboard events. It also checks
 that opening a second client divides the first tile, modal keys move focus
-without leaking to either client, closing the client fills the output again,
+or swap tiles without leaking to either client, closing the client fills the output again,
 and an explicit split direction only applies once.
 It does not exercise native libinput/DRM, the native quit key, or display-state restoration.
 

@@ -112,6 +112,8 @@ if (( width >= height )); then
     override=s
     forced_first="$width $((height / 2))"
     forced_second="$width $((height - height / 2))"
+    first_point=("$((width / 4))" "$((height / 2))")
+    second_point=("$((width * 3 / 4))" "$((height / 2))")
 else
     first_size="$width $((height / 2))"
     second_size="$width $((height - height / 2))"
@@ -120,6 +122,8 @@ else
     override=v
     forced_first="$((width / 2)) $height"
     forced_second="$((width - width / 2)) $height"
+    first_point=("$((width / 2))" "$((height / 4))")
+    second_point=("$((width / 2))" "$((height * 3 / 4))")
 fi
 
 start_second() {
@@ -150,6 +154,23 @@ if grep -Fq "utf8: 'b'" "$test_dir/wev2.log" ||
     exit 1
 fi
 printf 'Modal focus routes keys to each intended tile without forwarding the control keys.\n'
+
+# Move the focused second client toward the first one. Repeating at the edge
+# must do nothing. Typing before clicking confirms that keyboard focus follows
+# the moved client; clicking each slot then confirms the new locations.
+xdotool key Super_L+Escape "Shift_L+$previous" "Shift_L+$previous" i e
+wait_for grep -Fq "utf8: 'e'" "$test_dir/wev2.log"
+xdotool mousemove --window "$window" "${first_point[@]}" click 1 key f
+wait_for grep -Fq "utf8: 'f'" "$test_dir/wev2.log"
+xdotool mousemove --window "$window" "${second_point[@]}" click 1 key g
+wait_for seen "utf8: 'g'"
+if grep -Eq "utf8: '[ef]'" "$test_dir/wev.log" ||
+   grep -Fq "utf8: 'g'" "$test_dir/wev2.log" ||
+   grep -E 'wl_keyboard[^]]*\][[:space:]]+key:.*key: (50|43|44|45|46); state:' "$test_dir/wev.log" "$test_dir/wev2.log"; then
+    printf 'Tile swap leaked a shortcut or sent input to the wrong client.\n' >&2
+    exit 1
+fi
+printf 'Shifted directions swap tile positions and keep focus on the moved client.\n'
 stop_second
 printf 'Opening a second Wayland client splits the tile; closing it restores the whole output.\n'
 

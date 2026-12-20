@@ -150,7 +150,7 @@ impl ViWm {
             .filter(|bounds| bounds.size.w > 0 && bounds.size.h > 0)
     }
 
-    pub(crate) fn focus_tile_in(&mut self, direction: Direction) {
+    pub(crate) fn select_neighbor(&mut self, direction: Direction, swap: bool) {
         let Some(bounds) = self.tile_bounds() else {
             return;
         };
@@ -167,6 +167,14 @@ impl ViWm {
         let Some(target) = neighbor(&placed, focused, direction) else {
             return;
         };
+        if swap {
+            if let Some(focused) = focused {
+                self.layout.swap_leaves(focused, target);
+                // Keyboard focus stays on the same surface as it is moved.
+                self.retile();
+            }
+            return;
+        }
         self.space.raise_element(target, true);
         keyboard.set_focus(
             self,

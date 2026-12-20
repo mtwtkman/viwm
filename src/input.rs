@@ -35,6 +35,7 @@ enum KeyboardAction {
     Native(NativeKeyAction),
     Mode(InputMode),
     Focus(Direction),
+    Move(Direction),
     Split(Option<SplitAxis>),
 }
 
@@ -44,6 +45,7 @@ fn modal_action(
     logo: bool,
     ctrl: bool,
     alt: bool,
+    shift: bool,
 ) -> Option<KeyboardAction> {
     if logo && !ctrl && !alt && symbol.raw() == keysyms::KEY_Escape {
         return Some(KeyboardAction::Mode(InputMode::Normal));
@@ -52,11 +54,16 @@ fn modal_action(
         return None;
     }
     let action = if !logo && !ctrl && !alt {
+        let directional = if shift {
+            KeyboardAction::Move
+        } else {
+            KeyboardAction::Focus
+        };
         match symbol.raw() {
-            keysyms::KEY_h => KeyboardAction::Focus(Direction::Left),
-            keysyms::KEY_j => KeyboardAction::Focus(Direction::Down),
-            keysyms::KEY_k => KeyboardAction::Focus(Direction::Up),
-            keysyms::KEY_l => KeyboardAction::Focus(Direction::Right),
+            keysyms::KEY_h => directional(Direction::Left),
+            keysyms::KEY_j => directional(Direction::Down),
+            keysyms::KEY_k => directional(Direction::Up),
+            keysyms::KEY_l => directional(Direction::Right),
             keysyms::KEY_v => KeyboardAction::Split(Some(SplitAxis::X)),
             keysyms::KEY_s => KeyboardAction::Split(Some(SplitAxis::Y)),
             keysyms::KEY_Escape => KeyboardAction::Split(None),
@@ -143,6 +150,7 @@ impl ViWm {
                         modifiers.logo,
                         modifiers.ctrl,
                         modifiers.alt,
+                        modifiers.shift,
                     )
                 });
                 if let Some(action) = action {
@@ -155,7 +163,8 @@ impl ViWm {
         );
         match action {
             Some(KeyboardAction::Mode(mode)) => self.input_mode = mode,
-            Some(KeyboardAction::Focus(direction)) => self.focus_tile_in(direction),
+            Some(KeyboardAction::Focus(direction)) => self.select_neighbor(direction, false),
+            Some(KeyboardAction::Move(direction)) => self.select_neighbor(direction, true),
             Some(KeyboardAction::Split(axis)) => self.next_split = axis,
             Some(KeyboardAction::Native(action)) => {
                 if action == NativeKeyAction::Quit || self.native_action.is_none() {
@@ -342,7 +351,7 @@ mod tests {
     #[test]
     fn window_navigation_is_modal() {
         use super::{modal_action, Direction, InputMode, KeyboardAction, SplitAxis};
-        let key = |mode, raw: u32, logo| modal_action(mode, raw.into(), logo, false, false);
+        let key = |mode, raw: u32, logo| modal_action(mode, raw.into(), logo, false, false, false);
         assert_eq!(key(InputMode::Insert, keysyms::KEY_h, false), None);
         assert_eq!(key(InputMode::Insert, keysyms::KEY_v, false), None);
         assert_eq!(
@@ -373,6 +382,26 @@ mod tests {
             key(InputMode::Normal, keysyms::KEY_a, false),
             Some(KeyboardAction::Swallow)
         );
+    }
+
+    #[test]
+    fn shifted_directions_move_only_in_normal_mode() {
+        use super::{modal_action, Direction, InputMode, KeyboardAction};
+        for (raw, direction) in [
+            (keysyms::KEY_h, Direction::Left),
+            (keysyms::KEY_j, Direction::Down),
+            (keysyms::KEY_k, Direction::Up),
+            (keysyms::KEY_l, Direction::Right),
+        ] {
+            assert_eq!(
+                modal_action(InputMode::Normal, raw.into(), false, false, false, true),
+                Some(KeyboardAction::Move(direction))
+            );
+            assert_eq!(
+                modal_action(InputMode::Insert, raw.into(), false, false, false, true),
+                None
+            );
+        }
     }
 
     #[test]
