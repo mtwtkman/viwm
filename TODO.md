@@ -10,8 +10,8 @@ Track implementation in issue #2 until native MVP; use separate issues for later
 - [x] Initialize GBM/EGL/GLES (merged; hardware validation pending).
 - [x] Initialize DRM surface and scanout buffer (merged; hardware validation pending).
 - [x] Implement native test-frame presentation (merged; hardware validation pending).
-- [x] X121e: verify the blue test frame, native foot display, text input and TTY return via `exit` (maintainer report).
-- [ ] X121e: verify pointer input and the F12 exit shortcut; investigate Smithay's atomic KMS restore warning on exit.
+- [x] X121e: verify the blue test frame, native foot display, text input and TTY return via `exit` and F12 (maintainer report).
+- [ ] X121e: verify native pointer input; investigate Smithay's atomic KMS restore warning on exit.
 - [ ] Implement persistent native session pause/resume and VT switching (the smoke exits on seat loss).
 - [ ] Modal binary split layout, tab pages, toolbar and command palette.
 - [ ] Session startup script (external processes only).
