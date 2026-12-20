@@ -65,7 +65,11 @@ window_ready() {
 }
 wait_for window_ready
 wait_for grep -Eq 'xdg_surface[^]]*\][[:space:]]+configure:' "$d/wev.log"
-xdotool windowfocus "$window" mousemove --window "$window" 80 80 key a
+# XDG configure can arrive before the client maps its buffer and enters
+# the input seat. Synchronize both focus layers before sending the probe.
+xdotool windowfocus --sync "$window"
+wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+enter:' "$d/wev.log"
+xdotool mousemove --window "$window" 80 80 key a
 wait_for grep -Fq "utf8: 'a'" "$d/wev.log"
 read -r width height < <(xdotool getwindowgeometry --shell "$window" | awk -F= '/^WIDTH=/{w=$2} /^HEIGHT=/{h=$2} END {print w, h}')
 black() {
