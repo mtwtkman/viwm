@@ -272,7 +272,7 @@ fn run_session(
         .map_err(|err| io::Error::other(err.to_string()))?;
 
     eprintln!(
-        "Native smoke test: F12 or exit; Ctrl+Alt+F1-F12 switches TTY; timeout {} s.",
+        "Native smoke test: tty{current_vt}; F12 or exit; Ctrl+Alt+F1-F12 switches TTY; timeout {} s.",
         SMOKE_DURATION.as_secs()
     );
     let mut child = SmokeChild(

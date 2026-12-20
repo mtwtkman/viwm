@@ -105,7 +105,10 @@ substitute `./target/debug/viwm` after `cargo build`.
    with a getty. Before switching, start `sh` in `foot` and run `echo $$`.
    Switch back before 60 seconds expire, run `echo $$` again, and check that the
    PID and on-screen text are unchanged, keyboard modifiers are not stuck, and
-   the pointer and toolbar still work. The log should show `paused`, `resumed`, and
+   the pointer and toolbar still work. If the shortcut does not switch, the
+   log distinguishes `shortcut recognized` from an F-key with a missing
+   modifier, and shows the starting TTY. A complete switch should show
+   `paused`, `resumed`, and
    `first page flip after resume`.
    This test uses the same output and clients; it reopens DRM on reactivation.
    A declined switch or missing deactivation leaves the current session running.

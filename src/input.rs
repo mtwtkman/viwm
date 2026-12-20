@@ -97,6 +97,7 @@ fn smoke_key_action(
     modified: Keysym,
     ctrl: bool,
     alt: bool,
+    physical_f: Option<i32>,
 ) -> Option<NativeKeyAction> {
     let modified = modified.raw();
     if (keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12).contains(&modified) {
@@ -114,6 +115,9 @@ fn smoke_key_action(
                 (raw - keysyms::KEY_F1 + 1) as i32,
             ));
         }
+        if let Some(vt) = physical_f {
+            return Some(NativeKeyAction::SwitchVt(vt));
+        }
         if symbols.contains(&keysyms::KEY_Escape.into()) {
             return Some(NativeKeyAction::Quit);
         }
@@ -121,6 +125,28 @@ fn smoke_key_action(
     symbols
         .contains(&keysyms::KEY_F12.into())
         .then_some(NativeKeyAction::Quit)
+}
+
+// Smithay's libinput backend passes the Linux evdev code plus the XKB offset.
+fn physical_function_key(code: Keycode) -> Option<i32> {
+    match code.raw().checked_sub(8)? {
+        evdev @ 59..=68 => Some((evdev - 58) as i32),
+        evdev @ 87..=88 => Some((evdev - 76) as i32),
+        _ => None,
+    }
+}
+
+fn physical_vt_modifiers(pressed: impl IntoIterator<Item = Keycode>) -> (bool, bool) {
+    let mut ctrl = false;
+    let mut alt = false;
+    for code in pressed {
+        match code.raw().checked_sub(8) {
+            Some(29 | 97) => ctrl = true,
+            Some(56 | 100) => alt = true,
+            _ => (),
+        }
+    }
+    (ctrl, alt)
 }
 
 impl ViWm {
@@ -139,13 +165,30 @@ impl ViWm {
                     return FilterResult::Intercept(KeyboardAction::Swallow);
                 }
                 let action = if state.native_smoke {
-                    smoke_key_action(
+                    let physical_f = physical_function_key(code);
+                    let physical = if physical_f.is_some() && !(modifiers.ctrl && modifiers.alt) {
+                        physical_vt_modifiers(keyboard.pressed_keys())
+                    } else {
+                        (false, false)
+                    };
+                    let ctrl = modifiers.ctrl || physical.0;
+                    let alt = modifiers.alt || physical.1;
+                    let action = smoke_key_action(
                         &key.raw_syms(),
                         key.modified_sym(),
-                        modifiers.ctrl,
-                        modifiers.alt,
-                    )
-                    .map(KeyboardAction::Native)
+                        ctrl,
+                        alt,
+                        physical_f,
+                    );
+                    // Report only function-key attempts and VT requests, not client text.
+                    if let Some(NativeKeyAction::SwitchVt(vt)) = action {
+                        eprintln!("Native smoke test: shortcut recognized for tty{vt}.");
+                    } else if let Some(f) = physical_f.filter(|_| ctrl || alt) {
+                        eprintln!(
+                            "Native smoke test: F{f} without VT chord (Ctrl={ctrl}, Alt={alt})."
+                        );
+                    }
+                    action.map(KeyboardAction::Native)
                 } else {
                     None
                 };
@@ -376,7 +419,7 @@ mod tests {
 
     fn shortcut(raw: u32, ctrl: bool, alt: bool) -> Option<NativeKeyAction> {
         let symbol = Keysym::from(raw);
-        smoke_key_action(&[symbol], symbol, ctrl, alt)
+        smoke_key_action(&[symbol], symbol, ctrl, alt, None)
     }
 
     #[test]
@@ -470,5 +513,28 @@ mod tests {
         }
         assert_eq!(shortcut(keysyms::KEY_F2, false, false), None);
         assert_eq!(shortcut(keysyms::KEY_F13, true, true), None);
+    }
+
+    #[test]
+    fn native_vt_fallback_uses_the_physical_function_row() {
+        use super::{physical_function_key, physical_vt_modifiers};
+        let altgr = keysyms::KEY_ISO_Level3_Shift.into();
+        for (vt, evdev) in (1..=12).zip((59..=68).chain(87..=88)) {
+            let f = physical_function_key((evdev + 8_u32).into());
+            assert_eq!(f, Some(vt));
+            let (ctrl, alt) = physical_vt_modifiers([37_u32.into(), 108_u32.into()]);
+            assert_eq!(
+                smoke_key_action(&[altgr], altgr, ctrl, alt, f),
+                Some(NativeKeyAction::SwitchVt(vt))
+            );
+            assert_eq!(smoke_key_action(&[altgr], altgr, ctrl, false, f), None);
+            assert_eq!(smoke_key_action(&[altgr], altgr, false, alt, f), None);
+        }
+        assert_eq!(physical_function_key(0_u32.into()), None);
+        assert_eq!(physical_function_key((183_u32 + 8).into()), None);
+        assert_eq!(
+            physical_vt_modifiers([50_u32.into(), 133_u32.into()]),
+            (false, false)
+        );
     }
 }
