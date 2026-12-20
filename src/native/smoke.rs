@@ -199,6 +199,7 @@ pub(crate) fn run_native(command: &OsStr, mode: NativeMode, startup: Option<&OsS
         paused,
         current_vt,
         mode,
+        startup,
     );
     input.suspend();
     result
@@ -212,6 +213,7 @@ fn run_session(
     paused: Rc<Cell<bool>>,
     current_vt: i32,
     mode: NativeMode,
+    startup: Option<&OsStr>,
 ) -> RunResult {
     let mut event_loop = EventLoop::<CalloopData>::try_new()?;
     let display = Display::new()?;
