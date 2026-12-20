@@ -1,19 +1,21 @@
 use smithay::{
-    delegate_xdg_shell,
+    delegate_xdg_decoration, delegate_xdg_shell,
     desktop::{
         find_popup_root_surface, get_popup_toplevel_coords, PopupKind, PopupManager, Window,
     },
     input::pointer::MotionEvent,
     reexports::{
-        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_protocols::xdg::{
+            decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode, shell::server::xdg_toplevel,
+        },
         wayland_server::protocol::{wl_seat, wl_surface::WlSurface},
     },
     utils::{Serial, SERIAL_COUNTER},
     wayland::{
         compositor::with_states,
         shell::xdg::{
-            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
-            XdgToplevelSurfaceData,
+            decoration::XdgDecorationHandler, PopupSurface, PositionerState, ToplevelSurface,
+            XdgShellHandler, XdgShellState, XdgToplevelSurfaceData,
         },
     },
 };
@@ -128,8 +130,27 @@ impl XdgShellHandler for ViWm {
     }
 }
 
-// Xdg Shell
+impl XdgDecorationHandler for ViWm {
+    fn new_decoration(&mut self, toplevel: ToplevelSurface) {
+        // viwm manages the decoration but draws no frame or title bar.
+        toplevel.with_pending_state(|state| state.decoration_mode = Some(Mode::ServerSide));
+        // Preserve the usual initial configure on the first surface commit.
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_configure();
+        }
+    }
+
+    fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: Mode) {
+        self.new_decoration(toplevel);
+    }
+
+    fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        self.new_decoration(toplevel);
+    }
+}
+
 delegate_xdg_shell!(ViWm);
+delegate_xdg_decoration!(ViWm);
 
 /// Should be called on `WlSurface::commit`
 pub fn handle_popup_commit(popups: &mut PopupManager, surface: &WlSurface) {

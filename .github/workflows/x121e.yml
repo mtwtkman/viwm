@@ -6,11 +6,15 @@ on:
     paths:
       - '.github/workflows/x121e.yml'
       - 'src/native/**'
+      - 'src/state.rs'
+      - 'src/handlers/xdg_shell.rs'
   push:
     branches: [main]
     paths:
       - '.github/workflows/x121e.yml'
       - 'src/native/**'
+      - 'src/state.rs'
+      - 'src/handlers/xdg_shell.rs'
 
 permissions:
   contents: read

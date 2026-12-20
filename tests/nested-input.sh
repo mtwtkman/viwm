@@ -6,7 +6,7 @@ if [[ ! -x $binary ]]; then
     printf 'Build viwm first or pass its executable path.\n' >&2
     exit 1
 fi
-for tool in Xvfb xvfb-run xauth xdotool wev python3; do
+for tool in Xvfb xvfb-run xauth xdotool wev foot python3; do
     if ! command -v "$tool" >/dev/null; then
         printf 'Missing test dependency: %s\n' "$tool" >&2
         exit 1
@@ -26,8 +26,13 @@ pixel_helper=$2
 viwm_pid=
 second_pid=
 third_pid=
+foot_pid=
 cleanup() {
     local result=$?
+    if [[ -n $foot_pid ]]; then
+        kill "$foot_pid" 2>/dev/null || :
+        wait "$foot_pid" 2>/dev/null || :
+    fi
     if [[ -n $third_pid ]]; then
         kill "$third_pid" 2>/dev/null || :
         wait "$third_pid" 2>/dev/null || :
@@ -44,7 +49,7 @@ cleanup() {
         kill "$(cat "$test_dir/wev.pid")" 2>/dev/null || :
     fi
     if (( result != 0 )); then
-        tail -n 80 "$test_dir/viwm.log" "$test_dir/wev.log" "$test_dir/wev2.log" "$test_dir/wev3.log" >&2 || :
+        tail -n 80 "$test_dir/viwm.log" "$test_dir/wev.log" "$test_dir/wev2.log" "$test_dir/wev3.log" "$test_dir/foot.log" >&2 || :
     fi
     rm -rf -- "$test_dir"
 }
@@ -318,4 +323,16 @@ xdotool key Shift_L+t
 wait_for toolbar_image 314533 title
 wait_for toolbar_restored 314533 "$return_bar"
 printf 'Toolbar follows the focused client title and clears it on an empty tab.\n'
+# foot explicitly asks for client-side decorations. viwm negotiates
+# server-side mode, but draws no frame of its own.
+printf '[csd]\npreferred=client\n' >"$test_dir/foot.ini"
+WAYLAND_DISPLAY=$(cat "$test_dir/socket-name") WAYLAND_DEBUG=client \
+    foot -c "$test_dir/foot.ini" >"$test_dir/foot.log" 2>&1 &
+foot_pid=$!
+wait_for grep -Eq 'zxdg_toplevel_decoration_v1[@#][0-9]+\.set_mode\(1\)' "$test_dir/foot.log"
+wait_for grep -Eq 'zxdg_toplevel_decoration_v1[@#][0-9]+\.configure\(2\)' "$test_dir/foot.log"
+wait_for grep -Eq 'xdg_surface[@#][0-9]+\.ack_configure\(' "$test_dir/foot.log"
+wait_for grep -Eq 'wl_surface[@#][0-9]+\.attach\(wl_buffer[@#][0-9]+' "$test_dir/foot.log"
+kill -0 "$foot_pid"
+printf 'foot maps a window with server-managed, frame-free decorations.\n'
 INNER
