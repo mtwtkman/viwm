@@ -4,7 +4,7 @@ use smithay::{
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     input::{
-        keyboard::{keysyms, FilterResult, Keycode, Keysym},
+        keyboard::{keysyms, FilterResult, KeyboardTarget, Keycode, Keysym},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -126,13 +126,9 @@ fn smoke_key_action(
 
 impl ViWm {
     fn keyboard_event(&mut self, code: Keycode, key_state: KeyState, serial: Serial, time: u32) {
-        let action = self.seat.get_keyboard().unwrap().input(
-            self,
-            code,
-            key_state,
-            serial,
-            time,
-            |state, modifiers, key| {
+        let keyboard = self.seat.get_keyboard().unwrap();
+        let (result, modifiers_changed) =
+            keyboard.input_intercept(self, code, key_state, |state, modifiers, key| {
                 if key_state == KeyState::Released {
                     return if state.intercepted_keys.remove(&code) {
                         FilterResult::Intercept(KeyboardAction::Swallow)
@@ -176,23 +172,37 @@ impl ViWm {
                 } else {
                     FilterResult::Forward
                 }
-            },
-        );
+            });
+        let action = match result {
+            FilterResult::Forward => {
+                keyboard.input_forward(self, code, key_state, serial, time, modifiers_changed);
+                return;
+            }
+            FilterResult::Intercept(action) => action,
+        };
+        if modifiers_changed {
+            if let Some(focus) = keyboard.current_focus() {
+                // Focus can move with a modifier still held. The next client
+                // must receive its release state, even if we swallow the key.
+                let seat = self.seat.clone();
+                focus.modifiers(&seat, self, keyboard.modifier_state(), serial);
+            }
+        }
         match action {
-            Some(KeyboardAction::Mode(mode)) => self.input_mode = mode,
-            Some(KeyboardAction::Focus(direction)) => self.select_neighbor(direction, false),
-            Some(KeyboardAction::Move(direction)) => self.select_neighbor(direction, true),
-            Some(KeyboardAction::Resize(direction)) => self.resize_focused_tile(direction),
-            Some(KeyboardAction::Split(axis)) => self.tab_mut().next_split = axis,
-            Some(KeyboardAction::NewTab) => self.new_tab(time),
-            Some(KeyboardAction::CycleTab { backwards }) => self.cycle_tab(backwards, time),
-            Some(KeyboardAction::CloseEmptyTab) => self.close_empty_tab(time),
-            Some(KeyboardAction::Native(action)) => {
+            KeyboardAction::Mode(mode) => self.input_mode = mode,
+            KeyboardAction::Focus(direction) => self.select_neighbor(direction, false),
+            KeyboardAction::Move(direction) => self.select_neighbor(direction, true),
+            KeyboardAction::Resize(direction) => self.resize_focused_tile(direction),
+            KeyboardAction::Split(axis) => self.tab_mut().next_split = axis,
+            KeyboardAction::NewTab => self.new_tab(time),
+            KeyboardAction::CycleTab { backwards } => self.cycle_tab(backwards, time),
+            KeyboardAction::CloseEmptyTab => self.close_empty_tab(time),
+            KeyboardAction::Native(action) => {
                 if action == NativeKeyAction::Quit || self.native_action.is_none() {
                     self.native_action = Some(action);
                 }
             }
-            _ => {}
+            KeyboardAction::Swallow => {}
         }
     }
 
