@@ -4,7 +4,7 @@ use smithay::{
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     input::{
-        keyboard::{keysyms, FilterResult},
+        keyboard::{keysyms, FilterResult, Keysym},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -12,6 +12,11 @@ use smithay::{
 };
 
 use crate::state::ViWm;
+
+fn smoke_exit_key(symbols: &[Keysym], ctrl: bool, alt: bool) -> bool {
+    symbols.contains(&keysyms::KEY_F12.into())
+        || (ctrl && alt && symbols.contains(&keysyms::KEY_Escape.into()))
+}
 
 impl ViWm {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
@@ -30,9 +35,7 @@ impl ViWm {
                     |_, modifiers, key| {
                         if native_smoke
                             && event.state() == KeyState::Pressed
-                            && modifiers.ctrl
-                            && modifiers.alt
-                            && key.raw_syms().contains(&keysyms::KEY_Escape.into())
+                            && smoke_exit_key(&key.raw_syms(), modifiers.ctrl, modifiers.alt)
                         {
                             FilterResult::Intercept(())
                         } else {
@@ -179,5 +182,21 @@ impl ViWm {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::smoke_exit_key;
+    use smithay::input::keyboard::keysyms;
+
+    #[test]
+    fn smoke_can_exit_without_xkb_modifiers() {
+        assert!(smoke_exit_key(&[keysyms::KEY_F12.into()], false, false));
+        assert!(smoke_exit_key(&[keysyms::KEY_Escape.into()], true, true));
+        assert!(!smoke_exit_key(&[keysyms::KEY_Escape.into()], false, false));
+        assert!(!smoke_exit_key(&[keysyms::KEY_Escape.into()], true, false));
+        assert!(!smoke_exit_key(&[keysyms::KEY_Escape.into()], false, true));
+        assert!(!smoke_exit_key(&[keysyms::KEY_a.into()], true, true));
     }
 }

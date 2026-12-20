@@ -171,7 +171,7 @@ fn run_session(
         .map_err(|err| io::Error::other(err.to_string()))?;
 
     eprintln!(
-        "Native smoke test: Ctrl+Alt+Esc to exit; timeout {} s.",
+        "Native smoke test: F12, Ctrl+Alt+Esc or exit in foot; timeout {} s.",
         SMOKE_DURATION.as_secs()
     );
     let mut child = SmokeChild(
@@ -209,7 +209,12 @@ fn run_session(
         if pending.is_some_and(|deadline| now >= deadline) {
             return Err(flip_timeout().into());
         }
-        if data.state.quit_requested || now >= timeout {
+        if data.state.quit_requested {
+            eprintln!("Native smoke test stopped: quit shortcut.");
+            break;
+        }
+        if now >= timeout {
+            eprintln!("Native smoke test stopped: timeout.");
             break;
         }
         if let Some(status) = child.0.try_wait()? {
@@ -221,6 +226,7 @@ fn run_session(
                     io::Error::other("Smoke client exited before the first page flip").into(),
                 );
             }
+            eprintln!("Native smoke test stopped: client exited.");
             break;
         }
         data.state.space.refresh();
