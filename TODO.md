@@ -14,7 +14,7 @@ Track implementation in issue #2 until native MVP; use separate issues for later
 - [x] Build a downloadable x86-64 glibc smoke binary; verify loading on Void in CI.
 - [x] X121e: verify native pointer input and Ctrl+Alt+Fn TTY switching (maintainer report).
 - [ ] Investigate Smithay's atomic KMS restore warning on exit if it recurs.
-- [ ] X121e: keep `--native` running past the smoke timeout, close and reopen foot, and verify the intentional exit.
+- [x] X121e: keep `--native` running past the smoke timeout, close and reopen foot, and verify the intentional exit (maintainer report).
 - [x] Single-output binary tiling: split focused tile, reflow on resize, and expand siblings on close (nested test).
 - [x] Normal/Insert switch and directional h/j/k/l focus (nested test).
 - [x] One-shot v/s split direction override (nested test).

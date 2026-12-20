@@ -31,7 +31,7 @@ use std::{
     ffi::OsStr,
     io,
     path::Path,
-    process::{Child, Command},
+    process::Command,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -39,17 +39,6 @@ use std::{
 const SMOKE_DURATION: Duration = Duration::from_secs(60);
 const PAGE_FLIP_TIMEOUT: Duration = Duration::from_secs(3);
 const VT_HANDOFF_TIMEOUT: Duration = Duration::from_secs(2);
-
-struct SmokeChild(Child);
-
-impl Drop for SmokeChild {
-    fn drop(&mut self) {
-        if matches!(self.0.try_wait(), Ok(None)) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-}
 
 #[derive(Default)]
 struct ScanoutEvents {
@@ -165,7 +154,7 @@ fn virtual_console_number(path: &Path) -> Option<i32> {
     number.parse().ok()
 }
 
-pub(crate) fn run_native(command: &OsStr, mode: NativeMode) -> RunResult {
+pub(crate) fn run_native(command: &OsStr, mode: NativeMode, startup: Option<&OsStr>) -> RunResult {
     let current_vt = std::fs::read_link("/proc/self/fd/0")
         .ok()
         .and_then(|path| virtual_console_number(&path))
@@ -283,6 +272,7 @@ fn run_session(
         ),
     }
     let mut child = Some(spawn_client(command, &data.state)?);
+    crate::startup::run(&event_loop, &data.state, startup);
     let mut damage = OutputDamageTracker::from_output(&output);
     let mut toolbar = Toolbar::default();
     let cursor_id = Id::new();
@@ -466,13 +456,13 @@ fn run_session(
     Ok(())
 }
 
-fn spawn_client(command: &OsStr, state: &ViWm) -> io::Result<SmokeChild> {
+fn spawn_client(command: &OsStr, state: &ViWm) -> io::Result<crate::startup::SessionChild> {
     Command::new(command)
         .env("WAYLAND_DISPLAY", &state.socket_name)
         .env_remove("WAYLAND_SOCKET")
         .env_remove("DISPLAY")
         .spawn()
-        .map(SmokeChild)
+        .map(crate::startup::SessionChild)
 }
 
 #[cfg(test)]
