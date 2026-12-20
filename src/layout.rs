@@ -65,6 +65,7 @@ pub(crate) enum Layout<T> {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Axis {
     X,
     Y,
@@ -101,25 +102,33 @@ impl<T: Clone + PartialEq> Layout<T> {
         }
     }
 
-    pub(crate) fn insert(&mut self, item: T, focused: Option<&T>, bounds: TileRect) {
-        if focused.is_some_and(|target| self.split_leaf(target, &item, bounds)) {
+    pub(crate) fn insert(
+        &mut self,
+        item: T,
+        focused: Option<&T>,
+        bounds: TileRect,
+        axis: Option<Axis>,
+    ) {
+        if focused.is_some_and(|target| self.split_leaf(target, &item, bounds, axis)) {
             return;
         }
         if let Some(last) = self.last().cloned() {
-            self.split_leaf(&last, &item, bounds);
+            self.split_leaf(&last, &item, bounds, axis);
         } else {
             *self = Self::Leaf(item);
         }
     }
 
-    fn split_leaf(&mut self, target: &T, item: &T, bounds: TileRect) -> bool {
+    fn split_leaf(&mut self, target: &T, item: &T, bounds: TileRect, axis: Option<Axis>) -> bool {
         match self {
             Self::Leaf(current) if current == target => {
-                let axis = if bounds.size.w >= bounds.size.h {
-                    Axis::X
-                } else {
-                    Axis::Y
-                };
+                let axis = axis.unwrap_or_else(|| {
+                    if bounds.size.w >= bounds.size.h {
+                        Axis::X
+                    } else {
+                        Axis::Y
+                    }
+                });
                 *self = Self::Split {
                     axis,
                     first: Box::new(Self::Leaf(current.clone())),
@@ -128,12 +137,12 @@ impl<T: Clone + PartialEq> Layout<T> {
                 true
             }
             Self::Split {
-                axis,
+                axis: branch_axis,
                 first,
                 second,
             } => {
-                let (a, b) = axis.split(bounds);
-                first.split_leaf(target, item, a) || second.split_leaf(target, item, b)
+                let (a, b) = branch_axis.split(bounds);
+                first.split_leaf(target, item, a, axis) || second.split_leaf(target, item, b, axis)
             }
             _ => false,
         }
@@ -199,9 +208,9 @@ mod tests {
     fn split_the_focused_tile_along_its_longer_dimension() {
         let mut layout = Layout::Empty;
         let bounds = rect(10, 20, 13, 9);
-        layout.insert(1, None, bounds);
-        layout.insert(2, Some(&1), bounds);
-        layout.insert(3, Some(&1), bounds);
+        layout.insert(1, None, bounds, None);
+        layout.insert(2, Some(&1), bounds, None);
+        layout.insert(3, Some(&1), bounds, None);
         assert_eq!(
             layout.placements(bounds),
             vec![
@@ -213,12 +222,38 @@ mod tests {
     }
 
     #[test]
+    fn explicit_axis_overrides_only_that_split() {
+        use super::Axis;
+        let mut layout = Layout::Empty;
+        let bounds = rect(0, 0, 12, 8);
+        layout.insert(1, None, bounds, None);
+        layout.insert(2, Some(&1), bounds, Some(Axis::Y));
+        layout.insert(3, Some(&2), bounds, None);
+        assert_eq!(
+            layout.placements(bounds),
+            vec![
+                (1, rect(0, 0, 12, 4)),
+                (2, rect(0, 4, 6, 4)),
+                (3, rect(6, 4, 6, 4)),
+            ]
+        );
+        let tall = rect(0, 0, 8, 12);
+        let mut layout = Layout::Empty;
+        layout.insert(1, None, tall, None);
+        layout.insert(2, Some(&1), tall, Some(Axis::X));
+        assert_eq!(
+            layout.placements(tall),
+            vec![(1, rect(0, 0, 4, 12)), (2, rect(4, 0, 4, 12))]
+        );
+    }
+
+    #[test]
     fn removal_collapses_parent_and_restore_fills_the_output() {
         let mut layout = Layout::Empty;
         let bounds = rect(0, 0, 12, 8);
-        layout.insert(1, None, bounds);
-        layout.insert(2, Some(&1), bounds);
-        layout.insert(3, Some(&2), bounds);
+        layout.insert(1, None, bounds, None);
+        layout.insert(2, Some(&1), bounds, None);
+        layout.insert(3, Some(&2), bounds, None);
         layout.remove(&2);
         assert_eq!(
             layout.placements(bounds),
@@ -249,8 +284,8 @@ mod tests {
     fn fallback_focus_and_tiny_outputs_keep_positive_configures() {
         let mut layout = Layout::Empty;
         let bounds = rect(0, 0, 1, 1);
-        layout.insert(1, None, bounds);
-        layout.insert(2, Some(&9), bounds);
+        layout.insert(1, None, bounds, None);
+        layout.insert(2, Some(&9), bounds, None);
         assert_eq!(layout.placements(bounds), vec![(1, bounds), (2, bounds)]);
         assert!(layout.placements(rect(0, 0, 0, 1)).is_empty());
     }

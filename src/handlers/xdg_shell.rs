@@ -39,7 +39,13 @@ impl XdgShellHandler for ViWm {
         let bounds = self
             .tile_bounds()
             .unwrap_or_else(|| TileRect::new((0, 0).into(), (1, 1).into()));
-        self.layout.insert(window.clone(), focused.as_ref(), bounds);
+        let axis = if self.layout.last().is_some() {
+            self.next_split.take()
+        } else {
+            None
+        };
+        self.layout
+            .insert(window.clone(), focused.as_ref(), bounds, axis);
         self.space.map_element(window.clone(), bounds.loc, true);
         keyboard.set_focus(
             self,

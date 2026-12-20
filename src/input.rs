@@ -11,7 +11,10 @@ use smithay::{
     utils::{Serial, SERIAL_COUNTER},
 };
 
-use crate::{layout::Direction, state::ViWm};
+use crate::{
+    layout::{Axis as SplitAxis, Direction},
+    state::ViWm,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum NativeKeyAction {
@@ -32,6 +35,7 @@ enum KeyboardAction {
     Native(NativeKeyAction),
     Mode(InputMode),
     Focus(Direction),
+    Split(Option<SplitAxis>),
 }
 
 fn modal_action(
@@ -53,6 +57,9 @@ fn modal_action(
             keysyms::KEY_j => KeyboardAction::Focus(Direction::Down),
             keysyms::KEY_k => KeyboardAction::Focus(Direction::Up),
             keysyms::KEY_l => KeyboardAction::Focus(Direction::Right),
+            keysyms::KEY_v => KeyboardAction::Split(Some(SplitAxis::X)),
+            keysyms::KEY_s => KeyboardAction::Split(Some(SplitAxis::Y)),
+            keysyms::KEY_Escape => KeyboardAction::Split(None),
             keysyms::KEY_i => KeyboardAction::Mode(InputMode::Insert),
             _ => KeyboardAction::Swallow,
         }
@@ -149,6 +156,7 @@ impl ViWm {
         match action {
             Some(KeyboardAction::Mode(mode)) => self.input_mode = mode,
             Some(KeyboardAction::Focus(direction)) => self.focus_tile_in(direction),
+            Some(KeyboardAction::Split(axis)) => self.next_split = axis,
             Some(KeyboardAction::Native(action)) => {
                 if action == NativeKeyAction::Quit || self.native_action.is_none() {
                     self.native_action = Some(action);
@@ -333,9 +341,22 @@ mod tests {
 
     #[test]
     fn window_navigation_is_modal() {
-        use super::{modal_action, Direction, InputMode, KeyboardAction};
+        use super::{modal_action, Direction, InputMode, KeyboardAction, SplitAxis};
         let key = |mode, raw: u32, logo| modal_action(mode, raw.into(), logo, false, false);
         assert_eq!(key(InputMode::Insert, keysyms::KEY_h, false), None);
+        assert_eq!(key(InputMode::Insert, keysyms::KEY_v, false), None);
+        assert_eq!(
+            key(InputMode::Normal, keysyms::KEY_v, false),
+            Some(KeyboardAction::Split(Some(SplitAxis::X)))
+        );
+        assert_eq!(
+            key(InputMode::Normal, keysyms::KEY_s, false),
+            Some(KeyboardAction::Split(Some(SplitAxis::Y)))
+        );
+        assert_eq!(
+            key(InputMode::Normal, keysyms::KEY_Escape, false),
+            Some(KeyboardAction::Split(None))
+        );
         assert_eq!(
             key(InputMode::Insert, keysyms::KEY_Escape, true),
             Some(KeyboardAction::Mode(InputMode::Normal))

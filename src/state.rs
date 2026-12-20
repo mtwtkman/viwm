@@ -24,7 +24,7 @@ use smithay::{
 
 use crate::{
     input::{InputMode, NativeKeyAction},
-    layout::Layout,
+    layout::{Axis, Layout},
     CalloopData,
 };
 
@@ -35,6 +35,7 @@ pub struct ViWm {
 
     pub space: Space<Window>,
     pub(crate) layout: Layout<Window>,
+    pub(crate) next_split: Option<Axis>,
     pub loop_signal: LoopSignal,
     pub native_smoke: bool,
     pub(crate) native_action: Option<NativeKeyAction>,
@@ -100,6 +101,7 @@ impl ViWm {
 
             space,
             layout: Layout::Empty,
+            next_split: None,
             loop_signal,
             native_smoke: false,
             native_action: None,
