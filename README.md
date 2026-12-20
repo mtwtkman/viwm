@@ -17,7 +17,7 @@ cargo run --release -- -c foot
 Check terminal rendering, typing, pointer clicks and scrolling. Close the host window to exit. This is a temporary baseline adapted from Smithay v0.7.0 Smallvil (MIT; see LICENSE-SMITHAY). It still uses the upstream floating grabs and continuous redraw; neither is the intended production design. This nested test does not exercise native DRM. Modal tiling is not implemented yet.
 
 For an automated nested input check without a physical desktop, install
-`Xvfb`, `xauth`, `xdotool`, `wev` and Mesa software GL, then run:
+`Xvfb`, `xauth`, `xdotool`, `wev` plus the X11 xkbcommon runtime and Mesa software GL, then run:
 
 ```sh
 cargo build

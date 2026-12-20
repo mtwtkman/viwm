@@ -17,6 +17,7 @@ done
 xvfb-run -a -s '-screen 0 1024x768x24 -nolisten tcp' bash -s -- "$binary" <<'INNER'
 set -euo pipefail
 unset WAYLAND_DISPLAY WAYLAND_SOCKET
+unset XKB_DEFAULT_RULES XKB_DEFAULT_MODEL XKB_DEFAULT_LAYOUT XKB_DEFAULT_VARIANT XKB_DEFAULT_OPTIONS
 export LIBGL_ALWAYS_SOFTWARE=1
 export XDG_RUNTIME_DIR
 XDG_RUNTIME_DIR=$(mktemp -d)
