@@ -1,0 +1,95 @@
+name: X121e smoke binary
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/x121e.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/x121e.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  binary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build for baseline x86-64 and package the source revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="viwm-x121e-${GITHUB_SHA:0:7}-x86_64-glibc"
+          mkdir -p dist
+          docker run --rm -i --platform linux/amd64 \
+            -v "$PWD:/source:ro" -v "$PWD/dist:/dist" \
+            -e SOURCE_SHA="$GITHUB_SHA" -e ARCHIVE_NAME="$name" debian:trixie-slim bash -se <<'BUILD'
+          set -o pipefail
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl build-essential pkg-config libwayland-dev libxkbcommon-dev \
+            libegl-dev libgles-dev libgbm-dev libudev-dev libinput-dev libseat-dev
+          curl --proto '=https' --tlsv1.2 -fsSLo /tmp/rustup-init.sh https://sh.rustup.rs
+          sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain 1.100.1 --no-modify-path
+          export PATH="/root/.cargo/bin:$PATH"
+          export RUSTFLAGS='-C target-cpu=x86-64'
+          export CFLAGS='-march=x86-64'
+          export CARGO_PROFILE_RELEASE_STRIP=symbols
+          mkdir /tmp/build /tmp/package
+          cp -a /source/Cargo.toml /source/src /source/README.md /source/LICENSE-SMITHAY /tmp/build/
+          if [ -f /source/Cargo.lock ]; then cp /source/Cargo.lock /tmp/build/; fi
+          cd /tmp/build
+          if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
+          cargo build --release --locked
+          cd /tmp/package
+          mkdir "$ARCHIVE_NAME"
+          cd "$ARCHIVE_NAME"
+          install -m755 /tmp/build/target/release/viwm ./viwm
+          cp /tmp/build/Cargo.lock /tmp/build/README.md /tmp/build/LICENSE-SMITHAY .
+          sha256sum viwm > SHA256SUMS
+          {
+            printf 'source=%s\nbaseline=x86-64\nbuilder=Debian 13 (trixie)\n' "$SOURCE_SHA"
+            rustc -V
+            getconf GNU_LIBC_VERSION
+            printf 'required_glibc='
+            readelf --version-info viwm | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n1
+          } > BUILD.txt
+          cd ..
+          tar -czf "/dist/$ARCHIVE_NAME.tar.gz" "$ARCHIVE_NAME"
+          BUILD
+          echo "ARTIFACT_NAME=$name" >> "$GITHUB_ENV"
+      - name: Verify the archive loads on Void Linux glibc
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -i --platform linux/amd64 \
+            -v "$PWD/dist:/dist:ro" -e ARCHIVE_NAME="$ARTIFACT_NAME" \
+            ghcr.io/void-linux/void-glibc:latest /bin/sh -se <<'VERIFY'
+          xbps-install -Sy tar gzip libgbm libseat libinput wayland libxkbcommon libgcc eudev-libudev
+          mkdir /tmp/test
+          tar -xzf "/dist/$ARCHIVE_NAME.tar.gz" -C /tmp/test
+          cd "/tmp/test/$ARCHIVE_NAME"
+          sha256sum -c SHA256SUMS
+          cat BUILD.txt
+          /usr/lib/ld-linux-x86-64.so.2 --list ./viwm
+          status=0
+          output=$(LD_BIND_NOW=1 ./viwm --native-smoke --invalid-option 2>&1) || status=$?
+          test "$status" -eq 1
+          case "$output" in
+            *'Usage: viwm --native-smoke'*) ;;
+            *) printf '%s\n' "$output" >&2; exit 1 ;;
+          esac
+          printf 'Void glibc loader and native command entry point verified; no DRM hardware used.\n'
+          VERIFY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: dist/${{ env.ARTIFACT_NAME }}.tar.gz
+          if-no-files-found: error
+          retention-days: 30
