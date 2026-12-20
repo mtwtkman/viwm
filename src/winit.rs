@@ -74,7 +74,16 @@ pub fn init_winit(
 
                     {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
-                        let bar = toolbar.element(renderer, size.w, size.h, state).unwrap();
+                        let spaces = [&state.space];
+                        let (visible, bar, background): (&[_], _, _) = if state.desktop_hidden {
+                            (&[], None, [0.0, 0.0, 0.0, 1.0])
+                        } else {
+                            (
+                                &spaces,
+                                toolbar.element(renderer, size.w, size.h, state).unwrap(),
+                                [0.1, 0.1, 0.1, 1.0],
+                            )
+                        };
                         smithay::desktop::space::render_output::<
                             _,
                             MemoryRenderBufferRenderElement<GlesRenderer>,
@@ -86,23 +95,25 @@ pub fn init_winit(
                             &mut framebuffer,
                             1.0,
                             0,
-                            [&state.space],
+                            visible.iter().copied(),
                             bar.as_slice(),
                             &mut damage_tracker,
-                            [0.1, 0.1, 0.1, 1.0],
+                            background,
                         )
                         .unwrap();
                     }
                     backend.submit(Some(&[damage])).unwrap();
 
-                    state.space.elements().for_each(|window| {
-                        window.send_frame(
-                            &output,
-                            state.start_time.elapsed(),
-                            Some(Duration::ZERO),
-                            |_, _| Some(output.clone()),
-                        )
-                    });
+                    if !state.desktop_hidden {
+                        state.space.elements().for_each(|window| {
+                            window.send_frame(
+                                &output,
+                                state.start_time.elapsed(),
+                                Some(Duration::ZERO),
+                                |_, _| Some(output.clone()),
+                            )
+                        });
+                    }
 
                     state.space.refresh();
                     state.popups.cleanup();

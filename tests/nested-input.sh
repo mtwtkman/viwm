@@ -14,7 +14,7 @@ for tool in Xvfb xvfb-run xauth xdotool wev foot swayidle python3; do
 done
 
 # Never inject input into the user's existing display.
-xvfb-run -a -s '-screen 0 1024x768x24 -nolisten tcp' bash -s -- "$binary" "$(realpath "$(dirname "$0")/toolbar-pixels.py")" <<'INNER'
+xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp' bash -s -- "$binary" "$(realpath "$(dirname "$0")/toolbar-pixels.py")" <<'INNER'
 set -euo pipefail
 unset WAYLAND_DISPLAY WAYLAND_SOCKET
 unset XKB_DEFAULT_RULES XKB_DEFAULT_MODEL XKB_DEFAULT_LAYOUT XKB_DEFAULT_VARIANT XKB_DEFAULT_OPTIONS
@@ -368,4 +368,33 @@ wait_for idle_events idle 2
 xdotool mousemove --window "$window" 201 181
 wait_for idle_events resumed 2
 printf 'swayidle received idle and resume notifications from keyboard and pointer activity.\n'
+
+if [[ ${VIWM_TEST_PRIVACY_SHIELD:-} == 1 ]]; then
+    test_width=$(xdotool getwindowgeometry --shell "$window" | sed -n 's/^WIDTH=//p')
+    wait_for idle_events idle 3
+    xdotool key Super_L+b
+    wait_for grep -Fq "Privacy shield CI fixture active." "$test_dir/viwm.log"
+    wait_for python3 "$pixel_helper" "$window" black "$test_width" "$host_height"
+    wait_for idle_events resumed 3
+    old_input_events=$(grep -Ec "wl_(keyboard|pointer)[@#][0-9]+\.(key|button|motion)\(" "$test_dir/foot.log" || :)
+
+    # A new toplevel still configures but cannot regain keyboard or pointer
+    # focus. Its content, the old windows, and the toolbar stay absent.
+    start_second
+    wait_for grep -Eq 'xdg_surface[^]]*\][[:space:]]+configure:' "$test_dir/wev2.log"
+    wait_for idle_events idle 4
+    xdotool mousemove --window "$window" 100 100 click 1 key i a
+    xdotool mousemove --window "$window" "$((test_width * 3 / 4))" "$((host_height * 3 / 4))" click 1 key b
+    wait_for idle_events resumed 4
+    if [[ $(grep -Ec "wl_(keyboard|pointer)[@#][0-9]+\.(key|button|motion)\(" "$test_dir/foot.log" || :) -ne $old_input_events ]]; then
+        printf "The previous focused client received input while hidden.\n" >&2
+        exit 1
+    fi
+    if grep -Eq 'wl_(keyboard|pointer)[^]]*\][[:space:]]+(enter|key|button|motion):' "$test_dir/wev2.log"; then
+        printf 'An ordinary client received focus or input while the desktop was hidden.\n' >&2
+        exit 1
+    fi
+    python3 "$pixel_helper" "$window" black "$test_width" "$host_height"
+    printf 'The privacy shield covers every pixel and blocks focus/input for a newly mapped client.\n'
+fi
 INNER

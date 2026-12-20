@@ -431,19 +431,25 @@ fn run_session(
             let rendered = {
                 let mut target = device.renderer.bind(&mut buffer)?;
                 let size = output.current_mode().unwrap().size;
-                let bar = toolbar.element(&mut device.renderer, size.w, size.h, &state)?;
-                let mut overlays = vec![cursor];
-                overlays.extend(bar.map(DesktopOverlay::Toolbar));
+                let spaces = [&state.space];
+                let (visible, overlays, background): (&[_], _, _) = if state.desktop_hidden {
+                    (&[], Vec::new(), [0.0, 0.0, 0.0, 1.0])
+                } else {
+                    let bar = toolbar.element(&mut device.renderer, size.w, size.h, &state)?;
+                    let mut overlays = vec![cursor];
+                    overlays.extend(bar.map(DesktopOverlay::Toolbar));
+                    (&spaces, overlays, [0.1, 0.1, 0.1, 1.0])
+                };
                 smithay::desktop::space::render_output(
                     &output,
                     &mut device.renderer,
                     &mut target,
                     1.0,
                     age,
-                    [&state.space],
+                    visible.iter().copied(),
                     &overlays,
                     &mut damage,
-                    [0.1, 0.1, 0.1, 1.0],
+                    background,
                 )?
             };
             if let Some(damaged) = rendered.damage {
@@ -460,11 +466,13 @@ fn run_session(
                 });
             }
             // An undamaged frame may still carry a client frame request.
-            state.space.elements().for_each(|window| {
-                window.send_frame(&output, state.start_time.elapsed(), None, |_, _| {
-                    Some(output.clone())
+            if !state.desktop_hidden {
+                state.space.elements().for_each(|window| {
+                    window.send_frame(&output, state.start_time.elapsed(), None, |_, _| {
+                        Some(output.clone())
+                    });
                 });
-            });
+            }
         }
         state.display_handle.flush_clients()?;
         let deadline = [

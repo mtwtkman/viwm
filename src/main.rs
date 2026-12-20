@@ -44,6 +44,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let display = Display::new()?;
     let mut state = ViWm::new(&mut event_loop, display, "winit");
 
+    #[cfg(feature = "test-privacy-shield")]
+    {
+        state.test_privacy_shield =
+            std::env::var_os("VIWM_TEST_PRIVACY_SHIELD").is_some_and(|value| value == "1");
+    }
+
     crate::winit::init_winit(&mut event_loop, &mut state)?;
 
     std::process::Command::new(options.command).spawn().ok();

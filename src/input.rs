@@ -45,8 +45,12 @@ enum KeyboardAction {
     Resize(Direction),
     Split(Option<SplitAxis>),
     NewTab,
-    CycleTab { backwards: bool },
+    CycleTab {
+        backwards: bool,
+    },
     CloseEmptyTab,
+    #[cfg(feature = "test-privacy-shield")]
+    TestPrivacyShield,
 }
 
 fn modal_action(
@@ -189,6 +193,19 @@ impl ViWm {
                 if state.intercepted_keys.contains(&code) {
                     return FilterResult::Intercept(KeyboardAction::Swallow);
                 }
+                #[cfg(feature = "test-privacy-shield")]
+                if state.test_privacy_shield
+                    && modifiers.logo
+                    && !modifiers.ctrl
+                    && !modifiers.alt
+                    && !modifiers.shift
+                    && key
+                        .raw_latin_sym_or_raw_current_sym()
+                        .is_some_and(|sym| sym.raw() == keysyms::KEY_b)
+                {
+                    state.intercepted_keys.insert(code);
+                    return FilterResult::Intercept(KeyboardAction::TestPrivacyShield);
+                }
                 let action = if let Some(mode) = state.native_mode {
                     let physical_f = physical_function_key(code);
                     let physical = if physical_f.is_some() && !(modifiers.ctrl && modifiers.alt) {
@@ -284,8 +301,34 @@ impl ViWm {
                     self.native_action = Some(action);
                 }
             }
+            #[cfg(feature = "test-privacy-shield")]
+            KeyboardAction::TestPrivacyShield => self.hide_desktop(serial, time),
             KeyboardAction::Swallow => {}
         }
+    }
+
+    #[cfg(feature = "test-privacy-shield")]
+    fn hide_desktop(&mut self, serial: Serial, time: u32) {
+        use smithay::wayland::selection::data_device::set_data_device_focus;
+
+        self.desktop_hidden = true;
+        eprintln!("Privacy shield CI fixture active.");
+        self.release_pressed_keys(time);
+        self.set_window_focus(None, serial);
+        // Clearing keyboard focus does not always call SeatHandler::focus_changed.
+        set_data_device_focus(&self.display_handle, &self.seat, None);
+        let pointer = self.seat.get_pointer().unwrap();
+        pointer.unset_grab(self, serial, time);
+        pointer.motion(
+            self,
+            None,
+            &MotionEvent {
+                location: pointer.current_location(),
+                serial,
+                time,
+            },
+        );
+        pointer.frame(self);
     }
 
     pub(crate) fn release_pressed_keys(&mut self, time: u32) {
@@ -309,6 +352,9 @@ impl ViWm {
                 | InputEvent::PointerAxis { .. }
         ) {
             self.idle_notifier.notify_activity(&self.seat);
+        }
+        if self.desktop_hidden {
+            return;
         }
         match event {
             InputEvent::Keyboard { event, .. } => self.keyboard_event(

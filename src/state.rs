@@ -37,6 +37,9 @@ pub struct ViWm {
     pub(crate) tabs: Vec<TabPage>,
     pub(crate) active_tab: usize,
     pub(crate) focused_title: String,
+    pub(crate) desktop_hidden: bool,
+    #[cfg(feature = "test-privacy-shield")]
+    pub(crate) test_privacy_shield: bool,
     pub loop_signal: LoopSignal,
     pub(crate) native_mode: Option<NativeMode>,
     pub(crate) native_action: Option<NativeKeyAction>,
@@ -123,6 +126,9 @@ impl ViWm {
             tabs: vec![TabPage::new()],
             active_tab: 0,
             focused_title: String::new(),
+            desktop_hidden: false,
+            #[cfg(feature = "test-privacy-shield")]
+            test_privacy_shield: false,
             loop_signal,
             native_mode: None,
             native_action: None,
@@ -205,7 +211,7 @@ impl ViWm {
         &self,
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
-        if self.on_toolbar(pos) {
+        if self.desktop_hidden || self.on_toolbar(pos) {
             return None;
         }
         self.space
