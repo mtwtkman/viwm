@@ -23,8 +23,13 @@ export XDG_RUNTIME_DIR
 XDG_RUNTIME_DIR=$(mktemp -d)
 test_dir=$XDG_RUNTIME_DIR
 viwm_pid=
+second_pid=
 cleanup() {
     local result=$?
+    if [[ -n $second_pid ]]; then
+        kill "$second_pid" 2>/dev/null || :
+        wait "$second_pid" 2>/dev/null || :
+    fi
     if [[ -n $viwm_pid ]]; then
         kill "$viwm_pid" 2>/dev/null || :
         wait "$viwm_pid" 2>/dev/null || :
@@ -33,7 +38,7 @@ cleanup() {
         kill "$(cat "$test_dir/wev.pid")" 2>/dev/null || :
     fi
     if (( result != 0 )); then
-        tail -n 80 "$test_dir/viwm.log" "$test_dir/wev.log" >&2 || :
+        tail -n 80 "$test_dir/viwm.log" "$test_dir/wev.log" "$test_dir/wev2.log" >&2 || :
     fi
     rm -rf -- "$test_dir"
 }
@@ -41,7 +46,8 @@ trap cleanup EXIT
 
 cat >"$test_dir/client" <<'CLIENT'
 #!/usr/bin/env bash
-echo "$$" >"$XDG_RUNTIME_DIR/wev.pid"
+echo "$" >"$XDG_RUNTIME_DIR/wev.pid"
+printf '%s\n' "$WAYLAND_DISPLAY" >"$XDG_RUNTIME_DIR/socket-name"
 exec stdbuf -oL wev >"$XDG_RUNTIME_DIR/wev.log" 2>&1
 CLIENT
 chmod +x "$test_dir/client"
@@ -88,4 +94,31 @@ wait_for seen 'wl_pointer[^]]*\][[:space:]]+axis:'
 wait_for seen 'wl_keyboard[^]]*\][[:space:]]+key:.*state: 1'
 wait_for seen "utf8: 'a'"
 printf 'Nested Wayland client received pointer motion, click, scroll and the A key.\n'
+
+latest_size() {
+    sed -nE 's/.*xdg_toplevel[^]]*\] configure: width: ([0-9]+); height: ([0-9]+).*/\1 \2/p' "$1" | tail -n 1
+}
+has_size() {
+    [[ $(latest_size "$1") == "$2" ]]
+}
+
+read -r width height < <(latest_size "$test_dir/wev.log")
+(( width > 1 && height > 1 ))
+if (( width >= height )); then
+    first_size="$((width / 2)) $height"
+    second_size="$((width - width / 2)) $height"
+else
+    first_size="$width $((height / 2))"
+    second_size="$width $((height - height / 2))"
+fi
+
+WAYLAND_DISPLAY=$(cat "$test_dir/socket-name") stdbuf -oL wev >"$test_dir/wev2.log" 2>&1 &
+second_pid=$!
+wait_for has_size "$test_dir/wev.log" "$first_size"
+wait_for has_size "$test_dir/wev2.log" "$second_size"
+kill "$second_pid"
+wait "$second_pid" 2>/dev/null || :
+second_pid=
+wait_for has_size "$test_dir/wev.log" "$width $height"
+printf 'Opening a second Wayland client splits the tile; closing it restores the whole output.\n'
 INNER

@@ -70,6 +70,7 @@ pub fn init_winit(
                         None,
                         None,
                     );
+                    state.retile();
                 }
                 WinitEvent::Input(event) => state.process_input_event(event),
                 WinitEvent::Redraw => {

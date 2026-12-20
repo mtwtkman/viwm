@@ -343,6 +343,7 @@ fn run_session(
         if matches!(transition, ScanoutChange::Open | ScanoutChange::Replace) {
             let current = Scanout::open(&session, &handle)?;
             current.configure_output(&output);
+            data.state.retile();
             damage = OutputDamageTracker::from_output(&output);
             input
                 .resume()

@@ -156,12 +156,18 @@ impl ViWm {
                             serial,
                         );
                         self.space.elements().for_each(|window| {
-                            window.toplevel().unwrap().send_pending_configure();
+                            let top = window.toplevel().unwrap();
+                            if top.is_initial_configure_sent() {
+                                top.send_pending_configure();
+                            }
                         });
                     } else {
                         self.space.elements().for_each(|window| {
                             window.set_activated(false);
-                            window.toplevel().unwrap().send_pending_configure();
+                            let top = window.toplevel().unwrap();
+                            if top.is_initial_configure_sent() {
+                                top.send_pending_configure();
+                            }
                         });
                         keyboard.set_focus(self, Option::<WlSurface>::None, serial);
                     }
