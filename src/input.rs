@@ -7,7 +7,6 @@ use smithay::{
         keyboard::{keysyms, FilterResult, KeyboardTarget, Keycode, Keysym},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Serial, SERIAL_COUNTER},
 };
 
@@ -276,7 +275,6 @@ impl ViWm {
             }
             InputEvent::PointerButton { event, .. } => {
                 let pointer = self.seat.get_pointer().unwrap();
-                let keyboard = self.seat.get_keyboard().unwrap();
 
                 let serial = SERIAL_COUNTER.next_serial();
 
@@ -294,8 +292,7 @@ impl ViWm {
                         .map(|(w, l)| (w.clone(), l))
                     {
                         self.space.raise_element(&window, true);
-                        keyboard.set_focus(
-                            self,
+                        self.set_window_focus(
                             Some(window.toplevel().unwrap().wl_surface().clone()),
                             serial,
                         );
@@ -313,7 +310,7 @@ impl ViWm {
                                 top.send_pending_configure();
                             }
                         });
-                        keyboard.set_focus(self, Option::<WlSurface>::None, serial);
+                        self.set_window_focus(None, serial);
                     }
                 };
 

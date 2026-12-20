@@ -67,8 +67,7 @@ impl XdgShellHandler for ViWm {
         page.layout
             .insert(window.clone(), focused.as_ref(), bounds, axis);
         self.space.map_element(window.clone(), bounds.loc, true);
-        keyboard.set_focus(
-            self,
+        self.set_window_focus(
             window.toplevel().map(|top| top.wl_surface().clone()),
             SERIAL_COUNTER.next_serial(),
         );
@@ -99,7 +98,7 @@ impl XdgShellHandler for ViWm {
             if let Some(window) = next {
                 self.space.raise_element(&window, true);
             }
-            keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
+            self.set_window_focus(focus, SERIAL_COUNTER.next_serial());
         }
         self.retile();
     }
@@ -151,6 +150,17 @@ pub fn handle_popup_commit(popups: &mut PopupManager, surface: &WlSurface) {
 }
 
 impl ViWm {
+    pub(crate) fn set_window_focus(&mut self, focus: Option<WlSurface>, serial: Serial) {
+        let keyboard = self.seat.get_keyboard().unwrap();
+        let clearing = focus.is_none();
+        keyboard.set_focus(self, focus, serial);
+        // Smithay 0.7 reports new focus via SeatHandler, but does not call
+        // that handler for a successful transition to no keyboard focus.
+        if clearing && keyboard.current_focus().is_none() {
+            self.focused_title.clear();
+        }
+    }
+
     pub(crate) fn refresh_focused_title(&mut self, focused: Option<&WlSurface>) {
         self.focused_title = focused
             .and_then(|root| {
@@ -251,7 +261,7 @@ impl ViWm {
             }
         }
         let serial = SERIAL_COUNTER.next_serial();
-        keyboard.set_focus(self, surface, serial);
+        self.set_window_focus(surface, serial);
         let location = pointer.current_location();
         let under = self.surface_under(location);
         pointer.motion(
@@ -301,7 +311,6 @@ impl ViWm {
         let Some(bounds) = self.tile_bounds() else {
             return;
         };
-        let keyboard = self.seat.get_keyboard().unwrap();
         let placed = self.tab().layout.placements(bounds);
         let focused = self.focused_tile(&placed);
         let Some(target) = neighbor(&placed, focused, direction) else {
@@ -316,8 +325,7 @@ impl ViWm {
             return;
         }
         self.space.raise_element(target, true);
-        keyboard.set_focus(
-            self,
+        self.set_window_focus(
             target.toplevel().map(|top| top.wl_surface().clone()),
             SERIAL_COUNTER.next_serial(),
         );
