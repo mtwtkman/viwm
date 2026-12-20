@@ -25,11 +25,17 @@ display = open_display(None)
 if not display:
     raise SystemExit("Could not open the test display")
 try:
-    width = 200
-    image = get_image(display, int(argv[1]), 0, 0, width, 24, c_ulong(-1).value, 2)
+    black = argv[2] == "black"
+    width, height = (int(argv[3]), int(argv[4])) if black else (200, 24)
+    image = get_image(display, int(argv[1]), 0, 0, width, height, c_ulong(-1).value, 2)
     if not image:
         raise SystemExit("Could not read the test window")
     try:
+        if black:
+            raise SystemExit(any(
+                get_pixel(image, x, y) & 0xFFFFFF
+                for y in range(height) for x in range(width)
+            ))
         colors = [get_pixel(image, x, y) & 0xFFFFFF for y in range(24) for x in range(width)]
         if colors[0] != int(argv[2], 16) or 0xEFF2F6 not in colors:
             raise SystemExit(1)

@@ -172,6 +172,9 @@ pub fn handle_popup_commit(popups: &mut PopupManager, surface: &WlSurface) {
 
 impl ViWm {
     pub(crate) fn set_window_focus(&mut self, focus: Option<WlSurface>, serial: Serial) {
+        if self.desktop_hidden && focus.is_some() {
+            return;
+        }
         let keyboard = self.seat.get_keyboard().unwrap();
         let clearing = focus.is_none();
         keyboard.set_focus(self, focus, serial);
