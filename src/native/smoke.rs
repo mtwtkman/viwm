@@ -1,8 +1,9 @@
-use super::{flip_timeout, LibSeatSessionNotifier, NativeDevice, RunResult};
+use super::{flip_timeout, LibSeatSessionNotifier, NativeDevice, RunResult, SeatFd};
 use crate::{input::NativeKeyAction, CalloopData, ViWm};
 use smithay::{
     backend::{
-        drm::{DrmDeviceNotifier, DrmEvent},
+        drm::DrmEvent,
+        input::{ButtonState, InputEvent, KeyState, PointerButtonEvent},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{
             damage::OutputDamageTracker,
@@ -11,16 +12,18 @@ use smithay::{
         },
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
     },
+    input::{keyboard::FilterResult, pointer::ButtonEvent},
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
-        calloop::{Dispatcher, EventLoop},
+        calloop::{Dispatcher, EventLoop, LoopHandle, RegistrationToken},
         input::Libinput,
         wayland_server::Display,
     },
-    utils::{Rectangle, Transform},
+    utils::{Clock, Monotonic, Rectangle, Transform, SERIAL_COUNTER},
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
+    collections::BTreeSet,
     ffi::OsStr,
     io,
     path::Path,
@@ -45,10 +48,117 @@ impl Drop for SmokeChild {
 }
 
 #[derive(Default)]
-struct NativeEvents {
+struct ScanoutEvents {
     flipped: bool,
-    paused: bool,
     drm_error: Option<String>,
+}
+
+// Each active period owns its own DRM descriptor and its own event source.
+// A late flip on the old descriptor cannot acknowledge a new swapchain frame.
+struct Scanout {
+    device: NativeDevice,
+    _fd: SeatFd,
+    handle: LoopHandle<'static, CalloopData>,
+    source: RegistrationToken,
+    events: Rc<RefCell<ScanoutEvents>>,
+}
+
+impl Scanout {
+    fn open(
+        session: &LibSeatSession,
+        handle: &LoopHandle<'static, CalloopData>,
+    ) -> RunResult<Self> {
+        let (fd, device, notifier) = NativeDevice::open(session)?;
+        let events = Rc::new(RefCell::new(ScanoutEvents::default()));
+        let drm_events = events.clone();
+        let crtc = device.crtc;
+        let source = handle
+            .insert_source(notifier, move |event, _, _| match event {
+                DrmEvent::VBlank(handle) if handle == crtc => {
+                    drm_events.borrow_mut().flipped = true
+                }
+                DrmEvent::Error(err) => drm_events.borrow_mut().drm_error = Some(err.to_string()),
+                _ => {}
+            })
+            .map_err(|err| io::Error::other(err.to_string()))?;
+        Ok(Self {
+            device,
+            _fd: fd,
+            handle: handle.clone(),
+            source,
+            events,
+        })
+    }
+
+    fn configure_output(&self, output: &Output) {
+        let mode = Mode {
+            size: self.device.size().into(),
+            refresh: (self.device.mode.vrefresh() * 1000) as i32,
+        };
+        if output.current_mode() != Some(mode) {
+            output.set_preferred(mode);
+            output.change_current_state(
+                Some(mode),
+                Some(Transform::Normal),
+                None,
+                Some((0, 0).into()),
+            );
+        }
+    }
+}
+
+impl Drop for Scanout {
+    fn drop(&mut self) {
+        // The notifier retains DRM state; remove it before the device and seat FD drop.
+        self.handle.remove(self.source);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ScanoutChange {
+    Keep,
+    Open,
+    Close,
+    Replace,
+}
+
+fn scanout_change(has_scanout: bool, active: bool, saw_pause: bool) -> ScanoutChange {
+    match (has_scanout, active, saw_pause) {
+        (true, false, _) => ScanoutChange::Close,
+        (true, true, true) => ScanoutChange::Replace,
+        (false, true, _) => ScanoutChange::Open,
+        _ => ScanoutChange::Keep,
+    }
+}
+
+fn release_input(state: &mut ViWm, pressed_buttons: &mut BTreeSet<u32>) {
+    let time = Clock::<Monotonic>::new().now().as_millis();
+    if let Some(keyboard) = state.seat.get_keyboard() {
+        for key in keyboard.pressed_keys() {
+            keyboard.input::<(), _>(
+                state,
+                key,
+                KeyState::Released,
+                SERIAL_COUNTER.next_serial(),
+                time,
+                |_, _, _| FilterResult::Forward,
+            );
+        }
+    }
+    if let Some(pointer) = state.seat.get_pointer() {
+        for button in std::mem::take(pressed_buttons) {
+            pointer.button(
+                state,
+                &ButtonEvent {
+                    button,
+                    state: ButtonState::Released,
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time,
+                },
+            );
+        }
+        pointer.frame(state);
+    }
 }
 
 fn virtual_console_number(path: &Path) -> Option<i32> {
@@ -88,26 +198,23 @@ pub fn run_smoke(command: &OsStr) -> RunResult {
     input
         .udev_assign_seat(&session.seat())
         .map_err(|_| io::Error::other("libinput could not assign the seat"))?;
-    let events = Rc::new(RefCell::new(NativeEvents::default()));
-    let session_events = events.clone();
+    let paused = Rc::new(Cell::new(false));
+    let session_paused = paused.clone();
     let session_input = input.clone();
     let dispatcher = Dispatcher::new(notifier, move |event, _, _: &mut CalloopData| {
         if matches!(event, SessionEvent::PauseSession) {
-            session_events.borrow_mut().paused = true;
+            session_paused.set(true);
             session_input.suspend();
         }
     });
 
     // The outer dispatcher keeps the libseat notifier alive during DRM teardown.
-    let (_fd, mut device, drm_notifier) = NativeDevice::open(&session)?;
     let result = run_session(
         command,
         session,
         dispatcher.clone(),
-        &mut device,
-        drm_notifier,
         input.clone(),
-        events,
+        paused,
         current_vt,
     );
     input.suspend();
@@ -118,10 +225,8 @@ fn run_session(
     command: &OsStr,
     mut session: LibSeatSession,
     dispatcher: Dispatcher<'static, LibSeatSessionNotifier, CalloopData>,
-    device: &mut NativeDevice,
-    drm_notifier: DrmDeviceNotifier,
-    input: Libinput,
-    events: Rc<RefCell<NativeEvents>>,
+    mut input: Libinput,
+    paused: Rc<Cell<bool>>,
     current_vt: i32,
 ) -> RunResult {
     let mut event_loop = EventLoop::<CalloopData>::try_new()?;
@@ -139,40 +244,38 @@ fn run_session(
         },
     );
     output.create_global::<ViWm>(&display_handle);
-    let mode = Mode {
-        size: device.size().into(),
-        refresh: (device.mode.vrefresh() * 1000) as i32,
-    };
-    output.set_preferred(mode);
-    output.change_current_state(
-        Some(mode),
-        Some(Transform::Normal),
-        None,
-        Some((0, 0).into()),
-    );
+    let handle = event_loop.handle();
+    handle.register_dispatcher(dispatcher)?;
+    let mut scanout = Some(Scanout::open(&session, &handle)?);
+    scanout.as_ref().unwrap().configure_output(&output);
     state.space.map_output(&output, (0, 0));
     let mut data = CalloopData {
         state,
         display_handle,
     };
-    let handle = event_loop.handle();
-    handle.register_dispatcher(dispatcher)?;
-    let input_events = events.clone();
+    let input_paused = paused.clone();
+    let pressed_buttons = Rc::new(RefCell::new(BTreeSet::new()));
+    let input_buttons = pressed_buttons.clone();
     handle
-        .insert_source(LibinputInputBackend::new(input), move |event, _, data| {
-            if !input_events.borrow().paused {
-                data.state.process_input_event(event);
-            }
-        })
-        .map_err(|err| io::Error::other(err.to_string()))?;
-    let drm_events = events.clone();
-    let crtc = device.crtc;
-    handle
-        .insert_source(drm_notifier, move |event, _, _| match event {
-            DrmEvent::VBlank(handle) if handle == crtc => drm_events.borrow_mut().flipped = true,
-            DrmEvent::Error(err) => drm_events.borrow_mut().drm_error = Some(err.to_string()),
-            _ => {}
-        })
+        .insert_source(
+            LibinputInputBackend::new(input.clone()),
+            move |event, _, data| {
+                if !input_paused.get() {
+                    if let InputEvent::PointerButton { event, .. } = &event {
+                        let mut buttons = input_buttons.borrow_mut();
+                        match event.state() {
+                            ButtonState::Pressed => {
+                                buttons.insert(event.button_code());
+                            }
+                            ButtonState::Released => {
+                                buttons.remove(&event.button_code());
+                            }
+                        }
+                    }
+                    data.state.process_input_event(event);
+                }
+            },
+        )
         .map_err(|err| io::Error::other(err.to_string()))?;
 
     eprintln!(
@@ -192,34 +295,83 @@ fn run_session(
     let mut pending = None;
     let mut vt_handoff = None;
     let mut presented = false;
+    let mut awaiting_resume_flip = false;
 
     loop {
-        let mut events = events.borrow_mut();
-        if events.paused || !session.is_active() {
-            // The new VT now owns the display; don't restore modes on a lost seat.
-            device.drm.pause();
-            eprintln!("Native smoke test stopped: seat deactivated.");
+        let active = session.is_active();
+        let transition = scanout_change(scanout.is_some(), active, paused.get());
+        if matches!(transition, ScanoutChange::Close | ScanoutChange::Replace) {
+            // A pause can be followed by an activate in the same dispatch.
+            let mut previous = scanout.take().unwrap();
+            previous.device.drm.pause();
+            drop(previous);
+            pending = None;
+            vt_handoff = None;
+            data.state.native_action = None;
+            release_input(&mut data.state, &mut pressed_buttons.borrow_mut());
+            eprintln!("Native smoke test paused: seat deactivated.");
+        }
+
+        let now = Instant::now();
+        if data.state.native_action == Some(NativeKeyAction::Quit) {
+            eprintln!("Native smoke test stopped: quit shortcut.");
             break;
         }
+        if now >= timeout {
+            eprintln!("Native smoke test stopped: timeout.");
+            break;
+        }
+        if let Some(status) = child.0.try_wait()? {
+            if !status.success() {
+                return Err(io::Error::other(format!("Smoke client exited with {status}")).into());
+            }
+            if !presented {
+                return Err(
+                    io::Error::other("Smoke client exited before the first page flip").into(),
+                );
+            }
+            eprintln!("Native smoke test stopped: client exited.");
+            break;
+        }
+
+        if !active {
+            data.display_handle.flush_clients()?;
+            event_loop.dispatch(timeout.saturating_duration_since(Instant::now()), &mut data)?;
+            continue;
+        }
+
+        if matches!(transition, ScanoutChange::Open | ScanoutChange::Replace) {
+            let current = Scanout::open(&session, &handle)?;
+            current.configure_output(&output);
+            damage = OutputDamageTracker::from_output(&output);
+            input
+                .resume()
+                .map_err(|_| io::Error::other("libinput could not resume the seat"))?;
+            scanout = Some(current);
+            paused.set(false);
+            awaiting_resume_flip = true;
+            eprintln!("Native smoke test resumed: seat activated.");
+        }
+        let current = scanout.as_mut().unwrap();
+        let mut events = current.events.borrow_mut();
         if let Some(err) = events.drm_error.take() {
             return Err(io::Error::other(err).into());
         }
         let flipped = std::mem::take(&mut events.flipped);
         drop(events);
+        let device = &mut current.device;
         if flipped && pending.take().is_some() {
             device.buffered.frame_submitted()?;
-            if !presented {
+            if awaiting_resume_flip {
+                eprintln!("Native smoke test: first page flip after resume.");
+                awaiting_resume_flip = false;
+            } else if !presented {
                 eprintln!("Native smoke test: first page flip received.");
-                presented = true;
             }
+            presented = true;
         }
-        let now = Instant::now();
         if pending.is_some_and(|deadline| now >= deadline) {
             return Err(flip_timeout().into());
-        }
-        if data.state.native_action == Some(NativeKeyAction::Quit) {
-            eprintln!("Native smoke test stopped: quit shortcut.");
-            break;
         }
         if vt_handoff.is_some_and(|deadline| now >= deadline) {
             eprintln!("Native smoke test: no seat deactivation after VT request.");
@@ -242,22 +394,6 @@ fn run_session(
                     }
                 }
             }
-        }
-        if now >= timeout {
-            eprintln!("Native smoke test stopped: timeout.");
-            break;
-        }
-        if let Some(status) = child.0.try_wait()? {
-            if !status.success() {
-                return Err(io::Error::other(format!("Smoke client exited with {status}")).into());
-            }
-            if !presented {
-                return Err(
-                    io::Error::other("Smoke client exited before the first page flip").into(),
-                );
-            }
-            eprintln!("Native smoke test stopped: client exited.");
-            break;
         }
         data.state.space.refresh();
         data.state.popups.cleanup();
@@ -313,8 +449,18 @@ fn run_session(
 
 #[cfg(test)]
 mod tests {
-    use super::virtual_console_number;
+    use super::{scanout_change, virtual_console_number, ScanoutChange};
     use std::path::Path;
+
+    #[test]
+    fn only_active_seats_acquire_scanout_and_a_quick_return_replaces_it() {
+        assert_eq!(scanout_change(false, false, true), ScanoutChange::Keep);
+        assert_eq!(scanout_change(true, false, true), ScanoutChange::Close);
+        assert_eq!(scanout_change(true, false, false), ScanoutChange::Close);
+        assert_eq!(scanout_change(false, true, true), ScanoutChange::Open);
+        assert_eq!(scanout_change(true, true, true), ScanoutChange::Replace);
+        assert_eq!(scanout_change(true, true, false), ScanoutChange::Keep);
+    }
 
     #[test]
     fn allows_linux_vt_but_not_pty_or_indirect_devices() {

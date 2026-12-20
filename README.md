@@ -67,13 +67,16 @@ RUST_LOG=info ./target/debug/viwm --native-smoke 2> ~/viwm-native-smoke.log
    that terminal selection works.
 3. Press **F12** or type `exit` in `foot` and confirm the same TTY shell reappears.
    **Ctrl+Alt+Esc** is also accepted when the keymap supplies those modifiers.
-   The test stops on seat deactivation or after 60 seconds as a fallback. The
-   log distinguishes the quit shortcut, client exit, timeout and seat loss.
+   The test stops after 60 seconds of wall time as a fallback, including time
+   away from the source TTY.
 4. From a fresh smoke run, press **Ctrl+Alt+F1–F12** for a different TTY
-   with a getty. Confirm the target appears, then return to the source
-   TTY and check the shell and log. viwm requests the switch through libseat
-   and exits when the seat is deactivated; it does **not** resume `foot`.
-   A declined switch or missing deactivation keeps this smoke test running.
+   with a getty. Before switching, start `sh` in `foot` and run `echo $`.
+   Switch back before 60 seconds expire, run `echo $` again, and check that the
+   PID and on-screen text are unchanged, keyboard modifiers are not stuck, and
+   the pointer responds. The log should show `paused`, `resumed`, and
+   `first page flip after resume`.
+   This test uses the same output and clients; it reopens DRM on reactivation.
+   A declined switch or missing deactivation leaves the current session running.
 
 On X121e, the maintainer observed the blue probe, `foot` rendering, typing
 and a return to the TTY after `exit`. The original Ctrl+Alt+Esc did not work,
@@ -83,5 +86,5 @@ Native pointer input and the restore warning still need a hardware check.
 To isolate the restore warning, repeat with `SMITHAY_USE_LEGACY=1` for that
 invocation only and compare the log; do not change the system configuration.
 
-The smoke mode does not resume a session after seat loss, handle display
-hotplug, or provide screen locking. Do not use it as a daily session.
+VT reactivation still needs a hardware check. The smoke mode does not handle
+display hotplug or provide screen locking. Do not use it as a daily session.
