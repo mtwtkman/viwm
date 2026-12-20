@@ -53,9 +53,17 @@ RUST_LOG=info ./target/debug/viwm --native-smoke 2> ~/viwm-native-smoke.log
    readable and upright. Type and run `printf 'viwm-ok\n'`. Move the pointer
    using the touchpad or TrackPoint; check that the yellow marker moves and
    that terminal selection works.
-3. Press **Ctrl+Alt+Esc** and confirm the same TTY shell reappears. The test stops
-   on seat deactivation or after 60 seconds as a fallback. If it fails, keep the
-   log and note which step failed. A missing DRM page flip is reported separately.
+3. Press **F12** or type `exit` in `foot` and confirm the same TTY shell reappears.
+   **Ctrl+Alt+Esc** is also accepted when the keymap supplies those modifiers.
+   The test stops on seat deactivation or after 60 seconds as a fallback. The
+   log distinguishes the quit shortcut, client exit, timeout and seat loss.
+
+On X121e, the maintainer observed the blue probe, `foot` rendering, typing
+and a return to the TTY after `exit`. The original Ctrl+Alt+Esc did not work,
+and Smithay logged an atomic restore error (`EINVAL`) during teardown
+despite the TTY coming back. Pointer input and F12 are not yet confirmed.
+To isolate the restore warning, repeat with `SMITHAY_USE_LEGACY=1` for that
+invocation only and compare the log; do not change the system configuration.
 
 The smoke mode does not resume a session after seat loss, handle display
 hotplug, or provide screen locking. Do not use it as a daily session.
