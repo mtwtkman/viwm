@@ -334,7 +334,7 @@ mod tests {
     #[test]
     fn window_navigation_is_modal() {
         use super::{modal_action, Direction, InputMode, KeyboardAction};
-        let key = |mode, raw, logo| modal_action(mode, raw.into(), logo, false, false);
+        let key = |mode, raw: u32, logo| modal_action(mode, raw.into(), logo, false, false);
         assert_eq!(key(InputMode::Insert, keysyms::KEY_h, false), None);
         assert_eq!(
             key(InputMode::Insert, keysyms::KEY_Escape, true),
