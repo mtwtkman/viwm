@@ -26,11 +26,14 @@ if not display:
     raise SystemExit("Could not open the test display")
 try:
     black = argv[2] == "black"
-    width, height = (int(argv[3]), int(argv[4])) if black else (200, 24)
+    corner = argv[2] == "corner"
+    width, height = (int(argv[3]), int(argv[4])) if black else (1, 1) if corner else (200, 24)
     image = get_image(display, int(argv[1]), 0, 0, width, height, c_ulong(-1).value, 2)
     if not image:
         raise SystemExit("Could not read the test window")
     try:
+        if corner:
+            raise SystemExit((get_pixel(image, 0, 0) & 0xFFFFFF) != int(argv[3], 16))
         if black:
             raise SystemExit(any(
                 get_pixel(image, x, y) & 0xFFFFFF

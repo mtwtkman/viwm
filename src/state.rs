@@ -40,6 +40,8 @@ pub struct ViWm {
     pub(crate) desktop_hidden: bool,
     #[cfg(feature = "test-privacy-shield")]
     pub(crate) test_privacy_shield: bool,
+    #[cfg(feature = "test-privacy-shield")]
+    pub(crate) nested_lock: crate::handlers::session_lock::NestedLock,
     pub loop_signal: LoopSignal,
     pub(crate) native_mode: Option<NativeMode>,
     pub(crate) native_action: Option<NativeKeyAction>,
@@ -129,6 +131,8 @@ impl ViWm {
             desktop_hidden: false,
             #[cfg(feature = "test-privacy-shield")]
             test_privacy_shield: false,
+            #[cfg(feature = "test-privacy-shield")]
+            nested_lock: Default::default(),
             loop_signal,
             native_mode: None,
             native_action: None,
