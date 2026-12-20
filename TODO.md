@@ -23,6 +23,7 @@ Track implementation in issue #2 until native MVP; use separate issues for later
 - [x] Independent tab pages with remembered focus (nested test).
 - [x] Basic toolbar with mode and active tab (nested rendering test).
 - [x] Focused window title in the toolbar (nested rendering test).
+- [x] X121e: verify the toolbar clock updates across a minute boundary without input (maintainer report).
 - [ ] Toolbar widgets, hover details and command palette.
 - [x] Session startup script (nested test and X121e maintainer report).
 - [x] ext-idle-notify-v1 for swayidle (nested test and X121e maintainer report).

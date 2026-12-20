@@ -226,3 +226,28 @@ Plain **F12** remains available to applications in this mode; the smoke test
 still uses F12 to quit. The standard **Ctrl+Alt+F1–F12** VT shortcuts still
 work. Use only for supervised tests. Screen locking is off by default, and
 display hotplug is not supported yet.
+
+
+## Measuring idle CPU on X121e
+
+Use the same X121e, power source, output mode and browser/background workload.
+Run one compositor session at a time with one idle foot open and the screen
+unlocked and on. Let startup activity settle. Keep hands off for each run:
+
+```sh
+# In viwm:
+python3 contrib/sample-idle.py viwm $(pgrep -u "$(id -u)" -x viwm) > viwm-idle.json
+# In river + kwm:
+python3 contrib/sample-idle.py river-kwm $(pgrep -u "$(id -u)" -x 'river|kwm') > river-kwm-idle.json
+```
+
+Check that the PIDs are the current compositor and WM. If the river setup
+runs a separate persistent status helper, include its PID in the second
+command. Leave fuzzel closed for this idle baseline; launcher latency needs
+a different test. Repeat each capture before treating a small gap as real.
+
+The sampler reads the explicit PIDs at the start and end of the 90-second
+window. It reports CPU time as a percentage of one logical core, separates
+CPU attributed to reaped children, and reads proportional set size (PSS)
+once at the end. Unavailable PSS is `null`, not zero. This is not a power,
+GPU or wakeup measurement, and unlisted live helpers are not counted.

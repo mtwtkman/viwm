@@ -32,5 +32,7 @@ jobs:
           bash tests/nested-lock.sh ./target/debug/viwm idle
           bash tests/nested-lock.sh ./target/debug/viwm suspend
       - run: cargo +stable test
+      - name: Check the Linux idle sampler
+        run: python3 tests/sample-idle.py -v
       - if: github.ref == 'refs/heads/main'
         run: cargo +stable build --release
