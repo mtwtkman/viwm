@@ -310,6 +310,7 @@ impl ViWm {
         use smithay::wayland::selection::data_device::set_data_device_focus;
 
         self.desktop_hidden = true;
+        eprintln!("Privacy shield CI fixture active.");
         self.release_pressed_keys(time);
         self.set_window_focus(None, serial);
         // Clearing keyboard focus does not always call SeatHandler::focus_changed.

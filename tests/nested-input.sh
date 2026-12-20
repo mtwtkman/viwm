@@ -14,7 +14,7 @@ for tool in Xvfb xvfb-run xauth xdotool wev foot swayidle python3; do
 done
 
 # Never inject input into the user's existing display.
-xvfb-run -a -s '-screen 0 1024x768x24 -nolisten tcp' bash -s -- "$binary" "$(realpath "$(dirname "$0")/toolbar-pixels.py")" <<'INNER'
+xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp' bash -s -- "$binary" "$(realpath "$(dirname "$0")/toolbar-pixels.py")" <<'INNER'
 set -euo pipefail
 unset WAYLAND_DISPLAY WAYLAND_SOCKET
 unset XKB_DEFAULT_RULES XKB_DEFAULT_MODEL XKB_DEFAULT_LAYOUT XKB_DEFAULT_VARIANT XKB_DEFAULT_OPTIONS
@@ -373,6 +373,7 @@ if [[ ${VIWM_TEST_PRIVACY_SHIELD:-} == 1 ]]; then
     test_width=$(xdotool getwindowgeometry --shell "$window" | sed -n 's/^WIDTH=//p')
     wait_for idle_events idle 3
     xdotool key Super_L+F12
+    wait_for grep -Fq "Privacy shield CI fixture active." "$test_dir/viwm.log"
     wait_for python3 "$pixel_helper" "$window" black "$test_width" "$host_height"
     wait_for idle_events resumed 3
     old_input_events=$(grep -Ec "wl_(keyboard|pointer)[@#][0-9]+\.(key|button|motion)\(" "$test_dir/foot.log" || :)
