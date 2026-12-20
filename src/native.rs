@@ -75,8 +75,21 @@ fn select_output(
 
 type RunResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FrameId(u64);
+
+fn confirm_presented(expected: FrameId, submitted: Option<FrameId>) -> std::io::Result<()> {
+    if submitted == Some(expected) {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(
+            "page flip did not confirm the queued frame",
+        ))
+    }
+}
+
 struct NativeDevice {
-    buffered: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>,
+    buffered: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, FrameId>,
     renderer: GlesRenderer,
     drm: DrmDevice,
     connector: connector::Handle,
@@ -206,7 +219,8 @@ pub fn probe() -> RunResult {
             _ => {}
         })
         .map_err(|err| std::io::Error::other(err.to_string()))?;
-    device.buffered.queue_buffer(Some(sync), None, ())?;
+    let frame_id = FrameId(1);
+    device.buffered.queue_buffer(Some(sync), None, frame_id)?;
     let mut submitted = None;
     let deadline = Instant::now() + Duration::from_secs(3);
     while submitted.is_none() && Instant::now() < deadline {
@@ -216,7 +230,7 @@ pub fn probe() -> RunResult {
         )?;
     }
     submitted.ok_or_else(flip_timeout)??;
-    device.buffered.frame_submitted()?;
+    confirm_presented(frame_id, device.buffered.frame_submitted()?)?;
     println!("  Test frame presented");
     println!(
         "Selected output: {:?}, CRTC: {crtc:?}, mode: {:?}",

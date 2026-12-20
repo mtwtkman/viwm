@@ -25,8 +25,13 @@ Track implementation in issue #2 until native MVP; use separate issues for later
 - [x] Focused window title in the toolbar (nested rendering test).
 - [ ] Toolbar widgets, hover details and command palette.
 - [x] Session startup script (nested test and X121e maintainer report).
-- [ ] ext-idle-notify-v1 for swayidle.
+- [x] ext-idle-notify-v1 for swayidle (nested test and X121e maintainer report).
+- [ ] Validate native presentation tracking and input gating on the first frame after VT resume.
 - [ ] ext-session-lock-v1; invoke swaylock, integrate with swayidle and elogind, and fail closed on locker crash. Required before daily use.
+  - Do not advertise the lock global until a compositor can validate unlock authority against the active lock object and accept surfaces only from that locker.
+  - Confirm lock only after the frame covering the output is presented, never on queue submission or completion of an earlier desktop frame. Recreate the protected output after a VT handoff.
+  - While pending or locked, never draw regular windows, title text, or popups; route input and selection away from regular applications. If the locker disappears, remain opaque and block application input.
+  - Verify the lock lifecycle and input isolation in a nested test before testing swaylock on X121e. Do not enable automatic suspend until lock success can be verified.
 - [ ] Compare resource use with river+kwm+fuzzel; assess remaining compatibility scope.
 
 Update this checklist when milestones are verified, not merely implemented. Keep AGENTS.md as the development contract.
