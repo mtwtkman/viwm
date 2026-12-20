@@ -1,8 +1,9 @@
 use smithay::{
     delegate_xdg_shell,
     desktop::{
-        find_popup_root_surface, get_popup_toplevel_coords, PopupKind, PopupManager, Space, Window,
+        find_popup_root_surface, get_popup_toplevel_coords, PopupKind, PopupManager, Window,
     },
+    input::pointer::MotionEvent,
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::protocol::{wl_seat, wl_surface::WlSurface},
@@ -15,6 +16,7 @@ use smithay::{
 
 use crate::{
     layout::{neighbor, Direction, TileRect},
+    state::TabPage,
     ViWm,
 };
 
@@ -39,12 +41,13 @@ impl XdgShellHandler for ViWm {
         let bounds = self
             .tile_bounds()
             .unwrap_or_else(|| TileRect::new((0, 0).into(), (1, 1).into()));
-        let axis = if self.layout.last().is_some() {
-            self.next_split.take()
+        let page = self.tab_mut();
+        let axis = if page.layout.last().is_some() {
+            page.next_split.take()
         } else {
             None
         };
-        self.layout
+        page.layout
             .insert(window.clone(), focused.as_ref(), bounds, axis);
         self.space.map_element(window.clone(), bounds.loc, true);
         keyboard.set_focus(
@@ -56,24 +59,23 @@ impl XdgShellHandler for ViWm {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
-        let Some(window) = self
-            .space
-            .elements()
-            .find(|window| {
-                window
-                    .toplevel()
-                    .is_some_and(|top| top.wl_surface() == surface.wl_surface())
-            })
-            .cloned()
-        else {
+        let Some((index, window)) = self.window_on_tab(surface.wl_surface()) else {
             return;
         };
+        let window = window.clone();
+        let page = &mut self.tabs[index];
+        page.layout.remove(&window);
+        if page.focus.as_ref() == Some(surface.wl_surface()) {
+            page.focus = None;
+        }
+        if index != self.active_tab {
+            return;
+        }
         let keyboard = self.seat.get_keyboard().unwrap();
         let was_focused = keyboard.current_focus().as_ref() == Some(surface.wl_surface());
-        self.layout.remove(&window);
         self.space.unmap_elem(&window);
         if was_focused {
-            let next = self.layout.last().cloned();
+            let next = self.tab().layout.last().cloned();
             let focus = next
                 .as_ref()
                 .and_then(|window| window.toplevel().map(|top| top.wl_surface().clone()));
@@ -114,18 +116,7 @@ impl XdgShellHandler for ViWm {
 delegate_xdg_shell!(ViWm);
 
 /// Should be called on `WlSurface::commit`
-pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: &WlSurface) {
-    // Handle toplevel commits.
-    if let Some(top) = space
-        .elements()
-        .filter_map(Window::toplevel)
-        .find(|top| top.wl_surface() == surface)
-    {
-        if !top.is_initial_configure_sent() {
-            top.send_configure();
-        }
-    }
-
+pub fn handle_popup_commit(popups: &mut PopupManager, surface: &WlSurface) {
     // Handle popup commits.
     popups.commit(surface);
     if let Some(popup) = popups.find_popup(surface) {
@@ -143,6 +134,105 @@ pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: 
 }
 
 impl ViWm {
+    pub(crate) fn new_tab(&mut self, time: u32) {
+        if self.seat.get_pointer().unwrap().is_grabbed() {
+            return;
+        }
+        self.tabs.insert(self.active_tab + 1, TabPage::new());
+        self.select_tab(self.active_tab + 1, time);
+    }
+
+    pub(crate) fn cycle_tab(&mut self, backwards: bool, time: u32) {
+        if self.seat.get_pointer().unwrap().is_grabbed() {
+            return;
+        }
+        let count = self.tabs.len();
+        let step = if backwards { count - 1 } else { 1 };
+        self.select_tab((self.active_tab + step) % count, time);
+    }
+
+    pub(crate) fn close_empty_tab(&mut self, time: u32) {
+        if self.tabs.len() == 1
+            || self.tab().layout.last().is_some()
+            || self.seat.get_pointer().unwrap().is_grabbed()
+        {
+            return;
+        }
+        let old = self.active_tab;
+        let neighbor = if old + 1 == self.tabs.len() {
+            old - 1
+        } else {
+            old + 1
+        };
+        self.select_tab(neighbor, time);
+        self.tabs.remove(old);
+        if neighbor > old {
+            self.active_tab -= 1;
+        }
+    }
+
+    fn select_tab(&mut self, index: usize, time: u32) {
+        if index == self.active_tab {
+            return;
+        }
+        let keyboard = self.seat.get_keyboard().unwrap();
+        let pointer = self.seat.get_pointer().unwrap();
+        self.tab_mut().focus = keyboard.current_focus();
+        let old: Vec<_> = self.space.elements().cloned().collect();
+        for window in old {
+            window.set_activated(false);
+            if let Some(top) = window
+                .toplevel()
+                .filter(|top| top.is_initial_configure_sent())
+            {
+                top.send_pending_configure();
+            }
+            self.space.unmap_elem(&window);
+        }
+        self.active_tab = index;
+        self.retile();
+
+        let page = self.tab();
+        let focus = page
+            .focus
+            .as_ref()
+            .and_then(|surface| {
+                page.layout.find(&|window| {
+                    window
+                        .toplevel()
+                        .is_some_and(|top| top.wl_surface() == surface)
+                })
+            })
+            .or_else(|| page.layout.last())
+            .cloned();
+        let surface = focus
+            .as_ref()
+            .and_then(|window| window.toplevel().map(|top| top.wl_surface().clone()));
+        if let Some(window) = focus {
+            self.space.raise_element(&window, true);
+            if let Some(top) = window
+                .toplevel()
+                .filter(|top| top.is_initial_configure_sent())
+            {
+                top.send_pending_configure();
+            }
+        }
+        let serial = SERIAL_COUNTER.next_serial();
+        keyboard.set_focus(self, surface, serial);
+        let location = pointer.current_location();
+        let under = self.surface_under(location);
+        pointer.motion(
+            self,
+            under,
+            &MotionEvent {
+                location,
+                serial,
+                time,
+            },
+        );
+        pointer.frame(self);
+    }
+
     fn tile_bounds(&self) -> Option<TileRect> {
         let output = self.space.outputs().next()?;
         self.space
@@ -163,11 +253,11 @@ impl ViWm {
         let Some(bounds) = self.tile_bounds() else {
             return;
         };
-        let placed = self.layout.placements(bounds);
+        let placed = self.tab().layout.placements(bounds);
         let Some(focused) = self.focused_tile(&placed) else {
             return;
         };
-        if self.layout.resize(focused, direction) {
+        if self.tab_mut().layout.resize(focused, direction) {
             self.retile();
         }
     }
@@ -177,14 +267,14 @@ impl ViWm {
             return;
         };
         let keyboard = self.seat.get_keyboard().unwrap();
-        let placed = self.layout.placements(bounds);
+        let placed = self.tab().layout.placements(bounds);
         let focused = self.focused_tile(&placed);
         let Some(target) = neighbor(&placed, focused, direction) else {
             return;
         };
         if swap {
             if let Some(focused) = focused {
-                self.layout.swap_leaves(focused, target);
+                self.tab_mut().layout.swap_leaves(focused, target);
                 // Keyboard focus stays on the same surface as it is moved.
                 self.retile();
             }
@@ -207,7 +297,7 @@ impl ViWm {
         let Some(bounds) = self.tile_bounds() else {
             return;
         };
-        for (window, tile) in self.layout.placements(bounds) {
+        for (window, tile) in self.tab().layout.placements(bounds) {
             if self.space.element_location(&window) != Some(tile.loc) {
                 self.space.map_element(window.clone(), tile.loc, false);
             }

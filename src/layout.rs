@@ -102,6 +102,16 @@ impl Axis {
 }
 
 impl<T: Clone + PartialEq> Layout<T> {
+    pub(crate) fn find(&self, matches: &impl Fn(&T) -> bool) -> Option<&T> {
+        match self {
+            Self::Leaf(tile) => matches(tile).then_some(tile),
+            Self::Split { first, second, .. } => {
+                first.find(matches).or_else(|| second.find(matches))
+            }
+            Self::Empty => None,
+        }
+    }
+
     pub(crate) fn last(&self) -> Option<&T> {
         match self {
             Self::Empty => None,

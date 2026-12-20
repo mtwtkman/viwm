@@ -38,6 +38,9 @@ enum KeyboardAction {
     Move(Direction),
     Resize(Direction),
     Split(Option<SplitAxis>),
+    NewTab,
+    CycleTab { backwards: bool },
+    CloseEmptyTab,
 }
 
 fn modal_action(
@@ -73,6 +76,11 @@ fn modal_action(
     }
     let action = if !logo && !ctrl && !alt {
         match symbol.raw() {
+            keysyms::KEY_t if shift => KeyboardAction::CloseEmptyTab,
+            keysyms::KEY_t => KeyboardAction::NewTab,
+            keysyms::KEY_Tab | keysyms::KEY_ISO_Left_Tab => {
+                KeyboardAction::CycleTab { backwards: shift }
+            }
             keysyms::KEY_v => KeyboardAction::Split(Some(SplitAxis::X)),
             keysyms::KEY_s => KeyboardAction::Split(Some(SplitAxis::Y)),
             keysyms::KEY_Escape => KeyboardAction::Split(None),
@@ -175,7 +183,10 @@ impl ViWm {
             Some(KeyboardAction::Focus(direction)) => self.select_neighbor(direction, false),
             Some(KeyboardAction::Move(direction)) => self.select_neighbor(direction, true),
             Some(KeyboardAction::Resize(direction)) => self.resize_focused_tile(direction),
-            Some(KeyboardAction::Split(axis)) => self.next_split = axis,
+            Some(KeyboardAction::Split(axis)) => self.tab_mut().next_split = axis,
+            Some(KeyboardAction::NewTab) => self.new_tab(time),
+            Some(KeyboardAction::CycleTab { backwards }) => self.cycle_tab(backwards, time),
+            Some(KeyboardAction::CloseEmptyTab) => self.close_empty_tab(time),
             Some(KeyboardAction::Native(action)) => {
                 if action == NativeKeyAction::Quit || self.native_action.is_none() {
                     self.native_action = Some(action);

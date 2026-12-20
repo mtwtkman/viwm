@@ -24,8 +24,13 @@ XDG_RUNTIME_DIR=$(mktemp -d)
 test_dir=$XDG_RUNTIME_DIR
 viwm_pid=
 second_pid=
+third_pid=
 cleanup() {
     local result=$?
+    if [[ -n $third_pid ]]; then
+        kill "$third_pid" 2>/dev/null || :
+        wait "$third_pid" 2>/dev/null || :
+    fi
     if [[ -n $second_pid ]]; then
         kill "$second_pid" 2>/dev/null || :
         wait "$second_pid" 2>/dev/null || :
@@ -38,7 +43,7 @@ cleanup() {
         kill "$(cat "$test_dir/wev.pid")" 2>/dev/null || :
     fi
     if (( result != 0 )); then
-        tail -n 80 "$test_dir/viwm.log" "$test_dir/wev.log" "$test_dir/wev2.log" >&2 || :
+        tail -n 80 "$test_dir/viwm.log" "$test_dir/wev.log" "$test_dir/wev2.log" "$test_dir/wev3.log" >&2 || :
     fi
     rm -rf -- "$test_dir"
 }
@@ -232,4 +237,46 @@ fi
 stop_second
 printf 'Control directions resize both split axes without changing client focus.\n'
 printf 'The requested split orientation applies once, then automatic splitting returns.\n'
+
+start_second
+wait_for has_size "$test_dir/wev.log" "$first_size"
+wait_for has_size "$test_dir/wev2.log" "$second_size"
+leave_count() {
+    grep -Ec 'wl_keyboard[^]]*\][[:space:]]+leave:' "$1" || :
+}
+more_leaves() {
+    (( $(leave_count "$1") > $2 ))
+}
+leaves=$(leave_count "$test_dir/wev2.log")
+xdotool key Super_L+Escape t i p
+wait_for more_leaves "$test_dir/wev2.log" "$leaves"
+WAYLAND_DISPLAY=$(cat "$test_dir/socket-name") stdbuf -oL wev >"$test_dir/wev3.log" 2>&1 &
+third_pid=$!
+wait_for has_size "$test_dir/wev3.log" "$width $height"
+
+xdotool key Super_L+Escape Shift_L+Tab i q
+wait_for grep -Fq "utf8: 'q'" "$test_dir/wev2.log"
+wait_for has_size "$test_dir/wev.log" "$first_size"
+wait_for has_size "$test_dir/wev2.log" "$second_size"
+
+# A populated page cannot be closed by the empty-page shortcut.
+xdotool key Super_L+Escape Tab Shift_L+t i r
+wait_for grep -Fq "utf8: 'r'" "$test_dir/wev3.log"
+xdotool key Super_L+Escape t Shift_L+t i u
+wait_for grep -Fq "utf8: 'u'" "$test_dir/wev3.log"
+
+# Destroy the previously focused client while its page is hidden. Returning
+# to that page must drop its stale split and focus the surviving client.
+kill "$second_pid"
+wait "$second_pid" 2>/dev/null || :
+second_pid=
+xdotool key Super_L+Escape Tab i w
+wait_for has_size "$test_dir/wev.log" "$width $height"
+wait_for seen "utf8: 'w'"
+if grep -Eq "utf8: '[pru]'" "$test_dir/wev.log" "$test_dir/wev2.log" ||
+   grep -Eq "utf8: '[pqw]'" "$test_dir/wev3.log"; then
+    printf 'Tab switching leaked input to the wrong client.\n' >&2
+    exit 1
+fi
+printf 'Tab pages preserve independent layouts and focus, even when a hidden client exits.\n'
 INNER
