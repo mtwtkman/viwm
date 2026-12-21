@@ -80,6 +80,10 @@ The nested suite exercises a real GTK 4 menu in a private Xvfb display; run
 `bash tests/nested-popup.sh ./target/debug/viwm` with GTK 4 introspection and
 PyGObject installed.
 
+Wayland clients can middle-click to paste selected text via the PRIMARY
+selection, independently of clipboard copy/paste. The nested check
+`bash tests/nested-primary.sh ./target/debug/viwm` uses two GTK processes.
+
 ## Native seat probe
 
 From a local TTY with a working libseat provider, run:

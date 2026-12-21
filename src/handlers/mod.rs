@@ -16,6 +16,9 @@ use smithay::wayland::selection::data_device::{
     set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState,
     ServerDndGrabHandler,
 };
+use smithay::wayland::selection::primary_selection::{
+    set_primary_focus, PrimarySelectionHandler, PrimarySelectionState,
+};
 use smithay::wayland::selection::SelectionHandler;
 use smithay::{delegate_data_device, delegate_output, delegate_seat};
 
@@ -41,7 +44,8 @@ impl SeatHandler for ViWm {
         let client = focused
             .filter(|_| !self.desktop_hidden)
             .and_then(|s| dh.get_client(s.id()).ok());
-        set_data_device_focus(dh, seat, client);
+        set_data_device_focus(dh, seat, client.clone());
+        set_primary_focus(dh, seat, client);
     }
 }
 
@@ -65,6 +69,14 @@ impl ClientDndGrabHandler for ViWm {}
 impl ServerDndGrabHandler for ViWm {}
 
 delegate_data_device!(ViWm);
+
+impl PrimarySelectionHandler for ViWm {
+    fn primary_selection_state(&self) -> &PrimarySelectionState {
+        &self.primary_selection_state
+    }
+}
+
+smithay::delegate_primary_selection!(ViWm);
 
 //
 // Wl Output & Xdg Output
