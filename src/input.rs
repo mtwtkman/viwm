@@ -48,6 +48,9 @@ enum KeyboardAction {
     CycleTab {
         backwards: bool,
     },
+    MoveToTab {
+        backwards: bool,
+    },
     CloseEmptyTab,
     CloseFocusedWindow,
     #[cfg(feature = "test-privacy-shield")]
@@ -85,13 +88,17 @@ fn modal_action(
             });
         }
     }
+    if !logo && !alt && matches!(symbol.raw(), keysyms::KEY_Tab | keysyms::KEY_ISO_Left_Tab) {
+        return Some(if ctrl {
+            KeyboardAction::MoveToTab { backwards: shift }
+        } else {
+            KeyboardAction::CycleTab { backwards: shift }
+        });
+    }
     let action = if !logo && !ctrl && !alt {
         match symbol.raw() {
             keysyms::KEY_t if shift => KeyboardAction::CloseEmptyTab,
             keysyms::KEY_t => KeyboardAction::NewTab,
-            keysyms::KEY_Tab | keysyms::KEY_ISO_Left_Tab => {
-                KeyboardAction::CycleTab { backwards: shift }
-            }
             keysyms::KEY_q if !shift => KeyboardAction::CloseFocusedWindow,
             keysyms::KEY_v => KeyboardAction::Split(Some(SplitAxis::X)),
             keysyms::KEY_s => KeyboardAction::Split(Some(SplitAxis::Y)),
@@ -297,6 +304,7 @@ impl ViWm {
             KeyboardAction::Split(axis) => self.tab_mut().next_split = axis,
             KeyboardAction::NewTab => self.new_tab(time),
             KeyboardAction::CycleTab { backwards } => self.cycle_tab(backwards, time),
+            KeyboardAction::MoveToTab { backwards } => self.move_focused_to_tab(backwards, time),
             KeyboardAction::CloseEmptyTab => self.close_empty_tab(time),
             KeyboardAction::CloseFocusedWindow => self.close_focused_window(),
             KeyboardAction::Native(action) => {
@@ -582,6 +590,25 @@ mod tests {
             key(InputMode::Normal, keysyms::KEY_a, false),
             Some(KeyboardAction::Swallow)
         );
+    }
+
+    #[test]
+    fn moving_between_tabs_requires_control_in_normal_mode() {
+        use super::{modal_action, InputMode, KeyboardAction};
+        let key = |mode, ctrl, shift| {
+            modal_action(mode, keysyms::KEY_Tab.into(), false, ctrl, false, shift)
+        };
+        assert_eq!(key(InputMode::Insert, true, false), None);
+        for backwards in [false, true] {
+            assert_eq!(
+                key(InputMode::Normal, false, backwards),
+                Some(KeyboardAction::CycleTab { backwards })
+            );
+            assert_eq!(
+                key(InputMode::Normal, true, backwards),
+                Some(KeyboardAction::MoveToTab { backwards })
+            );
+        }
     }
 
     #[test]
