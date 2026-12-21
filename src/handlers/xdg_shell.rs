@@ -87,6 +87,11 @@ impl XdgShellHandler for ViWm {
             return;
         };
         let window = window.clone();
+        let keyboard = self.seat.get_keyboard().unwrap();
+        let was_focused = keyboard
+            .current_focus()
+            .is_some_and(|focus| self.popup_window_root(&focus) == *surface.wl_surface());
+        let parent = surface.parent();
         let page = &mut self.tabs[index];
         page.layout.remove(&window);
         let was_fullscreen = page.fullscreen.as_ref() == Some(surface.wl_surface());
@@ -99,12 +104,23 @@ impl XdgShellHandler for ViWm {
         if index != self.active_tab {
             return;
         }
-        let keyboard = self.seat.get_keyboard().unwrap();
-        let was_focused = keyboard.current_focus().as_ref() == Some(surface.wl_surface());
+        if was_focused {
+            self.dismiss_popup_grab(Clock::<Monotonic>::new().now().as_millis());
+        }
         self.space.unmap_elem(&window);
         self.retile();
         if was_focused || was_fullscreen {
-            let next = self.tab().layout.last().cloned();
+            // A transient belongs to its parent, even when the final tile in
+            // the split tree belongs to an unrelated app.
+            let next = parent
+                .as_ref()
+                .and_then(|parent| self.window_on_tab(parent))
+                .filter(|(owner, window)| {
+                    *owner == index && self.space.element_location(window).is_some()
+                })
+                .map(|(_, window)| window)
+                .or_else(|| self.tab().layout.last())
+                .cloned();
             let focus = next
                 .as_ref()
                 .and_then(|window| window.toplevel().map(|top| top.wl_surface().clone()));
