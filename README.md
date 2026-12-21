@@ -117,6 +117,16 @@ exclusive keyboard focus and either `top` or `overlay`. This is one transient
 launcher on one output, not support for panels, reserved space or desktop
 backgrounds. A desktop lock closes the launcher.
 
+## Optional clipboard retention
+
+Start viwm with **--retain-clipboard** to keep the latest UTF-8 clipboard text
+(up to 128 KiB) in RAM after its Wayland client disconnects. This is off by
+default; it does not retain a history, write to disk, preserve images, or
+capture the middle-click primary selection. Locking drops the retained copy.
+viwm skips clipboard sources that advertise a known password-manager or
+ignore-clipboard hint; unmarked secret text is treated like any other text.
+The original application still serves its clipboard normally while connected.
+
 ## Native seat probe
 
 From a local TTY with a working libseat provider, run:

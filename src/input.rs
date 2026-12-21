@@ -520,6 +520,7 @@ impl ViWm {
         };
 
         self.desktop_hidden = true;
+        self.clear_retained_clipboard();
         self.release_pressed_keys(time);
         self.close_launcher();
         crate::startup::stop_fuzzel(self);

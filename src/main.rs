@@ -1,5 +1,6 @@
 #![allow(irrefutable_let_patterns)]
 
+mod clipboard;
 mod cursor;
 mod handlers;
 
@@ -58,6 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 mode,
                 options.startup.as_deref(),
                 options.experimental_lock,
+                options.retain_clipboard,
             );
         }
         _ => {}
@@ -67,6 +69,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut event_loop: EventLoop<ViWm> = EventLoop::try_new()?;
     let display = Display::new()?;
     let mut state = ViWm::new(&mut event_loop, display, "winit");
+    state.clipboard = options.retain_clipboard.then(Box::default);
 
     #[cfg(feature = "test-privacy-shield")]
     {
@@ -96,6 +99,7 @@ struct SessionOptions {
     command: OsString,
     startup: Option<OsString>,
     experimental_lock: bool,
+    retain_clipboard: bool,
 }
 
 fn session_options(
@@ -114,20 +118,35 @@ fn session_options(
     } else {
         ""
     };
+    let clipboard_suffix = if allow_startup {
+        " [--retain-clipboard]"
+    } else {
+        ""
+    };
     let usage = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("Usage: viwm{prefix}{mode} [-c PROGRAM]{suffix}{lock_suffix}"),
+            format!(
+                "Usage: viwm{prefix}{mode} [-c PROGRAM]{suffix}{lock_suffix}{clipboard_suffix}"
+            ),
         )
     };
     let (mut command, mut startup) = (None, None);
     let mut experimental_lock = false;
+    let mut retain_clipboard = false;
     while let Some(flag) = args.next() {
         if flag == "--experimental-lock" {
             if mode != "--native" || experimental_lock {
                 return Err(usage());
             }
             experimental_lock = true;
+            continue;
+        }
+        if flag == "--retain-clipboard" {
+            if !allow_startup || retain_clipboard {
+                return Err(usage());
+            }
+            retain_clipboard = true;
             continue;
         }
         let option = match flag.to_str() {
@@ -145,6 +164,7 @@ fn session_options(
         command: command.unwrap_or_else(|| "foot".into()),
         startup,
         experimental_lock,
+        retain_clipboard,
     })
 }
 
@@ -193,6 +213,21 @@ mod tests {
                 assert!(parse(bad).is_err(), "{bad:?}");
             }
         }
+    }
+
+    #[test]
+    fn clipboard_retention_is_opt_in_for_normal_sessions() {
+        let parse = |mode, args: &[&str]| session_options(mode, args.iter().map(OsString::from));
+        for mode in ["", "--native"] {
+            assert!(!parse(mode, &[]).unwrap().retain_clipboard);
+            assert!(
+                parse(mode, &["--retain-clipboard"])
+                    .unwrap()
+                    .retain_clipboard
+            );
+            assert!(parse(mode, &["--retain-clipboard", "--retain-clipboard"]).is_err());
+        }
+        assert!(parse("--native-smoke", &["--retain-clipboard"]).is_err());
     }
 
     #[test]

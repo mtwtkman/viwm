@@ -47,6 +47,8 @@ jobs:
           bash tests/nested-popup.sh ./target/debug/viwm
           bash tests/nested-cursor.sh ./target/debug/viwm
           bash tests/nested-primary.sh ./target/debug/viwm
+          bash tests/nested-primary.sh ./target/debug/viwm retained
+          bash tests/nested-primary.sh ./target/debug/viwm default
           VIWM_TEST_PRIVACY_SHIELD=1 bash tests/nested-launcher.sh ./target/debug/viwm
       - run: cargo +stable test
       - name: Check the Linux idle sampler

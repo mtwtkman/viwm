@@ -50,6 +50,7 @@ pub struct ViWm {
     pub(crate) focused_title: String,
     pub(crate) command_error: Option<&'static str>,
     pub(crate) desktop_hidden: bool,
+    pub(crate) clipboard: Option<Box<crate::clipboard::Clipboard>>,
     #[cfg(feature = "test-privacy-shield")]
     pub(crate) test_privacy_shield: bool,
     pub(crate) session_lock: crate::handlers::session_lock::SessionLock,
@@ -163,6 +164,7 @@ impl ViWm {
             focused_title: String::new(),
             command_error: None,
             desktop_hidden: false,
+            clipboard: None,
             #[cfg(feature = "test-privacy-shield")]
             test_privacy_shield: false,
             session_lock: Default::default(),
@@ -249,6 +251,7 @@ impl ViWm {
                         display.get_mut().dispatch_clients(state).unwrap();
                     }
                     state.prune_launch_routes();
+                    state.advance_clipboard();
                     Ok(PostAction::Continue)
                 },
             )
@@ -303,6 +306,7 @@ impl ViWm {
 #[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
+    pub(crate) disconnected: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) launch_intent: Option<Arc<crate::launch_route::LaunchIntent>>,
 }
 
@@ -313,6 +317,8 @@ impl ClientData for ClientState {
         }
     }
     fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {
+        self.disconnected
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(intent) = &self.launch_intent {
             intent.disconnected();
         }
