@@ -77,8 +77,9 @@ It does not exercise native libinput/DRM, the native quit key, or display-state 
 
 Wayland application menus can use pointer and keyboard input while they are
 open. Click an item, press Escape, or click outside to dismiss the menu.
-Closing the focused dialog returns keyboard focus to its parent when that
-parent is still on the active tab. Dialogs remain tiled.
+Closing a focused dialog returns keyboard focus to its parent when that
+parent is still on the active tab. Otherwise, focus goes to the neighboring
+split that fills the vacated tile. Dialogs remain tiled.
 The nested suite exercises a real GTK 4 menu in a private Xvfb display; run
 `bash tests/nested-popup.sh ./target/debug/viwm` with GTK 4 introspection and
 PyGObject installed.
