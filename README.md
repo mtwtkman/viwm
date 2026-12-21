@@ -133,6 +133,8 @@ confirmed resolved.
 The right side of the toolbar shows the local time (HH:MM) on displays at
 least 256 px wide. Native mode updates it on the minute without a polling
 process or a clock wake while the lock screen is showing.
+On displays at least 304 px wide, hover over the clock to show the local
+date (MM-DD) beside it. Moving away hides the date without moving the clock.
 
 ## Session startup script
 

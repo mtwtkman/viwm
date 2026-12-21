@@ -22,24 +22,34 @@ use crate::{input::InputMode, ViWm};
 const HEIGHT: i32 = 24;
 const CLOCK_MIN_WIDTH: i32 = 256;
 const CLOCK_STRIP: i32 = 48;
+const DATE_MIN_WIDTH: i32 = CLOCK_MIN_WIDTH + CLOCK_STRIP;
+
+fn date_hovered(width: i32, x: f64, y: f64) -> bool {
+    width >= DATE_MIN_WIDTH
+        && ((width - CLOCK_STRIP) as f64..width as f64).contains(&x)
+        && (0.0..HEIGHT as f64).contains(&y)
+}
 const MINUTE: Duration = Duration::from_secs(60);
 
 fn minute_remainder(elapsed: Duration) -> Duration {
     Duration::new(elapsed.as_secs() % MINUTE.as_secs(), elapsed.subsec_nanos())
 }
 
-fn local_clock(seconds: u64) -> String {
+fn local_clock(seconds: u64) -> (String, String) {
     let Ok(seconds) = libc::time_t::try_from(seconds) else {
-        return String::new();
+        return (String::new(), String::new());
     };
     let mut time = std::mem::MaybeUninit::<libc::tm>::uninit();
     // localtime_r writes only to our own tm; it initializes it on success.
     unsafe {
         if libc::localtime_r(&seconds, time.as_mut_ptr()).is_null() {
-            return String::new();
+            return (String::new(), String::new());
         }
         let time = time.assume_init();
-        format!("{:02}:{:02}", time.tm_hour, time.tm_min)
+        (
+            format!("{:02}:{:02}", time.tm_hour, time.tm_min),
+            format!("{:02}-{:02}", time.tm_mon + 1, time.tm_mday),
+        )
     }
 }
 const INSERT: [u8; 4] = [0x20, 0x2b, 0x43, 0xff];
@@ -92,7 +102,9 @@ impl Status {
             InputMode::Normal => "NORMAL",
         };
         let mut label = format!("{mode}   TAB {}/{}", self.active_tab + 1, self.tabs);
-        let right_reserve = if self.width >= CLOCK_MIN_WIDTH {
+        let right_reserve = if self.width >= DATE_MIN_WIDTH {
+            CLOCK_STRIP * 2 + 8
+        } else if self.width >= CLOCK_MIN_WIDTH {
             CLOCK_STRIP + 8
         } else {
             0
@@ -125,15 +137,28 @@ impl Status {
         self.paint_text(pixels, 8, &self.label(title));
     }
 
-    fn paint_clock(self, pixels: &mut [u8], clock: &str) -> Rectangle<i32, smithay::utils::Buffer> {
-        let start = self.width - CLOCK_STRIP;
+    fn paint_clock(
+        self,
+        pixels: &mut [u8],
+        clock: &str,
+        date: &str,
+    ) -> Rectangle<i32, smithay::utils::Buffer> {
+        let strip = if self.width >= DATE_MIN_WIDTH {
+            CLOCK_STRIP * 2
+        } else {
+            CLOCK_STRIP
+        };
+        let start = self.width - strip;
         for row in pixels.chunks_exact_mut(self.width as usize * 4) {
             for pixel in row[start as usize * 4..].chunks_exact_mut(4) {
                 pixel.copy_from_slice(&self.background());
             }
         }
-        self.paint_text(pixels, start as usize, clock);
-        Rectangle::new((start, 0).into(), (CLOCK_STRIP, HEIGHT).into())
+        self.paint_text(pixels, (self.width - CLOCK_STRIP) as usize, clock);
+        if strip > CLOCK_STRIP {
+            self.paint_text(pixels, start as usize, date);
+        }
+        Rectangle::new((start, 0).into(), (strip, HEIGHT).into())
     }
 
     fn paint_text(self, pixels: &mut [u8], start: usize, text: &str) {
@@ -162,7 +187,8 @@ pub(crate) struct Toolbar {
     status: Option<Status>,
     title: String,
     buffer: Option<MemoryRenderBuffer>,
-    clock: Option<(u64, String)>,
+    clock: Option<(u64, (String, String))>,
+    show_date: bool,
     clock_deadline: Option<Instant>,
 }
 
@@ -213,6 +239,11 @@ impl Toolbar {
             tabs: state.tabs.len(),
         };
         let clock_changed = self.refresh_clock(width);
+        let show_date = state.seat.get_pointer().is_some_and(|pointer| {
+            let position = pointer.current_location();
+            date_hovered(width, position.x, position.y)
+        });
+        let hover_changed = show_date != self.show_date;
         let area = Rectangle::from_size((width, HEIGHT).into());
         let buffer = self.buffer.get_or_insert_with(|| {
             MemoryRenderBuffer::new(
@@ -224,7 +255,7 @@ impl Toolbar {
             )
         });
         let full_repaint = Some(status) != self.status || self.title != state.focused_title;
-        if full_repaint || clock_changed {
+        if full_repaint || clock_changed || hover_changed {
             let mut context = buffer.render();
             if self.status.is_some_and(|old| old.width != width) {
                 context.resize(area.size);
@@ -236,7 +267,11 @@ impl Toolbar {
                         status.paint(pixels, &state.focused_title);
                     }
                     let clock_damage = (width >= CLOCK_MIN_WIDTH).then(|| {
-                        status.paint_clock(pixels, self.clock.as_ref().map_or("", |(_, text)| text))
+                        let (clock, date) =
+                            self.clock.as_ref().map_or(("", ""), |(_, (clock, date))| {
+                                (clock.as_str(), date.as_str())
+                            });
+                        status.paint_clock(pixels, clock, if show_date { date } else { "" })
                     });
                     Ok(if full_repaint {
                         vec![area]
@@ -246,6 +281,7 @@ impl Toolbar {
                 })
                 .unwrap();
             self.status = Some(status);
+            self.show_date = show_date;
             self.title.clone_from(&state.focused_title);
         }
         MemoryRenderBufferRenderElement::from_buffer(
@@ -263,7 +299,9 @@ impl Toolbar {
 
 #[cfg(test)]
 mod tests {
-    use super::{display_title, height, minute_remainder, Status, HEIGHT, INSERT, TEXT};
+    use super::{
+        date_hovered, display_title, height, minute_remainder, Status, HEIGHT, INSERT, TEXT,
+    };
     use crate::input::InputMode;
     use std::time::Duration;
 
@@ -305,7 +343,7 @@ mod tests {
         let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
         status.paint(&mut pixels, title);
         let before = pixels.clone();
-        let damage = status.paint_clock(&mut pixels, "23:59");
+        let damage = status.paint_clock(&mut pixels, "23:59", "");
         assert_eq!(damage.loc.x, 208);
         assert_eq!(damage.size.w, 48);
         let rail = 208 * 4;
@@ -313,6 +351,16 @@ mod tests {
             assert_eq!(row[..rail], old[..rail]);
         }
         assert_ne!(pixels, before);
+    }
+
+    #[test]
+    fn date_hover_only_hits_the_clock_on_wider_outputs() {
+        assert!(!date_hovered(303, 300.0, 5.0));
+        assert!(!date_hovered(304, 255.99, 5.0));
+        assert!(date_hovered(304, 256.0, 0.0));
+        assert!(date_hovered(304, 303.9, 23.9));
+        assert!(!date_hovered(304, 304.0, 10.0));
+        assert!(!date_hovered(304, 303.0, 24.0));
     }
 
     #[test]
