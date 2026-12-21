@@ -94,6 +94,10 @@ impl ModalSequence {
                 }
                 KeyboardAction::Swallow
             }
+            _ if modified.raw() == keysyms::KEY_Escape => {
+                *self = Self::Idle;
+                KeyboardAction::Swallow
+            }
             _ if modified.is_modifier_key() => KeyboardAction::Swallow,
             Self::G => {
                 *self = Self::Idle;
@@ -104,7 +108,7 @@ impl ModalSequence {
                 }
             }
             Self::Command(text) => {
-                if modified.raw() == keysyms::KEY_Escape || !plain {
+                if !plain {
                     *self = Self::Idle;
                 } else {
                     match modified.raw() {
