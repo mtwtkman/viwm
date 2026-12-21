@@ -94,6 +94,7 @@ smithay::backend::renderer::element::render_elements! {
     Toolbar=MemoryRenderBufferRenderElement<R>,
     Cursor=SolidColorRenderElement,
     ClientCursor=WaylandSurfaceRenderElement<R>,
+    DefaultCursor=MemoryRenderBufferRenderElement<R>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

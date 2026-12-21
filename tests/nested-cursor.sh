@@ -68,10 +68,20 @@ wait_for pixel 160 158 ff00ff
 xdotool mousemove --window "$host" 300 250
 wait_for pixel 295 243 ff00ff
 wait_for pixel 145 143 '!ff00ff'
+# Leaving the client shows the built-in arrow on top of the toolbar. Check
+# its tip, fill, and a transparent bit rather than just a non-empty texture.
+xdotool mousemove --window "$host" 320 10
+wait_for pixel 320 10 000000
+wait_for pixel 321 12 ffffff
+wait_for pixel 325 12 202b43
+xdotool mousemove --window "$host" 300 250
+wait_for pixel 295 243 ff00ff
+wait_for pixel 320 10 202b43
 cursor_surface=$(sed -nE 's/.*wl_pointer[@#][0-9]+\.set_cursor\([^,]+, (wl_surface[@#][0-9]+),.*/\1/p' "$log" | tail -n1)
 test -n "$cursor_surface"
 xdotool click 1
 wait_for grep -Eq "$cursor_surface\\.attach\\(nil,|wl_pointer[@#][0-9]+\\.set_cursor\\([^,]+, nil," "$log"
 wait_for pixel 295 243 '!ff00ff'
 printf 'Client cursor pixels tracked the exact hotspot and disappeared when the application hid them.\n'
+printf 'The toolbar shows the built-in arrow instead of the application cursor.\n'
 INNER

@@ -1,19 +1,92 @@
 use smithay::{
-    backend::renderer::{
-        element::{
-            surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
-            Kind,
+    backend::{
+        allocator::Fourcc,
+        renderer::{
+            element::{
+                memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
+                surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
+                Kind,
+            },
+            gles::{GlesError, GlesRenderer},
         },
-        gles::GlesRenderer,
     },
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     output::Output,
     reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
-    utils::Point,
+    utils::{Point, Rectangle, Transform},
     wayland::compositor::{with_states, SurfaceAttributes},
 };
 
 use crate::{toolbar::DesktopOverlay, ViWm};
+
+// A bounded, high-contrast default. The top-left pixel is the pointer tip.
+const ARROW: [&[u8; 12]; 17] = [
+    b"#...........",
+    b"##..........",
+    b"#+#.........",
+    b"#++#........",
+    b"#+++#.......",
+    b"#++++#......",
+    b"#+++++#.....",
+    b"#++++++#....",
+    b"#+++++++#...",
+    b"#++++++++#..",
+    b"#+++++#####.",
+    b"#++#++#.....",
+    b"###.#++#....",
+    b"#...#++#....",
+    b".....#++#...",
+    b".....#++#...",
+    b"......##....",
+];
+
+#[derive(Default)]
+pub(crate) struct CursorRenderer {
+    arrow: Option<MemoryRenderBuffer>,
+}
+
+impl CursorRenderer {
+    pub(crate) fn elements(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        state: &ViWm,
+    ) -> Result<Vec<DesktopOverlay<GlesRenderer>>, GlesError> {
+        if state.cursor_client_controlled() {
+            return Ok(state.client_cursor_elements(renderer));
+        }
+        let arrow = self.arrow.get_or_insert_with(arrow_buffer);
+        let pos = state.seat.get_pointer().unwrap().current_location();
+        let element = MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            pos.to_physical(1.0),
+            arrow,
+            None,
+            None,
+            None,
+            Kind::Cursor,
+        )?;
+        Ok(vec![DesktopOverlay::DefaultCursor(element)])
+    }
+}
+
+fn arrow_buffer() -> MemoryRenderBuffer {
+    let area = Rectangle::from_size((ARROW[0].len() as i32, ARROW.len() as i32).into());
+    let buffer = MemoryRenderBuffer::new(Fourcc::Abgr8888, area.size, 1, Transform::Normal, None);
+    buffer
+        .render()
+        .draw::<_, std::convert::Infallible>(|pixels| {
+            for (symbol, pixel) in ARROW.into_iter().flatten().zip(pixels.chunks_exact_mut(4)) {
+                pixel.copy_from_slice(match *symbol {
+                    b'#' => &[0, 0, 0, 255],
+                    b'+' => &[255, 255, 255, 255],
+                    _ => &[0, 0, 0, 0],
+                });
+            }
+            Ok(vec![area])
+        })
+        .unwrap();
+    buffer
+}
 
 impl ViWm {
     pub(crate) fn update_cursor_image(&mut self, image: CursorImageStatus) {
@@ -37,7 +110,7 @@ impl ViWm {
         }
     }
 
-    pub(crate) fn cursor_client_controlled(&self) -> bool {
+    fn cursor_client_controlled(&self) -> bool {
         // An assigned surface with no attached buffer also means hidden.
         self.cursor_image == CursorImageStatus::Hidden || self.cursor_surface().is_some()
     }
@@ -63,7 +136,7 @@ impl ViWm {
         });
     }
 
-    pub(crate) fn cursor_elements(
+    fn client_cursor_elements(
         &self,
         renderer: &mut GlesRenderer,
     ) -> Vec<DesktopOverlay<GlesRenderer>> {
