@@ -3,7 +3,7 @@ import sys
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gdk, Gtk
+from gi.repository import Gtk
 
 token = "viwm-primary-selection"
 source = sys.argv[1] == "source"
@@ -23,19 +23,6 @@ def activate(application):
     window.set_child(box)
     if source:
         entry.set_text(token)
-        keys = Gtk.EventControllerKey()
-        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-
-        def key_released(_controller, keyval, _keycode, state):
-            if keyval == Gdk.KEY_a and state & Gdk.ModifierType.CONTROL_MASK:
-                if entry.get_selection_bounds() == (0, len(token)):
-                    # Wait for the display server to process the GTK selection.
-                    # An earlier set_selection in the debug log is not a barrier.
-                    window.get_display().sync()
-                    print("SELECTED", flush=True)
-
-        keys.connect("key-released", key_released)
-        window.add_controller(keys)
     else:
         entry.connect(
             "changed",
