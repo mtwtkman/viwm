@@ -20,7 +20,7 @@ use smithay::wayland::selection::data_device::{
 use smithay::wayland::selection::primary_selection::{
     set_primary_focus, PrimarySelectionHandler, PrimarySelectionState,
 };
-use smithay::wayland::selection::SelectionHandler;
+use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 use smithay::{delegate_data_device, delegate_output, delegate_seat};
 
 impl SeatHandler for ViWm {
@@ -59,7 +59,31 @@ delegate_seat!(ViWm);
 //
 
 impl SelectionHandler for ViWm {
-    type SelectionUserData = ();
+    type SelectionUserData = u64;
+
+    fn new_selection(
+        &mut self,
+        target: SelectionTarget,
+        source: Option<SelectionSource>,
+        seat: Seat<Self>,
+    ) {
+        if target == SelectionTarget::Clipboard {
+            self.track_clipboard(source, &seat);
+        }
+    }
+
+    fn send_selection(
+        &mut self,
+        target: SelectionTarget,
+        mime: String,
+        fd: std::os::fd::OwnedFd,
+        _seat: Seat<Self>,
+        generation: &u64,
+    ) {
+        if target == SelectionTarget::Clipboard {
+            self.paste_retained_clipboard(&mime, fd, *generation);
+        }
+    }
 }
 
 impl DataDeviceHandler for ViWm {

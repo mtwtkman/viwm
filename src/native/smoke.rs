@@ -169,6 +169,7 @@ pub(crate) fn run_native(
     mode: NativeMode,
     startup: Option<&OsStr>,
     experimental_lock: bool,
+    retain_clipboard: bool,
 ) -> RunResult {
     let current_vt = std::fs::read_link("/proc/self/fd/0")
         .ok()
@@ -216,6 +217,7 @@ pub(crate) fn run_native(
         mode,
         startup,
         experimental_lock,
+        retain_clipboard,
     );
     input.suspend();
     result
@@ -231,11 +233,13 @@ fn run_session(
     mode: NativeMode,
     startup: Option<&OsStr>,
     experimental_lock: bool,
+    retain_clipboard: bool,
 ) -> RunResult {
     let mut event_loop = EventLoop::<ViWm>::try_new()?;
     let display = Display::new()?;
     let mut state = ViWm::new(&mut event_loop, display, &session.seat());
     state.native_mode = Some(mode);
+    state.clipboard = retain_clipboard.then(Box::default);
     let output = Output::new(
         "native-smoke".into(),
         PhysicalProperties {

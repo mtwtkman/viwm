@@ -2,7 +2,7 @@
 set -euo pipefail
 binary=$(realpath "${1:-target/debug/viwm}")
 fixture=$(realpath "$(dirname "$0")/primary-fixture.py")
-xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp' bash -s -- "$binary" "$fixture" <<'INNER'
+xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp' bash -s -- "$binary" "$fixture" "${2:-primary}" <<'INNER'
 set -euo pipefail
 unset WAYLAND_DISPLAY WAYLAND_SOCKET
 export LIBGL_ALWAYS_SOFTWARE=1
@@ -37,7 +37,10 @@ export GDK_BACKEND=wayland GSK_RENDERER=cairo WAYLAND_DEBUG=client
 exec /usr/bin/python3 -u "$PRIMARY_FIXTURE" source > "$XDG_RUNTIME_DIR/client.log" 2>&1
 CLIENT
 chmod +x "$XDG_RUNTIME_DIR/client"
-"$1" -c "$XDG_RUNTIME_DIR/client" >"$XDG_RUNTIME_DIR/viwm.log" 2>&1 &
+mode=$3
+args=()
+if [[ $mode == retained ]]; then args+=(--retain-clipboard); fi
+"$1" "${args[@]}" -c "$XDG_RUNTIME_DIR/client" >"$XDG_RUNTIME_DIR/viwm.log" 2>&1 &
 pid=$!
 log=$XDG_RUNTIME_DIR/client.log
 wait_for() {
@@ -69,6 +72,34 @@ xdotool mousemove --window "$host" 110 50 click 1 key ctrl+a
 # The outgoing request only proves GTK queued a selection. Wait for the
 # compositor's actual offer on the source before moving keyboard focus.
 wait_for grep -Eq 'zwp_primary_selection_device_v1[@#][0-9]+\.selection\(zwp_primary_selection_offer_v1' "$log"
+if [[ $mode == retained || $mode == default ]]; then
+    xdotool key ctrl+c
+    wait_for grep -Eq 'wl_data_device[@#][0-9]+\.selection\(wl_data_offer_v1' "$log"
+    if [[ $mode == retained ]]; then
+        wait_for grep -Eq 'wl_data_source[@#][0-9]+\.send\(' "$log"
+    fi
+    # Verify live paste first, then let the original app disconnect.
+    xdotool mousemove --window "$host" 920 50 click 1
+    wait_for grep -Eq 'wl_data_device[@#][0-9]+\.selection\(wl_data_offer_v1' "$target"
+    xdotool key ctrl+v
+    wait_for grep -Fx 'PASTED' "$target"
+    xdotool key ctrl+a BackSpace
+    kill "$(cat "$XDG_RUNTIME_DIR/client.pid")"
+    width=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^WIDTH=//p')
+    wait_for grep -Eq "xdg_toplevel[@#][0-9]+\.configure\($width," "$target"
+    xdotool key ctrl+v
+    if [[ $mode == retained ]]; then
+        pasted_twice() { [[ $(grep -Fxc PASTED "$target") -eq 2 ]]; }
+        wait_for pasted_twice
+        printf 'Copied text survived its disconnected owner in opt-in clipboard mode.\n'
+    else
+        xdotool type default-marker
+        wait_for grep -Fx 'DEFAULT_MARKER' "$target"
+        [[ $(grep -Fxc PASTED "$target") -eq 1 ]]
+        printf 'Default clipboard did not preserve text beyond owner disconnect.\n'
+    fi
+    exit
+fi
 # First transfer keyboard focus, then middle-click in the other client's entry.
 xdotool mousemove --window "$host" 920 50
 wait_for grep -Eq 'wl_pointer[@#][0-9]+\.enter\(' "$target"

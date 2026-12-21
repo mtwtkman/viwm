@@ -24,10 +24,14 @@ def activate(application):
     if source:
         entry.set_text(token)
     else:
-        entry.connect(
-            "changed",
-            lambda widget: print("PASTED", flush=True) if widget.get_text() == token else None,
-        )
+        def report(widget):
+            value = widget.get_text()
+            if value == token:
+                print("PASTED", flush=True)
+            if value == "default-marker":
+                print("DEFAULT_MARKER", flush=True)
+
+        entry.connect("changed", report)
     window.set_focus(idle_target)
     window.present()
 
