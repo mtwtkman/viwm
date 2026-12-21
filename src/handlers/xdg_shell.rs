@@ -67,67 +67,7 @@ impl XdgShellHandler for ViWm {
         {
             return;
         }
-        let Some((index, window)) = self.window_on_tab(surface.wl_surface()) else {
-            return;
-        };
-        let window = window.clone();
-        let was_focused = self.desktop_return_focus().as_ref() == Some(surface.wl_surface());
-        let parent = surface.parent();
-        let page = &mut self.tabs[index];
-        let was_fullscreen = page.fullscreen.as_ref() == Some(surface.wl_surface());
-        let replacement = if index == self.active_tab && (was_focused || was_fullscreen) {
-            page.layout.close_neighbor(&window).cloned()
-        } else {
-            None
-        };
-        page.layout.remove(&window);
-        if was_fullscreen {
-            page.fullscreen = None;
-        }
-        if page.focus.as_ref() == Some(surface.wl_surface()) {
-            page.focus = None;
-        }
-        if index != self.active_tab {
-            return;
-        }
-        if was_focused {
-            self.dismiss_popup_grab(Clock::<Monotonic>::new().now().as_millis());
-        }
-        self.space.unmap_elem(&window);
-        self.retile();
-        if was_focused || was_fullscreen {
-            // A transient belongs to its parent, even when the final tile in
-            // the split tree belongs to an unrelated app.
-            let next = parent
-                .as_ref()
-                .and_then(|parent| self.window_on_tab(parent))
-                .filter(|(owner, window)| {
-                    *owner == index && self.space.element_location(window).is_some()
-                })
-                .map(|(_, window)| window)
-                .cloned()
-                .or(replacement)
-                .or_else(|| self.tab().layout.last().cloned());
-            let focus = next
-                .as_ref()
-                .and_then(|window| window.toplevel().map(|top| top.wl_surface().clone()));
-            if self.desktop_hidden {
-                // Store only the future desktop target, never focus it while locked.
-                self.session_lock.replace_return_focus(focus);
-                return;
-            }
-            if let Some(window) = next {
-                self.space.raise_element(&window, true);
-                if let Some(top) = window
-                    .toplevel()
-                    .filter(|top| top.is_initial_configure_sent())
-                {
-                    top.send_pending_configure();
-                }
-            }
-            self.set_window_focus(focus, SERIAL_COUNTER.next_serial());
-        }
-        self.refresh_pointer(Clock::<Monotonic>::new().now().as_millis());
+        self.remove_mapped_toplevel(&surface);
     }
 
     fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
@@ -258,7 +198,101 @@ fn remembered_window(page: &TabPage) -> Option<&Window> {
 }
 
 impl ViWm {
-    pub(crate) fn commit_pending_toplevel(&mut self, surface: &WlSurface) -> bool {
+    fn remove_mapped_toplevel(&mut self, surface: &ToplevelSurface) {
+        let Some((index, window)) = self.window_on_tab(surface.wl_surface()) else {
+            return;
+        };
+        let window = window.clone();
+        let was_focused = self.desktop_return_focus().as_ref() == Some(surface.wl_surface());
+        let parent = surface.parent();
+        let page = &mut self.tabs[index];
+        let was_fullscreen = page.fullscreen.as_ref() == Some(surface.wl_surface());
+        let replacement = if index == self.active_tab && (was_focused || was_fullscreen) {
+            page.layout.close_neighbor(&window).cloned()
+        } else {
+            None
+        };
+        page.layout.remove(&window);
+        if was_fullscreen {
+            page.fullscreen = None;
+        }
+        if page.focus.as_ref() == Some(surface.wl_surface()) {
+            page.focus = None;
+        }
+        if index != self.active_tab {
+            return;
+        }
+        if was_focused {
+            self.dismiss_popup_grab(Clock::<Monotonic>::new().now().as_millis());
+        }
+        self.space.unmap_elem(&window);
+        self.retile();
+        if was_focused || was_fullscreen {
+            // A transient belongs to its parent, even when the final tile in
+            // the split tree belongs to an unrelated app.
+            let next = parent
+                .as_ref()
+                .and_then(|parent| self.window_on_tab(parent))
+                .filter(|(owner, window)| {
+                    *owner == index && self.space.element_location(window).is_some()
+                })
+                .map(|(_, window)| window)
+                .cloned()
+                .or(replacement)
+                .or_else(|| self.tab().layout.last().cloned());
+            let focus = next
+                .as_ref()
+                .and_then(|window| window.toplevel().map(|top| top.wl_surface().clone()));
+            if self.desktop_hidden {
+                // Store only the future desktop target, never focus it while locked.
+                self.session_lock.replace_return_focus(focus);
+                return;
+            }
+            if let Some(window) = next {
+                self.space.raise_element(&window, true);
+                if let Some(top) = window
+                    .toplevel()
+                    .filter(|top| top.is_initial_configure_sent())
+                {
+                    top.send_pending_configure();
+                }
+            }
+            self.set_window_focus(focus, SERIAL_COUNTER.next_serial());
+        }
+        self.refresh_pointer(Clock::<Monotonic>::new().now().as_millis());
+    }
+
+    pub(crate) fn commit_toplevel(&mut self, root: &WlSurface, is_root_commit: bool) {
+        if is_root_commit && self.commit_pending_toplevel(root) {
+            return;
+        }
+        let Some((_, window)) = self.window_on_tab(root) else {
+            return;
+        };
+        let buffer_removed = is_root_commit
+            && with_renderer_surface_state(root, |state| state.buffer().is_none()).unwrap_or(false);
+        if buffer_removed {
+            // A null buffer unmaps the window, not its XDG role. Keep it
+            // pending so a subsequent initial configure/attach can map it again.
+            let window = window.clone();
+            let top = window.toplevel().unwrap().clone();
+            self.remove_mapped_toplevel(&top);
+            if top.is_initial_configure_sent() {
+                top.reset_initial_configure_sent();
+            }
+            self.pending_toplevels.insert(
+                root.clone(),
+                PendingToplevel {
+                    window,
+                    fullscreen: false,
+                },
+            );
+        } else {
+            window.on_commit();
+        }
+    }
+
+    fn commit_pending_toplevel(&mut self, surface: &WlSurface) -> bool {
         let Some(pending) = self.pending_toplevels.get(surface) else {
             return false;
         };
