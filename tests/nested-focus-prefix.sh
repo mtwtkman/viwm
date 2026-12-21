@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+set -euo pipefail
+binary=$(realpath "${1:-target/debug/viwm}")
+xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp' bash -s -- "$binary" <<'INNER'
+set -euo pipefail
+unset WAYLAND_DISPLAY WAYLAND_SOCKET
+export LIBGL_ALWAYS_SOFTWARE=1
+export XDG_RUNTIME_DIR
+XDG_RUNTIME_DIR=$(mktemp -d)
+pid= second=
+cleanup() {
+    local result=$?
+    for child in "$second" "$pid"; do
+        [[ -z $child ]] || kill "$child" 2>/dev/null || :
+        [[ -z $child ]] || wait "$child" 2>/dev/null || :
+    done
+    if [[ -r $XDG_RUNTIME_DIR/client.pid ]]; then
+        kill "$(cat "$XDG_RUNTIME_DIR/client.pid")" 2>/dev/null || :
+    fi
+    if (( result != 0 )); then tail -n 90 "$XDG_RUNTIME_DIR/"*.log >&2 || :; fi
+    rm -rf -- "$XDG_RUNTIME_DIR"
+}
+trap cleanup EXIT
+cat >"$XDG_RUNTIME_DIR/client" <<'CLIENT'
+#!/bin/sh
+echo "$$" > "$XDG_RUNTIME_DIR/client.pid"
+printf '%s\n' "$WAYLAND_DISPLAY" > "$XDG_RUNTIME_DIR/socket"
+exec stdbuf -oL wev > "$XDG_RUNTIME_DIR/first.log" 2>&1
+CLIENT
+chmod +x "$XDG_RUNTIME_DIR/client"
+"$1" -c "$XDG_RUNTIME_DIR/client" >"$XDG_RUNTIME_DIR/viwm.log" 2>&1 &
+pid=$!
+wait_for() {
+    local attempt
+    for ((attempt=0; attempt<100; ++attempt)); do
+        if "$@"; then return 0; fi
+        kill -0 "$pid" 2>/dev/null || break
+        sleep .1
+    done
+    printf 'Timed out waiting for: %s\n' "$*" >&2
+    return 1
+}
+host_ready() {
+    local ids
+    ids=$(xdotool search --onlyvisible --pid "$pid" 2>/dev/null) || return 1
+    host=${ids%%$'\n'*}
+    [[ -n $host ]]
+}
+wait_for host_ready
+xdotool windowfocus --sync "$host"
+first=$XDG_RUNTIME_DIR/first.log
+right=$XDG_RUNTIME_DIR/second.log
+wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+enter:' "$first"
+WAYLAND_DISPLAY=$(cat "$XDG_RUNTIME_DIR/socket") stdbuf -oL wev >"$right" 2>&1 &
+second=$!
+wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+enter:' "$right"
+
+# No mode switches: the next ordinary letter must be delivered to the new tile.
+xdotool key Super_L+w h a
+wait_for grep -Fq "utf8: 'a'" "$first"
+xdotool key Super_L+w l b
+wait_for grep -Fq "utf8: 'b'" "$right"
+if grep -Eq 'wl_keyboard[^]]*\][[:space:]]+key:.*key: (25|43|46); state:' "$first" "$right"; then
+    echo 'A chord press or release leaked to a client.' >&2
+    exit 1
+fi
+
+# Escape, an unrelated key, and expiry must all leave h as ordinary input.
+h_count() {
+    [[ $(grep -Fc "utf8: 'h'" "$right" || :) -ge $1 ]]
+}
+xdotool key Super_L+w Escape h
+wait_for h_count 1
+xdotool key Super_L+w x h
+wait_for grep -Fq "utf8: 'x'" "$right"
+wait_for h_count 2
+xdotool key Super_L+w
+sleep 1.7
+xdotool key h
+wait_for h_count 3
+if grep -Fq "utf8: 'h'" "$first"; then
+    echo 'A cancelled or expired chord moved focus.' >&2
+    exit 1
+fi
+printf 'Super+w moved focus without changing Insert mode; the chord, cancellation and expiry route keys correctly.\n'
+INNER

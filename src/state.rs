@@ -59,6 +59,7 @@ pub struct ViWm {
     pub(crate) native_action: Option<NativeKeyAction>,
     pub(crate) input_mode: InputMode,
     pub(crate) modal_sequence: ModalSequence,
+    pub(crate) focus_prefix_started: Option<u32>,
     pub(crate) intercepted_keys: HashSet<Keycode>,
 
     // Smithay State
@@ -162,6 +163,7 @@ impl ViWm {
             native_action: None,
             input_mode: InputMode::default(),
             modal_sequence: ModalSequence::default(),
+            focus_prefix_started: None,
             intercepted_keys: HashSet::new(),
             socket_name,
 
