@@ -211,8 +211,8 @@ if [[ $override == s ]]; then check_split_gap x; else check_split_gap y; fi
 xdotool key Super_L+Escape f
 wait_for has_size "$test_dir/wev2.log" "$width $host_height"
 wait_for python3 "$pixel_helper" "$window" toolbar-hidden
-xdotool mousemove --window "$window" 30 12 click 1 key i k
-wait_for grep -Fq "utf8: 'k'" "$test_dir/wev2.log"
+xdotool mousemove --window "$window" 30 12 click 1 key i o
+wait_for grep -Fq "utf8: 'o'" "$test_dir/wev2.log"
 xdotool key Super_L+Escape t
 wait_for python3 "$pixel_helper" "$window" 314533 no-title
 xdotool key g Shift_L+t
@@ -222,7 +222,7 @@ wait_for has_size "$test_dir/wev.log" "$first_size"
 wait_for has_size "$test_dir/wev2.log" "$second_size"
 wait_for python3 "$pixel_helper" "$window" 202b43 title
 xdotool key Super_L+Escape g t Shift_L+t i
-if seen "utf8: 'k'"; then
+if seen "utf8: 'o'"; then
     printf 'Fullscreen input went to a hidden window.\n' >&2
     exit 1
 fi
