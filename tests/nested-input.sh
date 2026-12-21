@@ -132,22 +132,22 @@ read -r width height < <(latest_size "$test_dir/wev.log")
 host_height=$(xdotool getwindowgeometry --shell "$window" | sed -n 's/^HEIGHT=//p')
 (( height == host_height - 24 ))
 if (( width >= height )); then
-    first_size="$((width / 2)) $height"
+    first_size="$((width / 2 - 1)) $height"
     second_size="$((width - width / 2)) $height"
     previous=h
     next=l
     override=s
-    forced_first="$width $((height / 2))"
+    forced_first="$width $((height / 2 - 1))"
     forced_second="$width $((height - height / 2))"
     first_point=("$((width / 4))" "$((height / 2))")
     second_point=("$((width * 3 / 4))" "$((height / 2))")
 else
-    first_size="$width $((height / 2))"
+    first_size="$width $((height / 2 - 1))"
     second_size="$width $((height - height / 2))"
     previous=k
     next=j
     override=v
-    forced_first="$((width / 2)) $height"
+    forced_first="$((width / 2 - 1)) $height"
     forced_second="$((width - width / 2)) $height"
     first_point=("$((width / 2))" "$((height / 4))")
     second_point=("$((width / 2))" "$((height * 3 / 4))")
@@ -169,12 +169,12 @@ check_resize() {
     if [[ $axis == x ]]; then
         forward=l
         backward=h
-        grown_first="$((width * 55 / 100)) $height"
+        grown_first="$((width * 55 / 100 - 1)) $height"
         shrunk_second="$((width - width * 55 / 100)) $height"
     else
         forward=j
         backward=k
-        grown_first="$width $((height * 55 / 100))"
+        grown_first="$width $((height * 55 / 100 - 1))"
         shrunk_second="$width $((height - height * 55 / 100))"
     fi
 
@@ -196,6 +196,15 @@ check_resize() {
 start_second
 wait_for has_size "$test_dir/wev.log" "$first_size"
 wait_for has_size "$test_dir/wev2.log" "$second_size"
+
+check_split_gap() {
+    if [[ $1 == x ]]; then
+        wait_for python3 "$pixel_helper" "$window" split-x "$((width / 2 - 1))" "$((24 + height / 2))"
+    else
+        wait_for python3 "$pixel_helper" "$window" split-y "$((width / 2))" "$((24 + height / 2 - 1))"
+    fi
+}
+if [[ $override == s ]]; then check_split_gap x; else check_split_gap y; fi
 
 # The new client is initially focused. Prove that modal movement changes the
 # receiver and that the mode/control key presses and releases do not leak.
@@ -241,6 +250,8 @@ fi
 start_second
 wait_for has_size "$test_dir/wev.log" "$forced_first"
 wait_for has_size "$test_dir/wev2.log" "$forced_second"
+if [[ $override == v ]]; then check_split_gap x; else check_split_gap y; fi
+printf 'Both split axes show exactly one pixel of background between tiles.\n'
 if [[ $override == v ]]; then
     check_resize x "$forced_first" "$forced_second" m
 else

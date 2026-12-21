@@ -21,7 +21,7 @@ use smithay::{
 };
 
 use crate::{
-    layout::{neighbor, Direction, TileRect},
+    layout::{inset_internal_edges, neighbor, Direction, TileRect},
     state::TabPage,
     ViWm,
 };
@@ -430,6 +430,7 @@ impl ViWm {
             return;
         };
         for (window, tile) in self.tab().layout.placements(bounds) {
+            let tile = inset_internal_edges(tile, bounds);
             if self.space.element_location(&window) != Some(tile.loc) {
                 self.space.map_element(window.clone(), tile.loc, false);
             }
