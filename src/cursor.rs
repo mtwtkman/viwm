@@ -65,13 +65,14 @@ impl CursorRenderer {
             None,
             Kind::Cursor,
         )?;
-        Ok(vec![DesktopOverlay::DefaultCursor(element)])
+        Ok(vec![DesktopOverlay::Memory(element)])
     }
 }
 
 fn arrow_buffer() -> MemoryRenderBuffer {
     let area = Rectangle::from_size((ARROW[0].len() as i32, ARROW.len() as i32).into());
-    let buffer = MemoryRenderBuffer::new(Fourcc::Abgr8888, area.size, 1, Transform::Normal, None);
+    let mut buffer =
+        MemoryRenderBuffer::new(Fourcc::Abgr8888, area.size, 1, Transform::Normal, None);
     buffer
         .render()
         .draw::<_, std::convert::Infallible>(|pixels| {

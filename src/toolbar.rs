@@ -91,10 +91,9 @@ pub(crate) fn height(output_height: i32) -> i32 {
 
 smithay::backend::renderer::element::render_elements! {
     pub(crate) DesktopOverlay<R> where R: ImportMem + ImportAll;
-    Toolbar=MemoryRenderBufferRenderElement<R>,
+    Memory=MemoryRenderBufferRenderElement<R>,
     Cursor=SolidColorRenderElement,
     ClientCursor=WaylandSurfaceRenderElement<R>,
-    DefaultCursor=MemoryRenderBufferRenderElement<R>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -489,7 +489,7 @@ fn run_session(
                         cursor.elements(&mut device.renderer, &state)?
                     };
                     let bar = toolbar.element(&mut device.renderer, size.w, size.h, &state)?;
-                    overlays.extend(bar.map(DesktopOverlay::Toolbar));
+                    overlays.extend(bar.map(DesktopOverlay::Memory));
                     smithay::desktop::space::render_output(
                         &output,
                         &mut device.renderer,
