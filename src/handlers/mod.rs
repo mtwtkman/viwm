@@ -40,6 +40,7 @@ impl SeatHandler for ViWm {
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        self.focus_prefix_started = None;
         self.refresh_focused_title(focused);
         let dh = &self.display_handle;
         let client = focused

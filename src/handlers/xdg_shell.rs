@@ -332,6 +332,7 @@ impl ViWm {
         if keyboard.current_focus() != focus {
             // A pending command must not follow a click or newly opened window.
             self.modal_sequence = Default::default();
+            self.focus_prefix_started = None;
             self.popup_input.clear();
         }
         let clearing = focus.is_none();

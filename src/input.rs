@@ -148,6 +148,44 @@ impl ModalSequence {
     }
 }
 
+fn window_direction(symbol: Keysym) -> Option<Direction> {
+    match symbol.raw() {
+        keysyms::KEY_h => Some(Direction::Left),
+        keysyms::KEY_j => Some(Direction::Down),
+        keysyms::KEY_k => Some(Direction::Up),
+        keysyms::KEY_l => Some(Direction::Right),
+        _ => None,
+    }
+}
+
+// Expire lazily on the next key, so starting a chord needs no timer or redraw.
+const FOCUS_PREFIX_MS: u32 = 1500;
+
+fn focus_prefix_action(
+    started: &mut Option<u32>,
+    raw: Keysym,
+    modified: Keysym,
+    logo: bool,
+    unmodified: bool,
+    time: u32,
+) -> Option<KeyboardAction> {
+    if logo && unmodified && raw.raw() == keysyms::KEY_w {
+        *started = Some(time);
+        return Some(KeyboardAction::Swallow);
+    }
+    if modified.is_modifier_key() {
+        return None;
+    }
+    let start = started.take()?;
+    if time.wrapping_sub(start) >= FOCUS_PREFIX_MS || !unmodified {
+        return None;
+    }
+    if !logo && modified.raw() == keysyms::KEY_Escape {
+        return Some(KeyboardAction::Swallow);
+    }
+    window_direction(raw).map(KeyboardAction::Focus)
+}
+
 fn modal_action(
     mode: InputMode,
     symbol: Keysym,
@@ -163,14 +201,7 @@ fn modal_action(
         return None;
     }
     if !logo && !alt {
-        let direction = match symbol.raw() {
-            keysyms::KEY_h => Some(Direction::Left),
-            keysyms::KEY_j => Some(Direction::Down),
-            keysyms::KEY_k => Some(Direction::Up),
-            keysyms::KEY_l => Some(Direction::Right),
-            _ => None,
-        };
-        if let Some(direction) = direction {
+        if let Some(direction) = window_direction(symbol) {
             return Some(match (ctrl, shift) {
                 (false, false) => KeyboardAction::Focus(direction),
                 (false, true) => KeyboardAction::Move(direction),
@@ -350,22 +381,38 @@ impl ViWm {
                     None
                 };
                 let action = action.or_else(|| {
-                    if state.launcher_focus.is_some() {
-                        return None;
-                    }
-                    if state
-                        .popup_grab
-                        .as_ref()
-                        .is_some_and(|grab| !grab.has_ended())
+                    if state.launcher_focus.is_some()
+                        || state
+                            .popup_grab
+                            .as_ref()
+                            .is_some_and(|grab| !grab.has_ended())
                     {
+                        state.focus_prefix_started = None;
                         return None;
                     }
-                    if state.input_mode == InputMode::Insert && !modifiers.logo {
+                    if state.input_mode == InputMode::Insert
+                        && !modifiers.logo
+                        && state.focus_prefix_started.is_none()
+                    {
                         return None;
                     }
                     let symbol = key
                         .raw_latin_sym_or_raw_current_sym()
                         .unwrap_or_else(|| key.modified_sym());
+                    if let Some(action) = focus_prefix_action(
+                        &mut state.focus_prefix_started,
+                        symbol,
+                        key.modified_sym(),
+                        modifiers.logo,
+                        !(modifiers.ctrl || modifiers.alt || modifiers.shift),
+                        time,
+                    ) {
+                        state.modal_sequence = ModalSequence::Idle;
+                        return Some(action);
+                    }
+                    if state.input_mode == InputMode::Insert && !modifiers.logo {
+                        return None;
+                    }
                     if state.input_mode == InputMode::Normal {
                         if let Some(action) = state.modal_sequence.handle(
                             symbol,
@@ -427,6 +474,7 @@ impl ViWm {
             KeyboardAction::LaunchFuzzel => crate::startup::launch_fuzzel(self),
             KeyboardAction::ToggleFullscreen => self.toggle_fullscreen(time),
             KeyboardAction::Native(action) => {
+                self.focus_prefix_started = None;
                 self.modal_sequence = ModalSequence::Idle;
                 if action == NativeKeyAction::Quit || self.native_action.is_none() {
                     self.native_action = Some(action);
@@ -469,6 +517,7 @@ impl ViWm {
     }
 
     pub(crate) fn release_pressed_keys(&mut self, time: u32) {
+        self.focus_prefix_started = None;
         self.modal_sequence = ModalSequence::Idle;
         self.dismiss_popup_grab(time);
         if let Some(keyboard) = self.seat.get_keyboard() {
@@ -579,6 +628,9 @@ impl ViWm {
                 let button = event.button_code();
 
                 let button_state = event.state();
+                if button_state == ButtonState::Pressed {
+                    self.focus_prefix_started = None;
+                }
 
                 if ButtonState::Pressed == button_state
                     && !pointer.is_grabbed()
@@ -807,6 +859,41 @@ mod tests {
         }
         assert_eq!(key(keysyms::KEY_Return), Some(KeyboardAction::LaunchFuzzel));
         assert_eq!(key(keysyms::KEY_Return), None);
+    }
+
+    #[test]
+    fn focus_prefix_is_one_shot_and_expires_without_a_timer() {
+        use super::{focus_prefix_action, Direction, KeyboardAction, FOCUS_PREFIX_MS};
+        let mut started = None;
+        let mut key = |sym: u32, logo, unmodified, time| {
+            focus_prefix_action(&mut started, sym.into(), sym.into(), logo, unmodified, time)
+        };
+        assert_eq!(key(keysyms::KEY_w, false, true, 0), None);
+        assert_eq!(
+            key(keysyms::KEY_w, true, true, 1),
+            Some(KeyboardAction::Swallow)
+        );
+        assert_eq!(
+            key(keysyms::KEY_l, false, true, 10),
+            Some(KeyboardAction::Focus(Direction::Right))
+        );
+        assert_eq!(key(keysyms::KEY_h, false, true, 11), None);
+        key(keysyms::KEY_w, true, true, 12);
+        assert_eq!(
+            key(keysyms::KEY_Escape, false, true, 13),
+            Some(KeyboardAction::Swallow)
+        );
+        assert_eq!(key(keysyms::KEY_h, false, true, 14), None);
+        key(keysyms::KEY_w, true, true, 15);
+        assert_eq!(key(keysyms::KEY_x, false, true, 16), None);
+        assert_eq!(key(keysyms::KEY_h, false, true, 17), None);
+        key(keysyms::KEY_w, true, true, 18);
+        assert_eq!(key(keysyms::KEY_h, false, true, 18 + FOCUS_PREFIX_MS), None);
+        key(keysyms::KEY_w, true, true, u32::MAX);
+        assert_eq!(
+            key(keysyms::KEY_h, true, true, 2),
+            Some(KeyboardAction::Focus(Direction::Left))
+        );
     }
 
     #[test]
