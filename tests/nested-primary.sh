@@ -21,7 +21,9 @@ cleanup() {
         kill "$(cat "$XDG_RUNTIME_DIR/client.pid")" 2>/dev/null || :
     fi
     if (( result != 0 )); then
-        tail -n 70 "$XDG_RUNTIME_DIR/client.log" "$XDG_RUNTIME_DIR/target.log" "$XDG_RUNTIME_DIR/viwm.log" >&2 || :
+        grep -En 'primary_selection|wl_(keyboard|pointer).*\.(enter|leave|key|button)\(|SELECTED|PASTED' \
+            "$XDG_RUNTIME_DIR/client.log" "$XDG_RUNTIME_DIR/target.log" >&2 || :
+        tail -n 35 "$XDG_RUNTIME_DIR/viwm.log" >&2 || :
     fi
     rm -rf -- "$XDG_RUNTIME_DIR"
 }
@@ -64,9 +66,12 @@ other_pid=$!
 target=$XDG_RUNTIME_DIR/target.log
 wait_for grep -Eq 'wl_surface[@#][0-9]+\.attach\(wl_buffer[@#][0-9]+' "$target"
 xdotool mousemove --window "$host" 110 50 click 1 key ctrl+a
+wait_for grep -Fxq SELECTED "$log"
 wait_for grep -Eq -- ' -> zwp_primary_selection_device_v1[@#][0-9]+\.set_selection\(zwp_primary_selection_source_v1' "$log"
 # First transfer keyboard focus, then middle-click in the other client's entry.
-xdotool mousemove --window "$host" 920 50 click 1
+xdotool mousemove --window "$host" 920 50
+wait_for grep -Eq 'wl_pointer[@#][0-9]+\.enter\(' "$target"
+xdotool click 1
 wait_for grep -Eq 'zwp_primary_selection_device_v1[@#][0-9]+\.selection\(zwp_primary_selection_offer_v1' "$target"
 xdotool click 2
 wait_for grep -Fx 'PASTED' "$target"
