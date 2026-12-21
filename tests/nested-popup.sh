@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -euo pipefail
+binary=$(realpath "${1:-target/debug/viwm}")
+fixture=$(realpath "$(dirname "$0")/popup-fixture.py")
+xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp' bash -s -- "$binary" "$fixture" <<'INNER'
+set -euo pipefail
+unset WAYLAND_DISPLAY WAYLAND_SOCKET
+export LIBGL_ALWAYS_SOFTWARE=1
+export XDG_RUNTIME_DIR
+XDG_RUNTIME_DIR=$(mktemp -d)
+export POPUP_FIXTURE=$2
+pid=
+cleanup() {
+    local result=$?
+    [[ -z $pid ]] || kill "$pid" 2>/dev/null || :
+    [[ -z $pid ]] || wait "$pid" 2>/dev/null || :
+    if [[ -r $XDG_RUNTIME_DIR/client.pid ]]; then
+        kill "$(cat "$XDG_RUNTIME_DIR/client.pid")" 2>/dev/null || :
+    fi
+    if (( result != 0 )); then
+        tail -n 100 "$XDG_RUNTIME_DIR/client.log" "$XDG_RUNTIME_DIR/viwm.log" >&2 || :
+    fi
+    rm -rf -- "$XDG_RUNTIME_DIR"
+}
+trap cleanup EXIT
+cat >"$XDG_RUNTIME_DIR/client" <<'CLIENT'
+#!/bin/sh
+echo "$$" > "$XDG_RUNTIME_DIR/client.pid"
+unset DISPLAY
+export GDK_BACKEND=wayland GSK_RENDERER=cairo WAYLAND_DEBUG=client
+exec /usr/bin/python3 -u "$POPUP_FIXTURE" > "$XDG_RUNTIME_DIR/client.log" 2>&1
+CLIENT
+chmod +x "$XDG_RUNTIME_DIR/client"
+"$1" -c "$XDG_RUNTIME_DIR/client" >"$XDG_RUNTIME_DIR/viwm.log" 2>&1 &
+pid=$!
+log=$XDG_RUNTIME_DIR/client.log
+wait_for() {
+    local attempt
+    for ((attempt=0; attempt<100; ++attempt)); do
+        if "$@"; then return 0; fi
+        kill -0 "$pid" 2>/dev/null || break
+        sleep .1
+    done
+    printf 'Timed out waiting for: %s\n' "$*" >&2
+    return 1
+}
+host_ready() {
+    local ids
+    ids=$(xdotool search --onlyvisible --pid "$pid" 2>/dev/null) || return 1
+    host=${ids%%$'\n'*}
+    [[ -n $host ]]
+}
+count_matches() {
+    [[ $(grep -Ec "$1" "$log" || :) -ge $2 ]]
+}
+wait_for host_ready
+xdotool windowfocus --sync "$host"
+wait_for grep -Eq 'wl_surface[@#][0-9]+\.attach\(wl_buffer[@#][0-9]+' "$log"
+xdotool mousemove --window "$host" 95 125 click 1
+wait_for count_matches 'xdg_popup[@#][0-9]+\.grab\(' 1
+wait_for count_matches 'xdg_popup[@#][0-9]+\.configure\(' 1
+read -r px py pw ph < <(sed -nE 's/.*xdg_popup[@#][0-9]+\.configure\((-?[0-9]+), (-?[0-9]+), ([0-9]+), ([0-9]+)\).*/\1 \2 \3 \4/p' "$log" | tail -n1)
+xdotool mousemove --window "$host" "$((px+pw/2))" "$((24+py+ph/2))" click 1
+wait_for count_matches 'SELECTED' 1
+wait_for count_matches 'CLOSED' 1
+xdotool mousemove --window "$host" 95 125 click 1
+wait_for count_matches 'xdg_popup[@#][0-9]+\.grab\(' 2
+wait_for count_matches 'xdg_popup[@#][0-9]+\.configure\(' 2
+xdotool key Escape
+wait_for count_matches 'CLOSED' 2
+xdotool mousemove --window "$host" 95 125 click 1
+wait_for count_matches 'xdg_popup[@#][0-9]+\.grab\(' 3
+wait_for count_matches 'xdg_popup[@#][0-9]+\.configure\(' 3
+xdotool mousemove --window "$host" 500 300 click 1
+wait_for count_matches 'CLOSED' 3
+printf 'GTK menu accepted pointer selection and dismissed on Escape and an outside click.\n'
+INNER

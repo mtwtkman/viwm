@@ -347,6 +347,13 @@ impl ViWm {
                     None
                 };
                 let action = action.or_else(|| {
+                    if state
+                        .popup_grab
+                        .as_ref()
+                        .is_some_and(|grab| !grab.has_ended())
+                    {
+                        return None;
+                    }
                     if state.input_mode == InputMode::Insert && !modifiers.logo {
                         return None;
                     }
@@ -381,6 +388,9 @@ impl ViWm {
             });
         let action = match result {
             FilterResult::Forward => {
+                if let Some(focus) = keyboard.current_focus() {
+                    self.record_popup_input(serial, &focus);
+                }
                 keyboard.input_forward(self, code, key_state, serial, time, modifiers_changed);
                 return;
             }
@@ -448,12 +458,14 @@ impl ViWm {
 
     pub(crate) fn release_pressed_keys(&mut self, time: u32) {
         self.modal_sequence = ModalSequence::Idle;
+        self.dismiss_popup_grab(time);
         if let Some(keyboard) = self.seat.get_keyboard() {
             for code in keyboard.pressed_keys() {
                 self.keyboard_event(code, KeyState::Released, SERIAL_COUNTER.next_serial(), time);
             }
         }
         self.intercepted_keys.clear();
+        self.popup_input.clear();
     }
 
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
@@ -579,6 +591,9 @@ impl ViWm {
                     }
                 };
 
+                if let Some(focus) = pointer.current_focus() {
+                    self.record_popup_input(serial, &focus);
+                }
                 pointer.button(
                     self,
                     &ButtonEvent {

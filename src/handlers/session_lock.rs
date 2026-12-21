@@ -163,7 +163,12 @@ impl SessionLockHandler for ViWm {
         if self.desktop_hidden || self.space.outputs().next().is_none() {
             return;
         }
-        let previous_focus = self.seat.get_keyboard().unwrap().current_focus();
+        let previous_focus = self
+            .seat
+            .get_keyboard()
+            .unwrap()
+            .current_focus()
+            .map(|surface| self.popup_window_root(&surface));
         self.hide_desktop(
             SERIAL_COUNTER.next_serial(),
             Clock::<Monotonic>::new().now().as_millis(),

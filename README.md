@@ -70,6 +70,14 @@ It verifies that foot maps after negotiating server-side decoration even when
 requesting client-side decoration.
 It does not exercise native libinput/DRM, the native quit key, or display-state restoration.
 
+## Application pop-up menus
+
+Wayland application menus can use pointer and keyboard input while they are
+open. Click an item, press Escape, or click outside to dismiss the menu.
+The nested suite exercises a real GTK 4 menu in a private Xvfb display; run
+`bash tests/nested-popup.sh ./target/debug/viwm` with GTK 4 introspection and
+PyGObject installed.
+
 ## Native seat probe
 
 From a local TTY with a working libseat provider, run:
