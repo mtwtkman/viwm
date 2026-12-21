@@ -19,13 +19,28 @@ use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 pub use state::ViWm;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "--version") {
+        args.next();
+        if args.next().is_some() {
+            return Err(
+                io::Error::new(io::ErrorKind::InvalidInput, "Usage: viwm --version").into(),
+            );
+        }
+        let version = concat!("viwm ", env!("CARGO_PKG_VERSION"));
+        match option_env!("VIWM_BUILD_REVISION") {
+            Some(revision) => println!("{version} ({revision})"),
+            None => println!("{version}"),
+        }
+        return Ok(());
+    }
+
     if let Ok(env_filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
         tracing_subscriber::fmt().with_env_filter(env_filter).init();
     } else {
         tracing_subscriber::fmt().init();
     }
 
-    let mut args = std::env::args_os().skip(1).peekable();
     let first = args.peek();
     match first.and_then(|arg| arg.to_str()) {
         Some("--native-probe") => return native::probe(),

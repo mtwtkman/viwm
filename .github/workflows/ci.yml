@@ -19,6 +19,17 @@ jobs:
       - run: cargo +stable fmt --check
       - if: github.ref != 'refs/heads/main'
         run: cargo +stable build
+      - name: Check the version command without a display or seat
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          version=$(env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR ./target/debug/viwm --version)
+          [[ "$version" == "viwm "* ]]
+          [[ "$version" != *$'\n'* ]]
+          printf '%s\n' "$version"
+          if ./target/debug/viwm --version --native >/dev/null 2>&1; then
+            exit 1
+          fi
       - name: Install nested input test tools
         if: github.event_name == 'pull_request'
         run: sudo apt-get install -y libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool wev foot fuzzel swayidle swaylock wayland-protocols python3-gi gir1.2-gtk-4.0
