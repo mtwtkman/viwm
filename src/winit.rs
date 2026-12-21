@@ -11,6 +11,7 @@ use smithay::{
 };
 
 use crate::{
+    cursor::CursorRenderer,
     toolbar::{DesktopOverlay, Toolbar},
     ViWm,
 };
@@ -48,7 +49,8 @@ pub fn init_winit(
 
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
     let mut toolbar = Toolbar::default();
-    let mut host_cursor_visible = true;
+    let mut cursor = CursorRenderer::default();
+    backend.window().set_cursor_visible(false);
 
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
 
@@ -76,7 +78,6 @@ pub fn init_winit(
                     let damage = Rectangle::from_size(size);
 
                     let mut lock_frame = None;
-                    let mut show_host_cursor = false;
                     {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
                         if state.desktop_hidden {
@@ -93,11 +94,9 @@ pub fn init_winit(
                                 .unwrap();
                             lock_frame = frame;
                         } else {
-                            let mut overlays = state.cursor_elements(renderer);
-                            show_host_cursor =
-                                overlays.is_empty() && !state.cursor_client_controlled();
+                            let mut overlays = cursor.elements(renderer, state).unwrap();
                             let bar = toolbar.element(renderer, size.w, size.h, state).unwrap();
-                            overlays.extend(bar.map(DesktopOverlay::Toolbar));
+                            overlays.extend(bar.map(DesktopOverlay::Memory));
                             smithay::desktop::space::render_output(
                                 &output,
                                 renderer,
@@ -111,10 +110,6 @@ pub fn init_winit(
                             )
                             .unwrap();
                         }
-                    }
-                    if host_cursor_visible != show_host_cursor {
-                        backend.window().set_cursor_visible(show_host_cursor);
-                        host_cursor_visible = show_host_cursor;
                     }
                     backend.submit(Some(&[damage])).unwrap();
                     if let Some(frame) = lock_frame {

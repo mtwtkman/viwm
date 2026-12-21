@@ -90,9 +90,10 @@ selection, independently of clipboard copy/paste. The nested check
 ## Pointer cursors
 
 The nested and persistent native sessions display cursor images supplied by
-Wayland apps and honor requests to hide the pointer. Native mode uses a yellow
-marker when the app has not provided an image. Native smoke mode always uses
-the marker. The client cursor does not render above the lock screen.
+Wayland apps and honor requests to hide the pointer. A small built-in arrow
+covers areas such as the toolbar, where no app supplies a cursor. Native
+smoke mode still uses the yellow diagnostic marker. No desktop cursor renders
+above the lock screen.
 
 ## Application launcher
 
