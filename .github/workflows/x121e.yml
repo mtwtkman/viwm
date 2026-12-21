@@ -50,7 +50,7 @@ jobs:
           export CFLAGS='-march=x86-64'
           export CARGO_PROFILE_RELEASE_STRIP=symbols
           mkdir /tmp/build /tmp/package
-          cp -a /source/Cargo.toml /source/src /source/README.md /source/LICENSE-SMITHAY /tmp/build/
+          cp -a /source/Cargo.toml /source/src /source/README.md /source/LICENSE-SMITHAY /source/licenses /tmp/build/
           if [ -f /source/Cargo.lock ]; then cp /source/Cargo.lock /tmp/build/; fi
           cd /tmp/build
           if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
@@ -59,7 +59,7 @@ jobs:
           mkdir "$ARCHIVE_NAME"
           cd "$ARCHIVE_NAME"
           install -m755 /tmp/build/target/release/viwm ./viwm
-          cp /tmp/build/Cargo.lock /tmp/build/README.md /tmp/build/LICENSE-SMITHAY .
+          cp -a /tmp/build/Cargo.lock /tmp/build/README.md /tmp/build/LICENSE-SMITHAY /tmp/build/licenses .
           sha256sum viwm > SHA256SUMS
           {
             printf 'source=%s\nbaseline=x86-64\nbuilder=Debian 13 (trixie)\n' "$SOURCE_SHA"

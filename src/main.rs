@@ -2,6 +2,7 @@
 
 mod handlers;
 
+mod icons;
 mod input;
 mod layout;
 mod native;

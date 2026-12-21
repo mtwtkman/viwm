@@ -17,7 +17,12 @@ use smithay::{
     utils::{Rectangle, Transform},
 };
 
-use crate::{input::InputMode, power::Battery, ViWm};
+use crate::{
+    icons::{BATTERY_CHARGING, BATTERY_ICON_SIZE, BATTERY_OUTLINE},
+    input::InputMode,
+    power::Battery,
+    ViWm,
+};
 
 const HEIGHT: i32 = 24;
 const CLOCK_MIN_WIDTH: i32 = 256;
@@ -145,12 +150,12 @@ impl Status {
         self.paint_text(pixels, 8, &self.label(title));
     }
 
-    fn paint_clock(
+    fn paint_right_rail(
         self,
         pixels: &mut [u8],
         clock: &str,
         date: &str,
-        battery: &str,
+        battery: Option<Battery>,
     ) -> Rectangle<i32, smithay::utils::Buffer> {
         let strip = self.right_rail();
         let start = self.width - strip;
@@ -163,10 +168,32 @@ impl Status {
         if strip > CLOCK_STRIP {
             self.paint_text(pixels, (self.width - 2 * CLOCK_STRIP) as usize, date);
         }
-        if self.has_battery {
-            self.paint_text(pixels, start as usize, battery);
+        if let Some(battery) = battery {
+            let mask = if battery.is_charging() {
+                &BATTERY_CHARGING
+            } else {
+                &BATTERY_OUTLINE
+            };
+            self.paint_icon(pixels, start as usize, mask);
+            self.paint_text(
+                pixels,
+                start as usize + BATTERY_ICON_SIZE + 4,
+                &format!("{}%", battery.percent()),
+            );
         }
         Rectangle::new((start, 0).into(), (strip, HEIGHT).into())
+    }
+
+    fn paint_icon(self, pixels: &mut [u8], start: usize, rows: &[u32; BATTERY_ICON_SIZE]) {
+        let y0 = (HEIGHT as usize - BATTERY_ICON_SIZE) / 2;
+        for (y, row) in rows.iter().enumerate() {
+            for x in 0..BATTERY_ICON_SIZE {
+                if row & (1 << x) != 0 {
+                    let offset = ((y0 + y) * self.width as usize + start + x) * 4;
+                    pixels[offset..offset + 4].copy_from_slice(&TEXT);
+                }
+            }
+        }
     }
 
     fn paint_text(self, pixels: &mut [u8], start: usize, text: &str) {
@@ -287,12 +314,11 @@ impl Toolbar {
                             self.clock.as_ref().map_or(("", ""), |(_, (clock, date))| {
                                 (clock.as_str(), date.as_str())
                             });
-                        let battery = battery.map(Battery::label).unwrap_or_default();
-                        status.paint_clock(
+                        status.paint_right_rail(
                             pixels,
                             clock,
                             if show_date { date } else { "" },
-                            &battery,
+                            battery,
                         )
                     });
                     Ok(if full_repaint {
@@ -325,7 +351,7 @@ mod tests {
     use super::{
         date_hovered, display_title, height, minute_remainder, Status, HEIGHT, INSERT, TEXT,
     };
-    use crate::input::InputMode;
+    use crate::{input::InputMode, power::Battery};
     use std::time::Duration;
 
     #[test]
@@ -368,7 +394,7 @@ mod tests {
         let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
         status.paint(&mut pixels, title);
         let before = pixels.clone();
-        let damage = status.paint_clock(&mut pixels, "23:59", "", "");
+        let damage = status.paint_right_rail(&mut pixels, "23:59", "", None);
         assert_eq!(damage.loc.x, 208);
         assert_eq!(damage.size.w, 48);
         let rail = 208 * 4;
@@ -399,10 +425,24 @@ mod tests {
         };
         let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
         status.paint(&mut pixels, "example");
-        let damage = status.paint_clock(&mut pixels, "23:59", "12-21", "BAT+100%");
+        let charging = Battery::parse("Battery", "System", "1", "100", "Charging").unwrap();
+        let discharging = Battery::parse("Battery", "System", "1", "100", "Discharging").unwrap();
+        let damage = status.paint_right_rail(&mut pixels, "23:59", "12-21", Some(charging));
+        let charged_pixels = pixels.clone();
+        status.paint_right_rail(&mut pixels, "23:59", "12-21", Some(discharging));
         assert_eq!(damage.loc.x, 232);
         assert_eq!(damage.size.w, 168);
-        for (start, end) in [(232, 296), (304, 344), (352, 392)] {
+        let mut changes = 0;
+        for (row, charged) in pixels
+            .chunks_exact(1600)
+            .zip(charged_pixels.chunks_exact(1600))
+        {
+            assert_eq!(row[..232 * 4], charged[..232 * 4]);
+            assert_eq!(row[252 * 4..], charged[252 * 4..]);
+            changes += (row[232 * 4..252 * 4] != charged[232 * 4..252 * 4]) as usize;
+        }
+        assert!(changes > 0);
+        for (start, end) in [(232, 252), (256, 288), (304, 344), (352, 392)] {
             assert!((8..16).any(|y| (start..end).any(|x| {
                 let offset = (400 * y + x) * 4;
                 pixels[offset..offset + 4] == TEXT

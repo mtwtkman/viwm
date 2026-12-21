@@ -12,7 +12,13 @@ pub(crate) struct Battery {
 }
 
 impl Battery {
-    fn parse(kind: &str, scope: &str, present: &str, capacity: &str, status: &str) -> Option<Self> {
+    pub(crate) fn parse(
+        kind: &str,
+        scope: &str,
+        present: &str,
+        capacity: &str,
+        status: &str,
+    ) -> Option<Self> {
         if kind != "Battery" || scope == "Device" || present == "0" {
             return None;
         }
@@ -23,9 +29,12 @@ impl Battery {
         })
     }
 
-    pub(crate) fn label(self) -> String {
-        let separator = if self.charging { '+' } else { ' ' };
-        format!("BAT{separator}{}%", self.percent)
+    pub(crate) fn percent(self) -> u8 {
+        self.percent
+    }
+
+    pub(crate) fn is_charging(self) -> bool {
+        self.charging
     }
 }
 
@@ -98,18 +107,12 @@ mod tests {
 
     #[test]
     fn valid_system_battery_is_not_confused_with_ac_or_peripherals() {
-        assert_eq!(
-            Battery::parse("Battery", "System", "1", "100", "Charging")
-                .unwrap()
-                .label(),
-            "BAT+100%"
-        );
-        assert_eq!(
-            Battery::parse("Battery", "", "1", "7", "Discharging")
-                .unwrap()
-                .label(),
-            "BAT 7%"
-        );
+        let charging = Battery::parse("Battery", "System", "1", "100", "Charging").unwrap();
+        assert_eq!(charging.percent(), 100);
+        assert!(charging.is_charging());
+        let discharging = Battery::parse("Battery", "", "1", "7", "Discharging").unwrap();
+        assert_eq!(discharging.percent(), 7);
+        assert!(!discharging.is_charging());
         for (kind, scope, present, percent) in [
             ("Mains", "", "", "42"),
             ("Battery", "Device", "1", "40"),
@@ -128,7 +131,9 @@ mod tests {
         let current = |percent, status| Battery::parse("Battery", "System", "1", percent, status);
         update(&mut state, path.clone(), current("40", "Charging"));
         update(&mut state, path.clone(), current("41", "Discharging"));
-        assert_eq!(state.values().next().unwrap().label(), "BAT 41%");
+        let latest = state.values().next().unwrap();
+        assert_eq!(latest.percent(), 41);
+        assert!(!latest.is_charging());
         update(&mut state, path, None);
         assert!(state.is_empty());
     }
