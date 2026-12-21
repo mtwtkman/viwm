@@ -135,11 +135,12 @@ least 256 px wide. Native mode updates it on the minute without a polling
 process or a clock wake while the lock screen is showing.
 On displays at least 304 px wide, hover over the clock to show the local
 date (MM-DD) beside it. Moving away hides the date without moving the clock.
-Native sessions also show `BAT 42%` (or `BAT+42%` while charging) on
-displays at least 376 px wide, when Linux exposes a system battery with
-usable capacity. This uses an initial snapshot and power-supply events, not
-a polling timer. If several system batteries are present, the first by
-device path is shown; the readings are not combined.
+Native sessions show a Nerd Font battery icon and the numeric percentage on
+displays at least 376 px wide when Linux exposes battery capacity. The icon
+switches to a lightning bolt while Linux reports charging. The two symbols
+are built in: no font installation is needed. Battery changes follow Linux
+power-supply events, which can lag behind plugging in AC. There is no polling
+timer. For multiple system batteries, the first by device path is shown.
 
 ## Session startup script
 

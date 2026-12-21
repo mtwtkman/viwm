@@ -1,0 +1,9 @@
+Battery artwork: Material Design Icons by Pictogrammers.
+Upstream release: https://github.com/Templarian/MaterialDesign-SVG/tree/v7.4.47
+Assets: svg/battery-outline.svg and svg/battery-charging.svg.
+Distributed under Apache License 2.0. See MATERIAL-DESIGN-ICONS and APACHE-2.0.
+Modification: rasterized to 20 by 20 pixels and quantized to 1-bit masks.
+
+Nerd Fonts v3.4.0 maps the same icon names to nf-md-battery_outline (U+F008E)
+and nf-md-battery_charging (U+F0084). No patched font is bundled.
+Mapping: https://github.com/ryanoasis/nerd-fonts/blob/v3.4.0/glyphnames.json
