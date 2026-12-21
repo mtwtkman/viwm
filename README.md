@@ -317,8 +317,11 @@ a different test. Repeat each capture before treating a small gap as real.
 The sampler reads the explicit PIDs at the start and end of the 90-second
 window. It reports CPU time as a percentage of one logical core, separates
 CPU attributed to reaped children, and reads proportional set size (PSS)
-once at the end. Unavailable PSS is `null`, not zero. This is not a power,
-GPU or wakeup measurement, and unlisted live helpers are not counted.
+once at the end. On kernels exposing the breakdown, `pss_anon_kib`,
+`pss_file_kib`, and `pss_shmem_kib` distinguish anonymous, file-backed and
+shared-memory PSS. The corresponding totals require that every sampled process
+reported that field. Unavailable fields are `null`, not zero. This is not a
+power, GPU or wakeup measurement, and unlisted live helpers are not counted.
 
 ### Initial core-only idle baseline (2026-12-21)
 
@@ -336,3 +339,13 @@ Both observed zero reaped-child CPU ticks. The measured PSS difference was
 resolution, not that viwm used no CPU. This is a starting baseline before
 adding more widgets, not a feature-equivalent comparison: the river run did
 not include `kwm-status`, and neither run measures GPU work, power or wakeups.
+
+
+### Follow-up idle sample (2026-12-21)
+
+In a later maintainer-reported X121e sample after the #68 package, viwm ran
+for 90.000531 s at 100 ticks/s and recorded 2 own ticks (0.0222% of one core),
+0 reaped-child ticks, and 44,236 KiB PSS. The JSON did not include the build
+SHA. This is 7,051 KiB more PSS than the initial viwm capture. Two isolated
+samples cannot separate ordinary run-to-run variation from a regression or
+attribute the increase to a particular mapping category.
