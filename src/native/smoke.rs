@@ -372,6 +372,7 @@ fn run_session(
                 state.resize_lock_surface(mode.size.to_logical(1));
             }
             state.retile();
+            state.arrange_launcher(&output);
             damage = OutputDamageTracker::from_output(&output);
             toolbar = Toolbar::default();
             scanout = Some(current);
@@ -513,6 +514,7 @@ fn run_session(
             }
             // An undamaged frame may still carry a client frame request.
             if !state.desktop_hidden {
+                state.launcher_frame(&output);
                 state.space.elements().for_each(|window| {
                     window.send_frame(&output, state.start_time.elapsed(), None, |_, _| {
                         Some(output.clone())

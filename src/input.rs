@@ -347,6 +347,9 @@ impl ViWm {
                     None
                 };
                 let action = action.or_else(|| {
+                    if state.launcher_focus.is_some() {
+                        return None;
+                    }
                     if state
                         .popup_grab
                         .as_ref()
@@ -439,6 +442,7 @@ impl ViWm {
             data_device::set_data_device_focus, primary_selection::set_primary_focus,
         };
 
+        self.close_launcher();
         self.desktop_hidden = true;
         self.release_pressed_keys(time);
         self.set_window_focus(None, serial);
@@ -573,6 +577,7 @@ impl ViWm {
 
                 if ButtonState::Pressed == button_state
                     && !pointer.is_grabbed()
+                    && self.launcher_focus.is_none()
                     && !self.on_toolbar(pointer.current_location())
                 {
                     if let Some((window, _loc)) = self

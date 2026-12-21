@@ -66,6 +66,7 @@ pub fn init_winit(
                         None,
                     );
                     state.retile();
+                    state.arrange_launcher(&output);
                     state.resize_lock_surface(size.to_logical(1));
                 }
                 WinitEvent::Input(event) => state.process_input_event(event),
@@ -126,6 +127,7 @@ pub fn init_winit(
                     }
 
                     if !state.desktop_hidden {
+                        state.launcher_frame(&output);
                         state.space.elements().for_each(|window| {
                             window.send_frame(
                                 &output,

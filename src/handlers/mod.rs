@@ -1,4 +1,5 @@
 mod compositor;
+pub(crate) mod launcher;
 pub(crate) mod session_lock;
 mod xdg_shell;
 
