@@ -280,20 +280,26 @@ impl ViWm {
         let Some(mut grab) = self.popup_grab.take() else {
             return;
         };
-        if grab.has_ended() {
-            return;
-        }
         let keyboard = self.seat.get_keyboard().unwrap();
         let pointer = self.seat.get_pointer().unwrap();
+        let keyboard_owned = keyboard.has_grab(grab.serial());
+        let pointer_owned = pointer.has_grab(grab.serial());
+        if !keyboard_owned && !pointer_owned {
+            return;
+        }
         let serial = SERIAL_COUNTER.next_serial();
         let root = grab.ungrab(PopupUngrabStrategy::All);
-        if keyboard.has_grab(grab.serial()) {
+        if keyboard_owned {
             keyboard.unset_grab(self);
         }
-        if pointer.has_grab(grab.serial()) {
+        if pointer_owned {
             pointer.unset_grab(self, serial, time);
         }
-        if !self.desktop_hidden {
+        if keyboard_owned && !self.desktop_hidden {
+            let root = root.filter(|surface| {
+                self.window_on_tab(surface)
+                    .is_some_and(|(index, _)| index == self.active_tab)
+            });
             self.set_window_focus(root, serial);
         }
     }

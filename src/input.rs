@@ -7,7 +7,7 @@ use smithay::{
         keyboard::{keysyms, FilterResult, KeyboardTarget, Keycode, Keysym},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
-    utils::{Serial, SERIAL_COUNTER},
+    utils::{Clock, Monotonic, Serial, SERIAL_COUNTER},
 };
 
 use crate::{
@@ -469,6 +469,15 @@ impl ViWm {
     }
 
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
+        // Smithay's ended grab restores the old pointer position and consumes
+        // the first motion. Retire it before dispatching that event.
+        if self
+            .popup_grab
+            .as_ref()
+            .is_some_and(|grab| grab.has_ended())
+        {
+            self.dismiss_popup_grab(Clock::<Monotonic>::new().now().as_millis());
+        }
         // Count backend keyboard/pointer input, including consumed WM shortcuts.
         // Synthetic releases during VT handoff bypass this method.
         if matches!(
