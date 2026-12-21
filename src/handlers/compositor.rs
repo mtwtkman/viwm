@@ -35,12 +35,7 @@ impl CompositorHandler for ViWm {
             while let Some(parent) = get_parent(&root) {
                 root = parent;
             }
-            let was_pending = &root == surface && self.commit_pending_toplevel(surface);
-            if !was_pending {
-                if let Some((_, window)) = self.window_on_tab(&root) {
-                    window.on_commit();
-                }
-            }
+            self.commit_toplevel(&root, &root == surface);
         };
 
         self.commit_launcher(surface);

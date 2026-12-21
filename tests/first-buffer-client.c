@@ -74,15 +74,19 @@ int main(void) {
     xdg_surface_add_listener(xdg, &surface_listener, NULL);
     struct xdg_toplevel *top = xdg_surface_get_toplevel(xdg);
     xdg_toplevel_add_listener(top, &top_listener, NULL);
-    wl_surface_commit(surface);
-    while (!configured)
-        if (wl_display_dispatch(display) < 0)
-            return 3;
+    while (true) {
+        configured = false;
+        wl_surface_commit(surface);
+        while (!configured)
+            if (wl_display_dispatch(display) < 0)
+                return 3;
 
-    printf("configured %d %d\n", width, height);
-    fflush(stdout);
-    if (getchar() == 'm') {
-        if (width < 1 || height < 1 || width > 4096 || height > 4096)
+        printf("configured %d %d\n", width, height);
+        fflush(stdout);
+        int command = getchar();
+        if (command == 'q')
+            break;
+        if (command != 'm' || width < 1 || height < 1 || width > 4096 || height > 4096)
             return 4;
         int32_t bytes = width * height * 4;
         int fd = memfd_create("viwm-first-buffer-test", MFD_CLOEXEC);
@@ -100,9 +104,21 @@ int main(void) {
             return 6;
         puts("mapped");
         fflush(stdout);
-        if (getchar() != 'q')
-            return 7;
+
+        command = getchar();
         wl_buffer_destroy(buffer);
+        if (command == 'q')
+            break;
+        if (command != 'u')
+            return 7;
+        wl_surface_attach(surface, NULL, 0, 0);
+        wl_surface_commit(surface);
+        if (wl_display_roundtrip(display) < 0)
+            return 8;
+        puts("unmapped");
+        fflush(stdout);
+        if (getchar() != 'r')
+            return 9;
     }
     xdg_toplevel_destroy(top);
     xdg_surface_destroy(xdg);

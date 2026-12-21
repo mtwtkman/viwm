@@ -101,8 +101,34 @@ split_applied() {
     [[ $(client_width) == "$((host_width / 2 - 1))" ]]
 }
 wait_for split_applied
+printf 'An unbuffered toplevel neither split the desktop nor took focus; its first buffer did both.\n'
+
+# A Wayland client can unmap without exiting. It must leave no tile or focus
+# behind, and reusing its role must work only after another buffer arrives.
+printf u >&3
+wait_for grep -Fx unmapped "$pending"
+full_width() {
+    [[ $(client_width) == "$host_width" ]]
+}
+wait_for full_width
+xdotool key g
+wait_for grep -Fq "utf8: 'g'" "$first"
+printf r >&3
+reconfigured() {
+    [[ $(grep -c '^configured ' "$pending") == 2 ]]
+}
+wait_for reconfigured
+wait_for full_width
+xdotool key e
+wait_for grep -Fq "utf8: 'e'" "$first"
+printf m >&3
+mapped_again() {
+    [[ $(grep -c '^mapped$' "$pending") == 2 ]]
+}
+wait_for mapped_again
+wait_for split_applied
 printf q >&3
 wait "$second"
 second=
-printf 'An unbuffered toplevel neither split the desktop nor took focus; its first buffer did both.\n'
+printf 'A hidden toplevel released its tile and input, then remapped after reconfigure and attach.\n'
 INNER
