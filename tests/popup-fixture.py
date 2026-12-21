@@ -2,7 +2,7 @@
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk
+from gi.repository import Gdk, Gtk
 
 
 def activate(app):
@@ -24,6 +24,29 @@ def activate(app):
     popover.set_child(item)
     menu.set_popover(popover)
     fixed.put(menu, 40, 80)
+
+    def open_dialog(_):
+        dialog = Gtk.Window(
+            title="viwm transient test", transient_for=window,
+            modal=True, decorated=False, application=app,
+        )
+        dialog.set_child(Gtk.Label(label="Close me with :q"))
+        dialog.connect("close-request", lambda _: print("DIALOG CLOSED") or False)
+        dialog.present()
+
+    button = Gtk.Button(label="Open test dialog")
+    button.set_size_request(130, 50)
+    button.connect("clicked", open_dialog)
+    fixed.put(button, 40, 160)
+
+    def key_pressed(_controller, keyval, _keycode, _state):
+        if keyval == Gdk.KEY_x:
+            print("PARENT RECEIVED X")
+        return False
+
+    keys = Gtk.EventControllerKey()
+    keys.connect("key-pressed", key_pressed)
+    window.add_controller(keys)
     window.set_child(fixed)
     window.present()
 

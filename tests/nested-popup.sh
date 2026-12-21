@@ -10,8 +10,11 @@ export XDG_RUNTIME_DIR
 XDG_RUNTIME_DIR=$(mktemp -d)
 export POPUP_FIXTURE=$2
 pid=
+other_pid=
 cleanup() {
     local result=$?
+    [[ -z $other_pid ]] || kill "$other_pid" 2>/dev/null || :
+    [[ -z $other_pid ]] || wait "$other_pid" 2>/dev/null || :
     [[ -z $pid ]] || kill "$pid" 2>/dev/null || :
     [[ -z $pid ]] || wait "$pid" 2>/dev/null || :
     if [[ -r $XDG_RUNTIME_DIR/client.pid ]]; then
@@ -26,6 +29,7 @@ trap cleanup EXIT
 cat >"$XDG_RUNTIME_DIR/client" <<'CLIENT'
 #!/bin/sh
 echo "$$" > "$XDG_RUNTIME_DIR/client.pid"
+printf '%s\n' "$WAYLAND_DISPLAY" > "$XDG_RUNTIME_DIR/socket"
 unset DISPLAY
 export GDK_BACKEND=wayland GSK_RENDERER=cairo WAYLAND_DEBUG=client
 exec /usr/bin/python3 -u "$POPUP_FIXTURE" > "$XDG_RUNTIME_DIR/client.log" 2>&1
@@ -74,4 +78,24 @@ wait_for count_matches 'xdg_popup[@#][0-9]+\.configure\(' 3
 xdotool mousemove --window "$host" 500 300 click 1
 wait_for count_matches 'CLOSED' 3
 printf 'GTK menu accepted pointer selection and dismissed on Escape and an outside click.\n'
+
+# Leave an unrelated tiled window after the dialog's parent in the tree.
+# Focusing the last tile on dialog close would send input to wev instead.
+WAYLAND_DISPLAY=$(cat "$XDG_RUNTIME_DIR/socket") stdbuf -oL wev > "$XDG_RUNTIME_DIR/other.log" 2>&1 &
+other_pid=$!
+wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+enter:' "$XDG_RUNTIME_DIR/other.log"
+xdotool mousemove --window "$host" 95 205 click 1
+wait_for grep -Eq 'xdg_toplevel[@#][0-9]+\.set_parent\(xdg_toplevel' "$log"
+dialog_id=$(sed -nE 's/.*(xdg_toplevel[@#][0-9]+)\.set_parent\(xdg_toplevel.*/\1/p' "$log" | tail -n1)
+wait_for grep -Eq "$dialog_id\\.configure\\(" "$log"
+xdotool key Super_L+Escape colon q Return
+wait_for grep -Eq "$dialog_id\\.destroy\\(" "$log"
+wait_for count_matches 'DIALOG CLOSED' 1
+xdotool key i x
+wait_for count_matches 'PARENT RECEIVED X' 1
+if grep -Fq "utf8: 'x'" "$XDG_RUNTIME_DIR/other.log"; then
+    printf 'Closing a dialog sent input to an unrelated window.\n' >&2
+    exit 1
+fi
+printf 'Closing the GTK transient returned keyboard focus to its own parent.\n'
 INNER
