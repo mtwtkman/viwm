@@ -26,7 +26,7 @@ use smithay::{
 };
 
 use crate::{
-    launch_route::{placement_for, LaunchPlacement},
+    launch_route::{launch_placement, LaunchPlacement},
     layout::{inset_internal_edges, neighbor, Direction, Layout, TileRect},
     state::{PendingToplevel, TabPage},
     ViWm,
@@ -321,8 +321,10 @@ impl ViWm {
         let top = pending.window.toplevel().unwrap();
         if let Some(bounds) = self.tile_bounds() {
             let output = self.space.outputs().next().unwrap();
-            let placement = placement_for(top.wl_surface(), false);
-            let fullscreen = pending.fullscreen && !self.desktop_hidden && placement.is_none();
+            let placement = launch_placement(top.wl_surface(), false);
+            let fullscreen = pending.fullscreen
+                && !self.desktop_hidden
+                && matches!(placement, None | Some(LaunchPlacement::Auto));
             if fullscreen {
                 if let Some(full) = self.space.output_geometry(output) {
                     configure_tile(top, full, true);
@@ -333,7 +335,7 @@ impl ViWm {
                 let (mut preview, axis) = match placement {
                     Some(LaunchPlacement::Tab) => (Layout::Empty, None),
                     Some(LaunchPlacement::Split(axis)) => (page.layout.clone(), Some(axis)),
-                    None => (page.layout.clone(), page.next_split),
+                    None | Some(LaunchPlacement::Auto) => (page.layout.clone(), page.next_split),
                 };
                 preview.insert(
                     pending.window.clone(),
@@ -359,7 +361,7 @@ impl ViWm {
         let window = pending.window;
         window.on_commit();
         let top = window.toplevel().unwrap().wl_surface().clone();
-        let placement = placement_for(&top, true);
+        let placement = launch_placement(&top, true);
         if matches!(placement, Some(LaunchPlacement::Tab)) {
             if self.desktop_hidden || self.seat.get_pointer().unwrap().is_grabbed() {
                 // Do not displace an active grab or reveal a desktop under lock.
@@ -378,19 +380,26 @@ impl ViWm {
         let activate = !self.desktop_hidden;
         let page = self.tab_mut();
         if activate {
-            page.fullscreen = (pending.fullscreen && placement.is_none()).then(|| top.clone());
+            page.fullscreen = (pending.fullscreen
+                && matches!(placement, None | Some(LaunchPlacement::Auto)))
+            .then(|| top.clone());
         }
         let axis = match placement {
             Some(LaunchPlacement::Split(axis)) => Some(axis),
             Some(LaunchPlacement::Tab) => None,
-            None if page.layout.last().is_some() => page.next_split.take(),
-            None => None,
+            None | Some(LaunchPlacement::Auto) if page.layout.last().is_some() => {
+                page.next_split.take()
+            }
+            None | Some(LaunchPlacement::Auto) => None,
         };
         page.layout
             .insert(window.clone(), focused.as_ref(), bounds, axis);
         self.space.map_element(window, bounds.loc, activate);
         if activate {
-            self.set_window_focus(Some(top), SERIAL_COUNTER.next_serial());
+            self.set_window_focus(Some(top.clone()), SERIAL_COUNTER.next_serial());
+            if placement.is_some() {
+                self.insert_on_launch_focus(top);
+            }
         }
         self.retile();
         self.refresh_pointer(time);

@@ -163,10 +163,17 @@ wait_for enters 4
 start_command
 xdotool type violet
 xdotool key Return
-wait_for grep -Fx "$(cat "$XDG_RUNTIME_DIR/socket") wayland viwm" "$XDG_RUNTIME_DIR/selected-app"
+wait_for grep -Eq '^viwm-launch-[^ ]+ wayland viwm$' "$XDG_RUNTIME_DIR/selected-app"
 wait_for command_reaped
 [[ $(wc -l <"$command_calls") -eq 2 ]]
-printf ':app opens fuzzel on demand, reaps it, and launches the matched desktop entry on the viwm display.\n'
+wait_for enters 5
+xdotool key h i m
+wait_for grep -Fq "utf8: 'm'" "$client"
+if grep -Fq "utf8: 'h'" "$client"; then
+    echo ':app changed mode even though no window opened.' >&2
+    exit 1
+fi
+printf ':app opens and reaps fuzzel; launching a command without a window leaves Normal mode unchanged.\n'
 
 # The visible launcher keeps exclusive keyboard input while a background tile
 # exits. When dismissed, focus must go to the tile that fills the closed one.
@@ -209,8 +216,12 @@ start_command tab
 xdotool key Escape
 wait_for command_reaped
 wait_for enters "$((before_cancel + 1))"
-xdotool key i u
+xdotool key k i u
 wait_for grep -Fq "utf8: 'u'" "$client"
+if grep -Fq "utf8: 'k'" "$client"; then
+    echo 'Canceling the launch changed mode.' >&2
+    exit 1
+fi
 wait_for client_is_full
 test ! -e "$XDG_RUNTIME_DIR/placed.pid"
 [[ $(wc -l <"$command_calls") -eq $((launch_count + 1)) ]]
@@ -232,7 +243,7 @@ run_placement() {
     wait_for place_size "$w" "$h"
     wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+enter:' "$XDG_RUNTIME_DIR/placed.log"
     wait_for command_reaped
-    xdotool key i y
+    xdotool key y
     wait_for grep -Fq "utf8: 'y'" "$XDG_RUNTIME_DIR/placed.log"
     local placed_pid
     placed_pid=$(cat "$XDG_RUNTIME_DIR/placed.pid")
@@ -255,10 +266,11 @@ run_placement() {
         wait_for client_is_full
     fi
 }
+run_placement app "$((host_width - host_width / 2))" "$tile_height"
 run_placement sp "$host_width" "$((tile_height - tile_height / 2))"
 run_placement vsp "$((host_width - host_width / 2))" "$tile_height"
 run_placement tab "$host_width" "$tile_height"
-printf ':sp, :vsp, and :tab placed actual fuzzel-launched windows; cancel left the layout unchanged.\n'
+printf ':app, :sp, :vsp, and :tab focused real fuzzel-launched windows in Insert mode; cancel left the layout unchanged.\n'
 
 if [[ ${VIWM_TEST_PRIVACY_SHIELD:-} == 1 ]]; then
     start_fuzzel

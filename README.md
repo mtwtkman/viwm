@@ -104,13 +104,15 @@ With fuzzel installed on `PATH`, enter Normal mode with **Super+[** or **Super+E
 type **:app**, and press **Enter**. fuzzel searches installed desktop entries
 using its own configuration. **:sp** opens the chosen app in a top/bottom
 split, **:vsp** in a side-by-side split, and **:tab** in a new tab. These place
-the first new Wayland window from the launch; canceling creates no tile or
-tab. If a launch only controls an already-running app through its existing
-connection, viwm does not move unrelated or existing windows. **:app** keeps
-normal automatic placement. You can also run `fuzzel` from foot.
-The launcher appears above the tiled windows;
-when closed, keyboard input returns to the previous tile or the split that
-replaced it if it closed. Use the default
+the first new Wayland window from the launch. **:app** keeps normal automatic
+placement. When a new window from one of these commands is shown and receives
+keyboard focus, viwm switches to Insert mode. Canceling or selecting an app
+that opens no new window leaves the mode unchanged. Launches that reuse an
+existing Wayland connection do not move or activate an existing window.
+You can also run `fuzzel` from foot without this automatic mode switch.
+The launcher appears above the tiled windows. If no new window takes focus,
+keyboard input returns to the previous tile or the split that replaced it.
+Use the default
 exclusive keyboard focus and either `top` or `overlay`. This is one transient
 launcher on one output, not support for panels, reserved space or desktop
 backgrounds. A desktop lock closes the launcher.

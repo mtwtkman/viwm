@@ -12,10 +12,11 @@ use smithay::{
     },
 };
 
-use crate::ViWm;
+use crate::{input::InputMode, ViWm};
 
 pub(crate) struct LauncherFocus {
     pub(crate) previous: Option<WlSurface>,
+    insert_target: Option<WlSurface>,
 }
 
 impl WlrLayerShellHandler for ViWm {
@@ -105,7 +106,10 @@ impl ViWm {
                 .current_focus()
                 .map(|s| self.popup_window_root(&s));
             self.set_window_focus(Some(surface.clone()), SERIAL_COUNTER.next_serial());
-            self.launcher_focus = Some(LauncherFocus { previous });
+            self.launcher_focus = Some(LauncherFocus {
+                previous,
+                insert_target: None,
+            });
             self.refresh_launcher_pointer(time);
         } else if !mapped && self.launcher_focus.is_some() {
             self.restore_launcher_focus();
@@ -124,8 +128,25 @@ impl ViWm {
         self.restore_launcher_focus();
     }
 
+    pub(crate) fn insert_on_launch_focus(&mut self, target: WlSurface) {
+        if let Some(launcher) = self.launcher_focus.as_mut() {
+            // The app may map before fuzzel releases its exclusive focus.
+            launcher.insert_target = Some(target);
+        } else if !self.desktop_hidden
+            && self.seat.get_keyboard().unwrap().current_focus().as_ref() == Some(&target)
+        {
+            self.modal_sequence = Default::default();
+            self.focus_prefix_started = None;
+            self.input_mode = InputMode::Insert;
+        }
+    }
+
     fn restore_launcher_focus(&mut self) {
-        if let Some(LauncherFocus { previous }) = self.launcher_focus.take() {
+        if let Some(LauncherFocus {
+            previous,
+            insert_target,
+        }) = self.launcher_focus.take()
+        {
             if self.desktop_hidden {
                 return;
             }
@@ -134,6 +155,9 @@ impl ViWm {
                     .is_some_and(|(tab, _)| tab == self.active_tab)
             });
             self.set_window_focus(focus, SERIAL_COUNTER.next_serial());
+            if let Some(target) = insert_target {
+                self.insert_on_launch_focus(target);
+            }
             self.refresh_launcher_pointer(Clock::<Monotonic>::new().now().as_millis());
         }
     }
