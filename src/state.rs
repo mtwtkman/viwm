@@ -48,6 +48,7 @@ pub struct ViWm {
     pub(crate) pending_toplevels: HashMap<WlSurface, PendingToplevel>,
     pub(crate) active_tab: usize,
     pub(crate) focused_title: String,
+    pub(crate) command_error: Option<&'static str>,
     pub(crate) desktop_hidden: bool,
     #[cfg(feature = "test-privacy-shield")]
     pub(crate) test_privacy_shield: bool,
@@ -159,6 +160,7 @@ impl ViWm {
             pending_toplevels: HashMap::new(),
             active_tab: 0,
             focused_title: String::new(),
+            command_error: None,
             desktop_hidden: false,
             #[cfg(feature = "test-privacy-shield")]
             test_privacy_shield: false,
@@ -275,7 +277,9 @@ impl ViWm {
     }
 
     pub(crate) fn show_toolbar(&self) -> bool {
-        self.tab().fullscreen.is_none() || self.modal_sequence.command().is_some()
+        self.tab().fullscreen.is_none()
+            || self.modal_sequence.command().is_some()
+            || self.command_error.is_some()
     }
 
     pub(crate) fn on_toolbar(&self, pos: Point<f64, Logical>) -> bool {

@@ -53,6 +53,7 @@ enum KeyboardAction {
     },
     CloseEmptyTab,
     CloseFocusedWindow,
+    UnknownCommand,
     LaunchFuzzel,
     ToggleFullscreen,
     #[cfg(feature = "test-privacy-shield")]
@@ -118,7 +119,8 @@ impl ModalSequence {
                             let action = match text.as_str() {
                                 "q" => KeyboardAction::CloseFocusedWindow,
                                 "app" => KeyboardAction::LaunchFuzzel,
-                                _ => KeyboardAction::Swallow,
+                                "" => KeyboardAction::Swallow,
+                                _ => KeyboardAction::UnknownCommand,
                             };
                             *self = Self::Idle;
                             return Some(action);
@@ -329,6 +331,9 @@ impl ViWm {
                 if state.intercepted_keys.contains(&code) {
                     return FilterResult::Intercept(KeyboardAction::Swallow);
                 }
+                if state.command_error.is_some() && !key.modified_sym().is_modifier_key() {
+                    state.command_error = None;
+                }
                 #[cfg(feature = "test-privacy-shield")]
                 if state.test_privacy_shield
                     && modifiers.logo
@@ -475,7 +480,12 @@ impl ViWm {
             KeyboardAction::CycleTab { backwards } => self.cycle_tab(backwards, time),
             KeyboardAction::MoveToTab { backwards } => self.move_focused_to_tab(backwards, time),
             KeyboardAction::CloseEmptyTab => self.close_empty_tab(time),
-            KeyboardAction::CloseFocusedWindow => self.close_focused_window(),
+            KeyboardAction::CloseFocusedWindow => {
+                if !self.close_focused_window() {
+                    self.command_error = Some("No focused window");
+                }
+            }
+            KeyboardAction::UnknownCommand => self.command_error = Some("Unknown command"),
             KeyboardAction::LaunchFuzzel => crate::startup::launch_fuzzel(self),
             KeyboardAction::ToggleFullscreen => self.toggle_fullscreen(time),
             KeyboardAction::Native(action) => {
@@ -522,6 +532,7 @@ impl ViWm {
     }
 
     pub(crate) fn release_pressed_keys(&mut self, time: u32) {
+        self.command_error = None;
         self.focus_prefix_started = None;
         self.modal_sequence = ModalSequence::Idle;
         self.dismiss_popup_grab(time);
@@ -644,6 +655,7 @@ impl ViWm {
 
                 let button_state = event.state();
                 if button_state == ButtonState::Pressed {
+                    self.command_error = None;
                     self.reconcile_pointer_target(event.time_msec());
                     self.focus_prefix_started = None;
                 }
@@ -852,6 +864,26 @@ mod tests {
             assert_eq!(key(sym), Some(KeyboardAction::Swallow));
         }
         assert_eq!(key(enter), Some(KeyboardAction::CloseFocusedWindow));
+        assert_eq!(key(enter), None);
+    }
+
+    #[test]
+    fn only_an_unknown_confirmed_command_reports_an_error() {
+        use super::{KeyboardAction, ModalSequence};
+        let mut seq = ModalSequence::default();
+        let mut key = |sym: u32| seq.handle(sym.into(), sym.into(), true, false);
+        let colon = keysyms::KEY_colon;
+        let enter = keysyms::KEY_Return;
+        let bad = keysyms::KEY_z;
+        let esc = keysyms::KEY_Escape;
+        key(colon);
+        assert_eq!(key(enter), Some(KeyboardAction::Swallow));
+        key(colon);
+        key(bad);
+        assert_eq!(key(esc), Some(KeyboardAction::Swallow));
+        key(colon);
+        key(bad);
+        assert_eq!(key(enter), Some(KeyboardAction::UnknownCommand));
         assert_eq!(key(enter), None);
     }
 

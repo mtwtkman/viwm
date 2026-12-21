@@ -61,7 +61,7 @@ cleanup() {
 trap cleanup EXIT
 
 cat >"$test_dir/client" <<'CLIENT'
-#!/usr/bin/env bash
+#!/bin/bash
 echo "$$" >"$XDG_RUNTIME_DIR/wev.pid"
 printf '%s\n' "$WAYLAND_DISPLAY" >"$XDG_RUNTIME_DIR/socket-name"
 exec stdbuf -oL wev >"$XDG_RUNTIME_DIR/wev.log" 2>&1
@@ -74,7 +74,9 @@ printf '%s|%s|%s|%s|%s\n' "$WAYLAND_DISPLAY" "$XDG_SESSION_TYPE" \
 exit 7
 STARTUP
 chmod +x "$test_dir/client" "$test_dir/startup"
-"$1" -c "$test_dir/client" --startup "$test_dir/startup" >"$test_dir/viwm.log" 2>&1 &
+mkdir "$test_dir/wm-bin"
+for tool in stdbuf wev; do ln -s "$(command -v "$tool")" "$test_dir/wm-bin/$tool"; done
+PATH="$test_dir/wm-bin" "$1" -c "$test_dir/client" --startup "$test_dir/startup" >"$test_dir/viwm.log" 2>&1 &
 viwm_pid=$!
 
 wait_for() {
@@ -457,6 +459,17 @@ wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$test_dir/foot.log"
 xdotool key Super_L+Escape
 wait_for toolbar_image 314533 title
 foot_bar=$bar_hash
+# A message is shown after Enter, not merely while the command is being typed.
+xdotool key colon q x Return
+wait_for python3 "$pixel_helper" "$window" notice
+xdotool key Escape
+wait_for toolbar_restored 314533 "$foot_bar"
+xdotool key colon a p p Return
+wait_for grep -Fq 'Could not start fuzzel from PATH' "$test_dir/viwm.log"
+wait_for python3 "$pixel_helper" "$window" notice
+xdotool key Escape
+wait_for toolbar_restored 314533 "$foot_bar"
+printf 'The toolbar shows unknown commands and launch failures until dismissed.\n'
 xdotool key q colon q Escape colon q x Return colon q
 wait_for toolbar_changed 314533 "$foot_bar"
 kill -0 "$foot_pid"
