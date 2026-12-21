@@ -8,6 +8,28 @@ export LIBGL_ALWAYS_SOFTWARE=1
 export XDG_RUNTIME_DIR
 XDG_RUNTIME_DIR=$(mktemp -d)
 export XDG_CONFIG_HOME=$XDG_RUNTIME_DIR/config XDG_CACHE_HOME=$XDG_RUNTIME_DIR/cache
+export XDG_DATA_HOME=$XDG_RUNTIME_DIR/data XDG_DATA_DIRS=$XDG_RUNTIME_DIR/system
+export REAL_FUZZEL
+REAL_FUZZEL=$(command -v fuzzel)
+mkdir -p "$XDG_RUNTIME_DIR/bin" "$XDG_DATA_HOME/applications" "$XDG_DATA_DIRS"
+cat >"$XDG_RUNTIME_DIR/bin/fuzzel" <<'FUZZEL'
+#!/bin/sh
+printf '%s\n' "$$" >> "$XDG_RUNTIME_DIR/fuzzel.calls"
+export WAYLAND_DEBUG=client
+exec "$REAL_FUZZEL" "$@" 2>>"$XDG_RUNTIME_DIR/command.log"
+FUZZEL
+cat >"$XDG_RUNTIME_DIR/selected" <<'SELECTED'
+#!/bin/sh
+printf '%s %s %s\n' "$WAYLAND_DISPLAY" "$XDG_SESSION_TYPE" "$XDG_CURRENT_DESKTOP" > "$XDG_RUNTIME_DIR/selected-app"
+SELECTED
+chmod +x "$XDG_RUNTIME_DIR/bin/fuzzel" "$XDG_RUNTIME_DIR/selected"
+cat >"$XDG_DATA_HOME/applications/viwm-test.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Violet Widget Test
+Exec=$XDG_RUNTIME_DIR/selected
+DESKTOP
+export PATH="$XDG_RUNTIME_DIR/bin:$PATH"
 pid=
 launcher=
 cleanup() {
@@ -61,7 +83,7 @@ launch_fuzzel() {
     : >"$log"
     : >"$result"
     env -u DISPLAY WAYLAND_DISPLAY="$(cat "$XDG_RUNTIME_DIR/socket")" WAYLAND_DEBUG=client \
-        fuzzel --dmenu --layer=overlay <"$XDG_RUNTIME_DIR/entries" >"$result" 2>"$log" &
+        "$REAL_FUZZEL" --dmenu --layer=overlay <"$XDG_RUNTIME_DIR/entries" >"$result" 2>"$log" &
     launcher=$!
 }
 start_fuzzel() {
@@ -101,6 +123,33 @@ if grep -Fq "utf8: 'z'" "$client"; then
     exit 1
 fi
 printf 'fuzzel accepted typing in Normal mode and returned input to the tile after Escape and selection.\n'
+# The WM owns only the command. Let real fuzzel read and run our .desktop entry.
+command_log=$XDG_RUNTIME_DIR/command.log
+command_calls=$XDG_RUNTIME_DIR/fuzzel.calls
+start_command() {
+    : >"$command_log"
+    xdotool key colon a p p Return
+    wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$command_log"
+}
+command_reaped() {
+    local app_pid
+    [[ -s "$command_calls" ]] || return 1
+    app_pid=$(tail -n1 "$command_calls")
+    ! kill -0 "$app_pid" 2>/dev/null
+}
+xdotool key Super_L+Escape colon a p p Escape
+start_command
+xdotool key Escape
+wait_for command_reaped
+wait_for enters 4
+start_command
+xdotool type violet
+xdotool key Return
+wait_for grep -Fx "$(cat "$XDG_RUNTIME_DIR/socket") wayland viwm" "$XDG_RUNTIME_DIR/selected-app"
+wait_for command_reaped
+[[ $(wc -l <"$command_calls") -eq 2 ]]
+printf ':app opens fuzzel on demand, reaps it, and launches the matched desktop entry on the viwm display.\n'
+
 if [[ ${VIWM_TEST_PRIVACY_SHIELD:-} == 1 ]]; then
     start_fuzzel
     xdotool key Super_L+b

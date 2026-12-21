@@ -300,7 +300,7 @@ fn run_session(
         eprintln!("Screen lock is disabled.");
     }
     let mut child = Some(spawn_client(command, &state)?);
-    crate::startup::run(&event_loop, &state, startup);
+    crate::startup::run(&state, startup);
     let mut damage = OutputDamageTracker::from_output(&output);
     let mut toolbar = Toolbar::default();
     let cursor_id = Id::new();

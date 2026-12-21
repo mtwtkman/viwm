@@ -53,6 +53,7 @@ enum KeyboardAction {
     },
     CloseEmptyTab,
     CloseFocusedWindow,
+    LaunchFuzzel,
     ToggleFullscreen,
     #[cfg(feature = "test-privacy-shield")]
     TestPrivacyShield,
@@ -114,11 +115,13 @@ impl ModalSequence {
                 } else {
                     match modified.raw() {
                         keysyms::KEY_Return | keysyms::KEY_KP_Enter => {
-                            let close = text == "q";
+                            let action = match text.as_str() {
+                                "q" => KeyboardAction::CloseFocusedWindow,
+                                "app" => KeyboardAction::LaunchFuzzel,
+                                _ => KeyboardAction::Swallow,
+                            };
                             *self = Self::Idle;
-                            if close {
-                                return Some(KeyboardAction::CloseFocusedWindow);
-                            }
+                            return Some(action);
                         }
                         keysyms::KEY_BackSpace => {
                             text.pop();
@@ -421,6 +424,7 @@ impl ViWm {
             KeyboardAction::MoveToTab { backwards } => self.move_focused_to_tab(backwards, time),
             KeyboardAction::CloseEmptyTab => self.close_empty_tab(time),
             KeyboardAction::CloseFocusedWindow => self.close_focused_window(),
+            KeyboardAction::LaunchFuzzel => crate::startup::launch_fuzzel(self),
             KeyboardAction::ToggleFullscreen => self.toggle_fullscreen(time),
             KeyboardAction::Native(action) => {
                 self.modal_sequence = ModalSequence::Idle;
@@ -445,6 +449,7 @@ impl ViWm {
         self.desktop_hidden = true;
         self.release_pressed_keys(time);
         self.close_launcher();
+        crate::startup::stop_fuzzel(self);
         self.set_window_focus(None, serial);
         // Clearing keyboard focus does not always call SeatHandler::focus_changed.
         set_data_device_focus(&self.display_handle, &self.seat, None);
@@ -779,6 +784,29 @@ mod tests {
         }
         assert_eq!(key(enter), Some(KeyboardAction::CloseFocusedWindow));
         assert_eq!(key(enter), None);
+    }
+
+    #[test]
+    fn fuzzel_requires_the_exact_confirmed_app_command() {
+        use super::{KeyboardAction, ModalSequence};
+        let mut seq = ModalSequence::default();
+        let app = [
+            keysyms::KEY_colon,
+            keysyms::KEY_a,
+            keysyms::KEY_p,
+            keysyms::KEY_p,
+        ];
+        let mut key = |sym: u32| seq.handle(sym.into(), sym.into(), true, false);
+        for invalid in [keysyms::KEY_Escape, keysyms::KEY_x, keysyms::KEY_space] {
+            for sym in app.into_iter().chain([invalid, keysyms::KEY_Return]) {
+                assert_ne!(key(sym), Some(KeyboardAction::LaunchFuzzel));
+            }
+        }
+        for sym in app {
+            assert_eq!(key(sym), Some(KeyboardAction::Swallow));
+        }
+        assert_eq!(key(keysyms::KEY_Return), Some(KeyboardAction::LaunchFuzzel));
+        assert_eq!(key(keysyms::KEY_Return), None);
     }
 
     #[test]

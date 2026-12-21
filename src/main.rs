@@ -64,7 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     std::process::Command::new(options.command).spawn().ok();
-    startup::run(&event_loop, &state, options.startup.as_deref());
+    startup::run(&state, options.startup.as_deref());
 
     event_loop.run(None, &mut state, |state| {
         // Timer events can produce Wayland messages even without a redraw.
