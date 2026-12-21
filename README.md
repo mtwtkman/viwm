@@ -84,6 +84,14 @@ Wayland clients can middle-click to paste selected text via the PRIMARY
 selection, independently of clipboard copy/paste. The nested check
 `bash tests/nested-primary.sh ./target/debug/viwm` uses two GTK processes.
 
+## Application launcher
+
+Run `fuzzel` from foot in viwm. The launcher appears above the tiled windows;
+when closed, keyboard input returns to the previous tile. Use the default
+exclusive keyboard focus and either `top` or `overlay`. This is one transient
+launcher on one output, not support for panels, reserved space or desktop
+backgrounds. A desktop lock closes the launcher.
+
 ## Native seat probe
 
 From a local TTY with a working libseat provider, run:

@@ -47,6 +47,7 @@ impl CompositorHandler for ViWm {
             }
         };
 
+        self.commit_launcher(surface);
         xdg_shell::handle_popup_commit(&mut self.popups, surface);
     }
 }

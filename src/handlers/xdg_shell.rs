@@ -324,6 +324,10 @@ impl ViWm {
         if self.desktop_hidden && focus.is_some() {
             return;
         }
+        if let Some(launcher) = &mut self.launcher_focus {
+            launcher.previous = focus;
+            return;
+        }
         let keyboard = self.seat.get_keyboard().unwrap();
         if keyboard.current_focus() != focus {
             // A pending command must not follow a click or newly opened window.

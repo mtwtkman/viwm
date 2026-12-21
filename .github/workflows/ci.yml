@@ -21,7 +21,7 @@ jobs:
         run: cargo +stable build
       - name: Install nested input test tools
         if: github.event_name == 'pull_request'
-        run: sudo apt-get install -y libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool wev foot swayidle swaylock wayland-protocols python3-gi gir1.2-gtk-4.0
+        run: sudo apt-get install -y libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool wev foot fuzzel swayidle swaylock wayland-protocols python3-gi gir1.2-gtk-4.0
       - name: Check nested Wayland input
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
@@ -33,6 +33,7 @@ jobs:
           bash tests/nested-lock.sh ./target/debug/viwm suspend
           bash tests/nested-popup.sh ./target/debug/viwm
           bash tests/nested-primary.sh ./target/debug/viwm
+          VIWM_TEST_PRIVACY_SHIELD=1 bash tests/nested-launcher.sh ./target/debug/viwm
       - run: cargo +stable test
       - name: Check the Linux idle sampler
         run: python3 tests/sample-idle.py -v

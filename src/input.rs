@@ -347,6 +347,9 @@ impl ViWm {
                     None
                 };
                 let action = action.or_else(|| {
+                    if state.launcher_focus.is_some() {
+                        return None;
+                    }
                     if state
                         .popup_grab
                         .as_ref()
@@ -441,6 +444,7 @@ impl ViWm {
 
         self.desktop_hidden = true;
         self.release_pressed_keys(time);
+        self.close_launcher();
         self.set_window_focus(None, serial);
         // Clearing keyboard focus does not always call SeatHandler::focus_changed.
         set_data_device_focus(&self.display_handle, &self.seat, None);
@@ -573,6 +577,7 @@ impl ViWm {
 
                 if ButtonState::Pressed == button_state
                     && !pointer.is_grabbed()
+                    && self.launcher_focus.is_none()
                     && !self.on_toolbar(pointer.current_location())
                 {
                     if let Some((window, _loc)) = self

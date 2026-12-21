@@ -21,7 +21,10 @@ use smithay::{
         idle_notify::IdleNotifierState,
         output::OutputManagerState,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
-        shell::xdg::{decoration::XdgDecorationState, XdgShellState},
+        shell::{
+            wlr_layer::WlrLayerShellState,
+            xdg::{decoration::XdgDecorationState, XdgShellState},
+        },
         shm::ShmState,
         socket::ListeningSocketSource,
     },
@@ -56,6 +59,8 @@ pub struct ViWm {
     // Smithay State
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
+    pub(crate) layer_shell_state: WlrLayerShellState,
+    pub(crate) launcher_focus: Option<crate::handlers::launcher::LauncherFocus>,
     pub shm_state: ShmState,
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<ViWm>,
@@ -99,6 +104,7 @@ impl ViWm {
 
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
         XdgDecorationState::new::<Self>(&dh);
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
@@ -154,6 +160,8 @@ impl ViWm {
 
             compositor_state,
             xdg_shell_state,
+            layer_shell_state,
+            launcher_focus: None,
             shm_state,
             output_manager_state,
             seat_state,
@@ -230,7 +238,13 @@ impl ViWm {
         &self,
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
-        if self.desktop_hidden || self.on_toolbar(pos) {
+        if self.desktop_hidden {
+            return None;
+        }
+        if self.launcher_focus.is_some() {
+            return self.launcher_surface_under(pos);
+        }
+        if self.on_toolbar(pos) {
             return None;
         }
         self.space
