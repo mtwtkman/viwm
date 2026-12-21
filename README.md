@@ -238,12 +238,13 @@ unlocked and on. Let startup activity settle. Keep hands off for each run:
 # In viwm:
 python3 contrib/sample-idle.py viwm $(pgrep -u "$(id -u)" -x viwm) > viwm-idle.json
 # In river + kwm:
-python3 contrib/sample-idle.py river-kwm $(pgrep -u "$(id -u)" -x 'river|kwm') > river-kwm-idle.json
+python3 contrib/sample-idle.py river-kwm $(pgrep -u "$(id -u)" -x 'river|kwm|kwm-status') > river-kwm-idle.json
 ```
 
 Check that the PIDs are the current compositor and WM. If the river setup
-runs a separate persistent status helper, include its PID in the second
-command. Leave fuzzel closed for this idle baseline; launcher latency needs
+runs a separate persistent helper other than `kwm-status`, include its PID in
+the second command. Do not start a helper just to include it. The per-process
+rows let one run report both the core and status-inclusive scopes. Leave fuzzel closed for this idle baseline; launcher latency needs
 a different test. Repeat each capture before treating a small gap as real.
 
 The sampler reads the explicit PIDs at the start and end of the 90-second
@@ -251,3 +252,20 @@ window. It reports CPU time as a percentage of one logical core, separates
 CPU attributed to reaped children, and reads proportional set size (PSS)
 once at the end. Unavailable PSS is `null`, not zero. This is not a power,
 GPU or wakeup measurement, and unlisted live helpers are not counted.
+
+### Initial core-only idle baseline (2026-12-21)
+
+Maintainer-reported on ThinkPad X121e (Void Linux), one 90-second capture per
+session, at 100 accounting ticks/s. The viwm executable was the packaged
+`7833e3f` build of PR #39 (source tree identical to main `c905f60`).
+
+| Processes sampled | Own CPU ticks | CPU (% of one core) | PSS at end (KiB) |
+| --- | ---: | ---: | ---: |
+| viwm, including its clock | 0 | 0.0000 | 37,185 |
+| river + kwm | 52 (18 + 34) | 0.5778 | 46,838 |
+
+Both observed zero reaped-child CPU ticks. The measured PSS difference was
+9,653 KiB. Zero CPU ticks means no CPU time was recorded at this measurement
+resolution, not that viwm used no CPU. This is a starting baseline before
+adding more widgets, not a feature-equivalent comparison: the river run did
+not include `kwm-status`, and neither run measures GPU work, power or wakeups.
