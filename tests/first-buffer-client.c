@@ -1,0 +1,114 @@
+/* Configure a normal xdg_toplevel, then let the test choose when it draws. */
+#define _GNU_SOURCE
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <wayland-client.h>
+#include "xdg-shell-client-protocol.h"
+
+static struct wl_compositor *compositor;
+static struct wl_shm *shm;
+static struct xdg_wm_base *shell;
+static bool configured;
+static int32_t width, height;
+
+static void global(void *unused, struct wl_registry *registry, uint32_t name,
+                   const char *interface, uint32_t version) {
+    (void)unused;
+    (void)version;
+    if (strcmp(interface, "wl_compositor") == 0)
+        compositor = wl_registry_bind(registry, name, &wl_compositor_interface, 1);
+    else if (strcmp(interface, "wl_shm") == 0)
+        shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
+    else if (strcmp(interface, "xdg_wm_base") == 0)
+        shell = wl_registry_bind(registry, name, &xdg_wm_base_interface, 1);
+}
+
+static void removed(void *unused, struct wl_registry *registry, uint32_t name) {
+    (void)unused; (void)registry; (void)name;
+}
+
+static void ping(void *unused, struct xdg_wm_base *base, uint32_t serial) {
+    (void)unused;
+    xdg_wm_base_pong(base, serial);
+}
+
+static void configure(void *unused, struct xdg_surface *surface, uint32_t serial) {
+    (void)unused;
+    xdg_surface_ack_configure(surface, serial);
+    configured = true;
+}
+
+static void size_changed(void *unused, struct xdg_toplevel *top, int32_t w,
+                         int32_t h, struct wl_array *states) {
+    (void)unused; (void)top; (void)states;
+    width = w;
+    height = h;
+}
+
+static void closed(void *unused, struct xdg_toplevel *top) {
+    (void)unused; (void)top;
+}
+
+int main(void) {
+    static const struct wl_registry_listener registry_listener = {
+        .global = global, .global_remove = removed,
+    };
+    static const struct xdg_wm_base_listener base_listener = { .ping = ping };
+    static const struct xdg_surface_listener surface_listener = { .configure = configure };
+    static const struct xdg_toplevel_listener top_listener = {
+        .configure = size_changed, .close = closed,
+    };
+    struct wl_display *display = wl_display_connect(NULL);
+    if (!display)
+        return 1;
+    wl_registry_add_listener(wl_display_get_registry(display), &registry_listener, NULL);
+    if (wl_display_roundtrip(display) < 0 || !compositor || !shm || !shell)
+        return 2;
+    xdg_wm_base_add_listener(shell, &base_listener, NULL);
+    struct wl_surface *surface = wl_compositor_create_surface(compositor);
+    struct xdg_surface *xdg = xdg_wm_base_get_xdg_surface(shell, surface);
+    xdg_surface_add_listener(xdg, &surface_listener, NULL);
+    struct xdg_toplevel *top = xdg_surface_get_toplevel(xdg);
+    xdg_toplevel_add_listener(top, &top_listener, NULL);
+    wl_surface_commit(surface);
+    while (!configured)
+        if (wl_display_dispatch(display) < 0)
+            return 3;
+
+    printf("configured %d %d\n", width, height);
+    fflush(stdout);
+    if (getchar() == 'm') {
+        if (width < 1 || height < 1 || width > 4096 || height > 4096)
+            return 4;
+        int32_t bytes = width * height * 4;
+        int fd = memfd_create("viwm-first-buffer-test", MFD_CLOEXEC);
+        if (fd < 0 || ftruncate(fd, bytes) < 0)
+            return 5;
+        struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, bytes);
+        struct wl_buffer *buffer = wl_shm_pool_create_buffer(
+            pool, 0, width, height, width * 4, WL_SHM_FORMAT_XRGB8888);
+        wl_shm_pool_destroy(pool);
+        close(fd);
+        wl_surface_attach(surface, buffer, 0, 0);
+        wl_surface_damage(surface, 0, 0, width, height);
+        wl_surface_commit(surface);
+        if (wl_display_roundtrip(display) < 0)
+            return 6;
+        puts("mapped");
+        fflush(stdout);
+        if (getchar() != 'q')
+            return 7;
+        wl_buffer_destroy(buffer);
+    }
+    xdg_toplevel_destroy(top);
+    xdg_surface_destroy(xdg);
+    wl_surface_destroy(surface);
+    if (wl_display_roundtrip(display) < 0)
+        return 8;
+    wl_display_disconnect(display);
+    return 0;
+}
