@@ -244,11 +244,19 @@ printf 'Super+bracketleft and Super+Escape both enter Normal mode without leakin
 
 # Move the focused second client toward the first one. Repeating at the edge
 # must do nothing. Typing before clicking confirms that keyboard focus follows
-# the moved client; clicking each slot then confirms the new locations.
+# the moved client. The stationary pointer must follow the screen position,
+# so both the wheel and the first click go to the new occupant of that slot.
+xdotool mousemove --window "$window" "${first_point[@]}"
+old_axis=$(grep -Ec 'wl_pointer[^]]*\][[:space:]]+axis:' "$test_dir/wev.log" || :)
+old_click=$(grep -Ec 'wl_pointer[^]]*\][[:space:]]+button:.*button: 272 .*state: 1' "$test_dir/wev.log" || :)
 xdotool key Super_L+Escape "Shift_L+$previous" "Shift_L+$previous" i e
 wait_for grep -Fq "utf8: 'e'" "$test_dir/wev2.log"
-xdotool mousemove --window "$window" "${first_point[@]}" click 1 key f
+xdotool click 4 click 1 key f
+wait_for grep -Eq 'wl_pointer[^]]*\][[:space:]]+axis:' "$test_dir/wev2.log"
+wait_for grep -Eq 'wl_pointer[^]]*\][[:space:]]+button:.*button: 272 .*state: 1' "$test_dir/wev2.log"
 wait_for grep -Fq "utf8: 'f'" "$test_dir/wev2.log"
+[[ $(grep -Ec 'wl_pointer[^]]*\][[:space:]]+axis:' "$test_dir/wev.log" || :) == "$old_axis" ]]
+[[ $(grep -Ec 'wl_pointer[^]]*\][[:space:]]+button:.*button: 272 .*state: 1' "$test_dir/wev.log" || :) == "$old_click" ]]
 xdotool mousemove --window "$window" "${second_point[@]}" click 1 key g
 wait_for seen "utf8: 'g'"
 if grep -Eq "utf8: '[ef]'" "$test_dir/wev.log" ||
@@ -257,7 +265,7 @@ if grep -Eq "utf8: '[ef]'" "$test_dir/wev.log" ||
     printf 'Tile swap leaked a shortcut or sent input to the wrong client.\n' >&2
     exit 1
 fi
-printf 'Shifted directions swap tile positions and keep focus on the moved client.\n'
+printf 'Tile swap kept keyboard focus and retargeted stationary clicks and scrolling.\n'
 stop_second
 printf 'Opening a second Wayland client splits the tile; closing it restores the whole output.\n'
 

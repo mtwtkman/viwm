@@ -467,9 +467,9 @@ impl ViWm {
                 self.modal_sequence = ModalSequence::Idle;
                 self.input_mode = mode;
             }
-            KeyboardAction::Focus(direction) => self.select_neighbor(direction, false),
-            KeyboardAction::Move(direction) => self.select_neighbor(direction, true),
-            KeyboardAction::Resize(direction) => self.resize_focused_tile(direction),
+            KeyboardAction::Focus(direction) => self.select_neighbor(direction, false, time),
+            KeyboardAction::Move(direction) => self.select_neighbor(direction, true, time),
+            KeyboardAction::Resize(direction) => self.resize_focused_tile(direction, time),
             KeyboardAction::Split(axis) => self.tab_mut().next_split = axis,
             KeyboardAction::NewTab => self.new_tab(time),
             KeyboardAction::CycleTab { backwards } => self.cycle_tab(backwards, time),
@@ -532,6 +532,16 @@ impl ViWm {
         }
         self.intercepted_keys.clear();
         self.popup_input.clear();
+    }
+
+    fn reconcile_pointer_target(&mut self, time: u32) {
+        let pointer = self.seat.get_pointer().unwrap();
+        if !pointer.is_grabbed() {
+            let under = self.surface_under(pointer.current_location());
+            if pointer.current_focus().as_ref() != under.as_ref().map(|(surface, _)| surface) {
+                self.refresh_pointer(time);
+            }
+        }
     }
 
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
@@ -634,6 +644,7 @@ impl ViWm {
 
                 let button_state = event.state();
                 if button_state == ButtonState::Pressed {
+                    self.reconcile_pointer_target(event.time_msec());
                     self.focus_prefix_started = None;
                 }
 
@@ -685,6 +696,7 @@ impl ViWm {
                 pointer.frame(self);
             }
             InputEvent::PointerAxis { event, .. } => {
+                self.reconcile_pointer_target(event.time_msec());
                 let source = event.source();
 
                 let horizontal_amount = event.amount(Axis::Horizontal).unwrap_or_else(|| {
