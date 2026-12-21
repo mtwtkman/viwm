@@ -11,7 +11,7 @@ app = Gtk.Application(application_id=f"test.viwm.Primary{sys.argv[1].title()}")
 
 
 def activate(application):
-    window = Gtk.ApplicationWindow(application=application)
+    window = Gtk.ApplicationWindow(application=application, decorated=False)
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
     entry = Gtk.Entry()
     entry.set_size_request(300, 52)
