@@ -87,12 +87,7 @@ impl XdgShellHandler for ViWm {
             return;
         };
         let window = window.clone();
-        let logical_focus = self.launcher_focus.as_ref().map_or_else(
-            || self.seat.get_keyboard().unwrap().current_focus(),
-            |launcher| launcher.previous.clone(),
-        );
-        let was_focused = logical_focus
-            .is_some_and(|focus| self.popup_window_root(&focus) == *surface.wl_surface());
+        let was_focused = self.desktop_return_focus().as_ref() == Some(surface.wl_surface());
         let parent = surface.parent();
         let page = &mut self.tabs[index];
         let was_fullscreen = page.fullscreen.as_ref() == Some(surface.wl_surface());
@@ -132,6 +127,11 @@ impl XdgShellHandler for ViWm {
             let focus = next
                 .as_ref()
                 .and_then(|window| window.toplevel().map(|top| top.wl_surface().clone()));
+            if self.desktop_hidden {
+                // Store only the future desktop target, never focus it while locked.
+                self.session_lock.replace_return_focus(focus);
+                return;
+            }
             if let Some(window) = next {
                 self.space.raise_element(&window, true);
                 if let Some(top) = window
@@ -324,6 +324,20 @@ impl ViWm {
             });
             self.set_window_focus(root, serial);
         }
+    }
+
+    pub(crate) fn desktop_return_focus(&self) -> Option<WlSurface> {
+        if self.desktop_hidden {
+            return self.session_lock.return_focus().cloned();
+        }
+        if let Some(launcher) = &self.launcher_focus {
+            return launcher.previous.clone();
+        }
+        self.seat
+            .get_keyboard()
+            .unwrap()
+            .current_focus()
+            .map(|surface| self.popup_window_root(&surface))
     }
 
     pub(crate) fn set_window_focus(&mut self, focus: Option<WlSurface>, serial: Serial) {

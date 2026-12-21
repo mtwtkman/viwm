@@ -15,11 +15,12 @@ tests=$2
 wm_pid=
 swaylock_pid=
 fixture_pid=
+second_pid=
 idle_pid=
 suspend_pid=
 cleanup() {
     result=$?
-    for pid in "$suspend_pid" "$idle_pid" "$swaylock_pid" "$fixture_pid" "$wm_pid"; do
+    for pid in "$suspend_pid" "$idle_pid" "$swaylock_pid" "$fixture_pid" "$second_pid" "$wm_pid"; do
         if [[ -n $pid ]]; then
             kill "$pid" 2>/dev/null || :
             wait "$pid" 2>/dev/null || :
@@ -29,7 +30,7 @@ cleanup() {
         kill "$(cat "$d/client.pid")" 2>/dev/null || :
     fi
     if (( result != 0 )); then
-        tail -n 50 "$d"/{wm,wev,fixture,swaylock,idle,suspend,rejected}.log >&2 || :
+        tail -n 50 "$d"/{wm,wev,second,fixture,swaylock,idle,suspend,rejected}.log >&2 || :
     fi
     rm -rf -- "$d"
 }
@@ -148,6 +149,47 @@ if grep -Fq "utf8: 'b'" "$d/wev.log"; then
     exit 1
 fi
 printf 'The session lock lifecycle fixture obtained the lock, covered the output, and restored application input after unlock.\n'
+
+# The previously focused tile can exit during an ordinary session lock.
+# Keep the desktop hidden until the same fixture performs its normal unlock,
+# then send input to the surviving tile without requiring a mouse click.
+stdbuf -oL wev >"$d/second.log" 2>&1 &
+second_pid=$!
+wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+enter:' "$d/second.log"
+last_width() {
+    sed -nE 's/.*xdg_toplevel[^]]*\] configure: width: ([0-9]+);.*/\1/p' "$d/wev.log" | tail -n1
+}
+is_split() {
+    local size
+    size=$(last_width)
+    [[ -n $size ]] && (( size > 0 && size < width ))
+}
+wait_for is_split
+"$d/lock-client" <&3 >"$d/fixture.log" 2>&1 &
+fixture_pid=$!
+wait_for grep -qx locked "$d/fixture.log"
+wait_for black
+kill "$second_pid"
+wait "$second_pid" 2>/dev/null || :
+second_pid=
+refilled() {
+    [[ $(last_width) == "$width" ]]
+}
+wait_for refilled
+xdotool key j
+black
+printf u >&3
+wait "$fixture_pid"
+fixture_pid=
+grep -qx unlocked "$d/fixture.log"
+wait_for python3 "$tests/toolbar-pixels.py" "$window" 202b43 title
+xdotool key f
+wait_for grep -Fq "utf8: 'f'" "$d/wev.log"
+if grep -Fq "utf8: 'j'" "$d/wev.log"; then
+    echo 'Normal client received a key after the previous tile closed during lock.' >&2
+    exit 1
+fi
+printf 'Unlock restored focus to the surviving tile without forwarding any locked input.\n'
 
 swaylock --config /dev/null --color 224466 >"$d/swaylock.log" 2>&1 &
 swaylock_pid=$!
