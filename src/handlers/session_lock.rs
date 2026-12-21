@@ -50,6 +50,18 @@ struct ActiveLock {
     previous_focus: Option<WlSurface>,
 }
 
+impl SessionLock {
+    pub(crate) fn return_focus(&self) -> Option<&WlSurface> {
+        self.active.as_ref()?.previous_focus.as_ref()
+    }
+
+    pub(crate) fn replace_return_focus(&mut self, focus: Option<WlSurface>) {
+        if let Some(lock) = &mut self.active {
+            lock.previous_focus = focus;
+        }
+    }
+}
+
 impl ViWm {
     pub(crate) fn enable_session_lock(&mut self) {
         self.session_lock.manager = Some(SessionLockManagerState::new::<Self, _>(
@@ -163,16 +175,7 @@ impl SessionLockHandler for ViWm {
         if self.desktop_hidden || self.space.outputs().next().is_none() {
             return;
         }
-        let previous_focus = self.launcher_focus.as_ref().map_or_else(
-            || {
-                self.seat
-                    .get_keyboard()
-                    .unwrap()
-                    .current_focus()
-                    .map(|surface| self.popup_window_root(&surface))
-            },
-            |launcher| launcher.previous.clone(),
-        );
+        let previous_focus = self.desktop_return_focus();
         self.hide_desktop(
             SERIAL_COUNTER.next_serial(),
             Clock::<Monotonic>::new().now().as_millis(),
@@ -203,13 +206,31 @@ impl SessionLockHandler for ViWm {
         };
         // Release held keys to the old focus before re-entering an app. Do
         // not carry the locker's pressed keys or modifiers into that app.
-        self.release_pressed_keys(Clock::<Monotonic>::new().now().as_millis());
+        let time = Clock::<Monotonic>::new().now().as_millis();
+        self.release_pressed_keys(time);
         self.desktop_hidden = false;
-        self.set_window_focus(
-            lock.previous_focus
-                .filter(|s| s.is_alive() && self.window_on_tab(s).is_some()),
-            SERIAL_COUNTER.next_serial(),
-        );
+
+        let visible = lock.previous_focus.and_then(|surface| {
+            self.window_on_tab(&surface)
+                .filter(|(tab, window)| {
+                    surface.is_alive()
+                        && *tab == self.active_tab
+                        && self.space.element_location(window).is_some()
+                })
+                .map(|(_, window)| (surface, window.clone()))
+        });
+        let focus = visible.map(|(surface, window)| {
+            self.space.raise_element(&window, true);
+            if let Some(top) = window
+                .toplevel()
+                .filter(|top| top.is_initial_configure_sent())
+            {
+                top.send_pending_configure();
+            }
+            surface
+        });
+        self.set_window_focus(focus, SERIAL_COUNTER.next_serial());
+        self.refresh_pointer(time);
     }
 }
 
