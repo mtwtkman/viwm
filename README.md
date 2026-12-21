@@ -87,6 +87,13 @@ Wayland clients can middle-click to paste selected text via the PRIMARY
 selection, independently of clipboard copy/paste. The nested check
 `bash tests/nested-primary.sh ./target/debug/viwm` uses two GTK processes.
 
+## Pointer cursors
+
+The nested and persistent native sessions display cursor images supplied by
+Wayland apps and honor requests to hide the pointer. Native mode uses a yellow
+marker when the app has not provided an image. Native smoke mode always uses
+the marker. The client cursor does not render above the lock screen.
+
 ## Application launcher
 
 With fuzzel installed on `PATH`, enter Normal mode with **Super+[** or **Super+Escape**,

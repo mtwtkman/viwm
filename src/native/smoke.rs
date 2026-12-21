@@ -474,16 +474,24 @@ fn run_session(
                         [0.0, 0.0, 0.0, 1.0],
                     )?
                 } else {
-                    let pos = state.seat.get_pointer().unwrap().current_location();
-                    let cursor = DesktopOverlay::Cursor(SolidColorRenderElement::new(
-                        cursor_id.clone(),
-                        Rectangle::new((pos.x as i32, pos.y as i32).into(), (8, 8).into()),
-                        smithay::backend::renderer::utils::CommitCounter::default(),
-                        [0.95, 0.75, 0.25, 1.0],
-                        Kind::Cursor,
-                    ));
+                    let mut overlays = if mode == NativeMode::Smoke {
+                        Vec::new()
+                    } else {
+                        state.cursor_elements(&mut device.renderer)
+                    };
+                    if overlays.is_empty()
+                        && (mode == NativeMode::Smoke || !state.cursor_client_controlled())
+                    {
+                        let pos = state.seat.get_pointer().unwrap().current_location();
+                        overlays.push(DesktopOverlay::Cursor(SolidColorRenderElement::new(
+                            cursor_id.clone(),
+                            Rectangle::new((pos.x as i32, pos.y as i32).into(), (8, 8).into()),
+                            smithay::backend::renderer::utils::CommitCounter::default(),
+                            [0.95, 0.75, 0.25, 1.0],
+                            Kind::Cursor,
+                        )));
+                    }
                     let bar = toolbar.element(&mut device.renderer, size.w, size.h, &state)?;
-                    let mut overlays = vec![cursor];
                     overlays.extend(bar.map(DesktopOverlay::Toolbar));
                     smithay::desktop::space::render_output(
                         &output,
@@ -515,6 +523,9 @@ fn run_session(
             // An undamaged frame may still carry a client frame request.
             if !state.desktop_hidden {
                 state.launcher_frame(&output);
+                if mode != NativeMode::Smoke {
+                    state.cursor_frame(&output);
+                }
                 state.space.elements().for_each(|window| {
                     window.send_frame(&output, state.start_time.elapsed(), None, |_, _| {
                         Some(output.clone())
