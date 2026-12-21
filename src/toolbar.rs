@@ -265,7 +265,7 @@ impl Toolbar {
         output_height: i32,
         state: &ViWm,
     ) -> Result<Option<MemoryRenderBufferRenderElement<GlesRenderer>>, GlesError> {
-        if width <= 0 || height(output_height) == 0 {
+        if !state.show_toolbar() || width <= 0 || height(output_height) == 0 {
             self.clock_deadline = None;
             return Ok(None);
         }

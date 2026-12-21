@@ -65,6 +65,7 @@ pub struct ViWm {
 pub(crate) struct TabPage {
     pub layout: Layout<Window>,
     pub next_split: Option<Axis>,
+    pub fullscreen: Option<WlSurface>,
     pub focus: Option<WlSurface>,
 }
 
@@ -73,6 +74,7 @@ impl TabPage {
         Self {
             layout: Layout::Empty,
             next_split: None,
+            fullscreen: None,
             focus: None,
         }
     }
@@ -229,7 +231,14 @@ impl ViWm {
             })
     }
 
+    pub(crate) fn show_toolbar(&self) -> bool {
+        self.tab().fullscreen.is_none() || self.modal_sequence.command().is_some()
+    }
+
     pub(crate) fn on_toolbar(&self, pos: Point<f64, Logical>) -> bool {
+        if !self.show_toolbar() {
+            return false;
+        }
         self.space
             .outputs()
             .next()

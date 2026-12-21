@@ -8,9 +8,9 @@ use smithay::{
         wayland_protocols::xdg::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode, shell::server::xdg_toplevel,
         },
-        wayland_server::protocol::{wl_seat, wl_surface::WlSurface},
+        wayland_server::protocol::{wl_output::WlOutput, wl_seat, wl_surface::WlSurface},
     },
-    utils::{Serial, SERIAL_COUNTER},
+    utils::{Clock, Monotonic, Serial, SERIAL_COUNTER},
     wayland::{
         compositor::with_states,
         shell::xdg::{
@@ -61,6 +61,7 @@ impl XdgShellHandler for ViWm {
             .tile_bounds()
             .unwrap_or_else(|| TileRect::new((0, 0).into(), (1, 1).into()));
         let page = self.tab_mut();
+        page.fullscreen = None;
         let axis = if page.layout.last().is_some() {
             page.next_split.take()
         } else {
@@ -83,6 +84,10 @@ impl XdgShellHandler for ViWm {
         let window = window.clone();
         let page = &mut self.tabs[index];
         page.layout.remove(&window);
+        let was_fullscreen = page.fullscreen.as_ref() == Some(surface.wl_surface());
+        if was_fullscreen {
+            page.fullscreen = None;
+        }
         if page.focus.as_ref() == Some(surface.wl_surface()) {
             page.focus = None;
         }
@@ -92,17 +97,34 @@ impl XdgShellHandler for ViWm {
         let keyboard = self.seat.get_keyboard().unwrap();
         let was_focused = keyboard.current_focus().as_ref() == Some(surface.wl_surface());
         self.space.unmap_elem(&window);
-        if was_focused {
+        self.retile();
+        if was_focused || was_fullscreen {
             let next = self.tab().layout.last().cloned();
             let focus = next
                 .as_ref()
                 .and_then(|window| window.toplevel().map(|top| top.wl_surface().clone()));
             if let Some(window) = next {
                 self.space.raise_element(&window, true);
+                if let Some(top) = window
+                    .toplevel()
+                    .filter(|top| top.is_initial_configure_sent())
+                {
+                    top.send_pending_configure();
+                }
             }
             self.set_window_focus(focus, SERIAL_COUNTER.next_serial());
         }
-        self.retile();
+        if was_fullscreen {
+            self.refresh_pointer(Clock::<Monotonic>::new().now().as_millis());
+        }
+    }
+
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
+        self.client_fullscreen(surface, true);
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        self.client_fullscreen(surface, false);
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
@@ -240,7 +262,7 @@ impl ViWm {
     }
 
     pub(crate) fn move_focused_to_tab(&mut self, backwards: bool, time: u32) {
-        if self.desktop_hidden || self.tabs.len() < 2 {
+        if self.desktop_hidden || self.tabs.len() < 2 || self.tab().fullscreen.is_some() {
             return;
         }
         let keyboard = self.seat.get_keyboard().unwrap();
@@ -263,6 +285,7 @@ impl ViWm {
         let index = self.adjacent_tab(backwards);
         self.tab_mut().layout.remove(&window);
         let destination = &mut self.tabs[index];
+        destination.fullscreen = None;
         let anchor = remembered_window(destination).cloned();
         let axis = anchor.as_ref().and_then(|_| destination.next_split.take());
         destination
@@ -297,7 +320,6 @@ impl ViWm {
             return;
         }
         let keyboard = self.seat.get_keyboard().unwrap();
-        let pointer = self.seat.get_pointer().unwrap();
         self.tab_mut().focus = keyboard.current_focus().filter(|surface| {
             self.window_on_tab(surface)
                 .is_some_and(|(owner, _)| owner == self.active_tab)
@@ -316,7 +338,13 @@ impl ViWm {
         self.active_tab = index;
         self.retile();
 
-        let focus = remembered_window(self.tab()).cloned();
+        let focus = self
+            .tab()
+            .fullscreen
+            .as_ref()
+            .and_then(|surface| self.window_on_tab(surface).map(|(_, window)| window))
+            .or_else(|| remembered_window(self.tab()))
+            .cloned();
         let surface = focus
             .as_ref()
             .and_then(|window| window.toplevel().map(|top| top.wl_surface().clone()));
@@ -329,8 +357,16 @@ impl ViWm {
                 top.send_pending_configure();
             }
         }
+        self.set_window_focus(surface, SERIAL_COUNTER.next_serial());
+        self.refresh_pointer(time);
+    }
+
+    fn refresh_pointer(&mut self, time: u32) {
+        if self.desktop_hidden {
+            return;
+        }
         let serial = SERIAL_COUNTER.next_serial();
-        self.set_window_focus(surface, serial);
+        let pointer = self.seat.get_pointer().unwrap();
         let location = pointer.current_location();
         let under = self.surface_under(location);
         pointer.motion(
@@ -384,6 +420,9 @@ impl ViWm {
     }
 
     pub(crate) fn resize_focused_tile(&mut self, direction: Direction) {
+        if self.tab().fullscreen.is_some() {
+            return;
+        }
         let Some(bounds) = self.tile_bounds() else {
             return;
         };
@@ -397,6 +436,9 @@ impl ViWm {
     }
 
     pub(crate) fn select_neighbor(&mut self, direction: Direction, swap: bool) {
+        if self.tab().fullscreen.is_some() {
+            return;
+        }
         let Some(bounds) = self.tile_bounds() else {
             return;
         };
@@ -425,26 +467,109 @@ impl ViWm {
         }
     }
 
+    pub(crate) fn toggle_fullscreen(&mut self, time: u32) {
+        let target = if self.tab().fullscreen.is_some() {
+            None
+        } else {
+            let Some(surface) = self.seat.get_keyboard().and_then(|key| key.current_focus()) else {
+                return;
+            };
+            if !self
+                .window_on_tab(&surface)
+                .is_some_and(|(index, _)| index == self.active_tab)
+            {
+                return;
+            }
+            Some(surface)
+        };
+        self.set_fullscreen(target, time);
+    }
+
+    fn client_fullscreen(&mut self, surface: ToplevelSurface, enabled: bool) {
+        let root = surface.wl_surface();
+        let focused = self.seat.get_keyboard().and_then(|key| key.current_focus());
+        let current = self.tab().fullscreen.as_ref() == Some(root);
+        let is_active = self
+            .window_on_tab(root)
+            .is_some_and(|(index, _)| index == self.active_tab);
+        if is_active
+            && current != enabled
+            && (!enabled || focused.as_ref() == Some(root))
+            && self.set_fullscreen(
+                enabled.then(|| root.clone()),
+                Clock::<Monotonic>::new().now().as_millis(),
+            )
+        {
+            return;
+        }
+        if surface.is_initial_configure_sent() {
+            surface.send_configure();
+        }
+    }
+
+    fn set_fullscreen(&mut self, target: Option<WlSurface>, time: u32) -> bool {
+        if self.desktop_hidden
+            || self.seat.get_keyboard().unwrap().is_grabbed()
+            || self.seat.get_pointer().unwrap().is_grabbed()
+        {
+            return false;
+        }
+        self.tab_mut().fullscreen = target;
+        self.retile();
+        self.refresh_pointer(time);
+        true
+    }
+
     pub(crate) fn retile(&mut self) {
+        let Some(full) = self
+            .space
+            .outputs()
+            .next()
+            .and_then(|out| self.space.output_geometry(out))
+        else {
+            return;
+        };
         let Some(bounds) = self.tile_bounds() else {
             return;
         };
+        let fullscreen = self.tab().fullscreen.clone();
         for (window, tile) in self.tab().layout.placements(bounds) {
-            let tile = inset_internal_edges(tile, bounds);
-            if self.space.element_location(&window) != Some(tile.loc) {
+            let Some(top) = window.toplevel() else {
+                continue;
+            };
+            let expanded = fullscreen.as_ref() == Some(top.wl_surface());
+            let tile = if expanded {
+                full
+            } else {
+                inset_internal_edges(tile, bounds)
+            };
+            if fullscreen.is_some() && !expanded {
+                self.space.unmap_elem(&window);
+            } else if self.space.element_location(&window) != Some(tile.loc) {
                 self.space.map_element(window.clone(), tile.loc, false);
             }
-            if let Some(top) = window.toplevel() {
-                top.with_pending_state(|state| {
-                    state.size = Some(tile.size);
-                    state.states.set(xdg_toplevel::State::TiledLeft);
-                    state.states.set(xdg_toplevel::State::TiledRight);
-                    state.states.set(xdg_toplevel::State::TiledTop);
-                    state.states.set(xdg_toplevel::State::TiledBottom);
-                });
-                if top.is_initial_configure_sent() {
-                    top.send_pending_configure();
+            top.with_pending_state(|state| {
+                state.size = Some(tile.size);
+                if expanded {
+                    state.states.set(xdg_toplevel::State::Fullscreen);
+                } else {
+                    state.states.unset(xdg_toplevel::State::Fullscreen);
                 }
+                for edge in [
+                    xdg_toplevel::State::TiledLeft,
+                    xdg_toplevel::State::TiledRight,
+                    xdg_toplevel::State::TiledTop,
+                    xdg_toplevel::State::TiledBottom,
+                ] {
+                    if expanded {
+                        state.states.unset(edge);
+                    } else {
+                        state.states.set(edge);
+                    }
+                }
+            });
+            if top.is_initial_configure_sent() {
+                top.send_pending_configure();
             }
         }
     }
