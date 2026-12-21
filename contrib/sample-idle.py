@@ -24,16 +24,43 @@ def snapshot(pids):
     return (start + time.monotonic_ns()) // 2, stats
 
 
-def read_pss(pid, identity):
-    proc = Path("/proc") / str(pid)
+PSS_FIELDS = {
+    "Pss": "pss_kib",
+    "Pss_Anon": "pss_anon_kib",
+    "Pss_File": "pss_file_kib",
+    "Pss_Shmem": "pss_shmem_kib",
+}
+
+
+def parse_pss(lines):
+    fields = dict.fromkeys(PSS_FIELDS.values())
+    for line in lines:
+        key, sep, value = line.partition(":")
+        if sep and key in PSS_FIELDS:
+            size, unit = value.split()
+            if unit == "kB":
+                fields[PSS_FIELDS[key]] = int(size)
+    return fields
+
+
+def read_pss(pid, identity, proc_root=Path("/proc")):
+    proc = proc_root / str(pid)
     try:
         with (proc / "smaps_rollup").open() as file:
-            pss = next((int(line.split()[1]) for line in file if line.startswith("Pss:")), None)
-        if parse_stat((proc / "stat").read_bytes())[1] != identity:
-            return None
-        return pss
+            fields = parse_pss(file)
+        if parse_stat((proc / "stat").read_bytes())[1] == identity:
+            return fields
     except OSError:
-        return None
+        pass
+    return dict.fromkeys(PSS_FIELDS.values())
+
+
+def pss_totals(records):
+    totals = {}
+    for field in PSS_FIELDS.values():
+        values = [record[field] for record in records]
+        totals[f"total_{field}"] = sum(values) if None not in values else None
+    return totals
 
 
 def cpu_deltas(before, after):
@@ -60,13 +87,17 @@ def measure(label, seconds, pids):
         except ValueError as error:
             raise ValueError(f"PID {pid}: {error}") from error
         records.append(
-            dict(pid=pid, name=name, own_cpu_ticks=own, reaped_children_cpu_ticks=reaped,
-                 pss_kib=read_pss(pid, identity))
+            dict(
+                pid=pid,
+                name=name,
+                own_cpu_ticks=own,
+                reaped_children_cpu_ticks=reaped,
+                **read_pss(pid, identity),
+            )
         )
 
     total_own = sum(record["own_cpu_ticks"] for record in records)
     total_reaped = sum(record["reaped_children_cpu_ticks"] for record in records)
-    pss = [record["pss_kib"] for record in records]
     return dict(
         schema_version=1,
         label=label,
@@ -74,7 +105,7 @@ def measure(label, seconds, pids):
         ticks_per_second=hz,
         own_cpu_pct_one_core=cpu_pct(total_own),
         reaped_children_cpu_pct_one_core=cpu_pct(total_reaped),
-        total_pss_kib=sum(pss) if None not in pss else None,
+        **pss_totals(records),
         processes=records,
     )
 
