@@ -194,7 +194,12 @@ fn modal_action(
     alt: bool,
     shift: bool,
 ) -> Option<KeyboardAction> {
-    if logo && !ctrl && !alt && symbol.raw() == keysyms::KEY_Escape {
+    if logo
+        && !ctrl
+        && !alt
+        && (symbol.raw() == keysyms::KEY_Escape
+            || (symbol.raw() == keysyms::KEY_bracketleft && !shift))
+    {
         return Some(KeyboardAction::Mode(InputMode::Normal));
     }
     if mode == InputMode::Insert {
@@ -859,6 +864,26 @@ mod tests {
         }
         assert_eq!(key(keysyms::KEY_Return), Some(KeyboardAction::LaunchFuzzel));
         assert_eq!(key(keysyms::KEY_Return), None);
+    }
+
+    #[test]
+    fn super_bracket_and_super_escape_enter_normal_mode() {
+        use super::{modal_action, InputMode, KeyboardAction};
+        let key = |sym: u32, logo, ctrl, alt, shift| {
+            modal_action(InputMode::Insert, sym.into(), logo, ctrl, alt, shift)
+        };
+        for sym in [keysyms::KEY_Escape, keysyms::KEY_bracketleft] {
+            assert_eq!(
+                key(sym, true, false, false, false),
+                Some(KeyboardAction::Mode(InputMode::Normal))
+            );
+        }
+        let bracket = keysyms::KEY_bracketleft;
+        assert_eq!(key(bracket, false, false, false, false), None);
+        assert_eq!(key(bracket, false, true, false, false), None);
+        assert_eq!(key(bracket, true, true, false, false), None);
+        assert_eq!(key(bracket, true, false, true, false), None);
+        assert_eq!(key(bracket, true, false, false, true), None);
     }
 
     #[test]

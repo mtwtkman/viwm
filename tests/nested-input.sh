@@ -230,17 +230,17 @@ printf 'Normal f enters fullscreen, survives a tab switch, and restores both til
 
 # The new client is initially focused. Prove that modal movement changes the
 # receiver and that the mode/control key presses and releases do not leak.
-xdotool key Super_L+Escape "$previous" i b
+xdotool key Super_L+bracketleft "$previous" i b
 wait_for grep -Fq "utf8: 'b'" "$test_dir/wev.log"
 xdotool key Super_L+Escape "$next" i c
 wait_for grep -Fq "utf8: 'c'" "$test_dir/wev2.log"
 if grep -Fq "utf8: 'b'" "$test_dir/wev2.log" ||
    grep -Fq "utf8: 'c'" "$test_dir/wev.log" ||
-   grep -E 'wl_keyboard[^]]*\][[:space:]]+key:.*key: (9|31|43|44|45|46); state:' "$test_dir/wev.log" "$test_dir/wev2.log"; then
+   grep -E 'wl_keyboard[^]]*\][[:space:]]+key:.*key: (9|31|34|43|44|45|46); state:' "$test_dir/wev.log" "$test_dir/wev2.log"; then
     printf 'Modal key or input reached the wrong client.\n' >&2
     exit 1
 fi
-printf 'Modal focus routes keys to each intended tile without forwarding the control keys.\n'
+printf 'Super+bracketleft and Super+Escape both enter Normal mode without leaking the control keys.\n'
 
 # Move the focused second client toward the first one. Repeating at the edge
 # must do nothing. Typing before clicking confirms that keyboard focus follows
