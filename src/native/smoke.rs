@@ -247,6 +247,11 @@ fn run_session(
     output.create_global::<ViWm>(&state.display_handle);
     let handle = event_loop.handle();
     handle.register_dispatcher(dispatcher)?;
+    if mode == NativeMode::Session {
+        if let Err(error) = crate::power::watch(&handle, &mut state) {
+            eprintln!("Battery status unavailable: {error}");
+        }
+    }
     let mut scanout = Some(Scanout::open(&session, &handle)?);
     scanout.as_ref().unwrap().configure_output(&output);
     state.space.map_output(&output, (0, 0));
