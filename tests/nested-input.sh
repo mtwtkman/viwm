@@ -206,6 +206,28 @@ check_split_gap() {
 }
 if [[ $override == s ]]; then check_split_gap x; else check_split_gap y; fi
 
+# Fullscreen replaces the tiled view, including for pointer hit testing, but
+# preserves the split and the focused client when toggled off.
+xdotool key Super_L+Escape f
+wait_for has_size "$test_dir/wev2.log" "$width $host_height"
+wait_for python3 "$pixel_helper" "$window" toolbar-hidden
+xdotool mousemove --window "$window" 30 12 click 1 key i k
+wait_for grep -Fq "utf8: 'k'" "$test_dir/wev2.log"
+xdotool key Super_L+Escape t
+wait_for python3 "$pixel_helper" "$window" 314533 no-title
+xdotool key g Shift_L+t
+wait_for python3 "$pixel_helper" "$window" toolbar-hidden
+xdotool key f i
+wait_for has_size "$test_dir/wev.log" "$first_size"
+wait_for has_size "$test_dir/wev2.log" "$second_size"
+wait_for python3 "$pixel_helper" "$window" 202b43 title
+xdotool key Super_L+Escape g t Shift_L+t i
+if seen "utf8: 'k'"; then
+    printf 'Fullscreen input went to a hidden window.\n' >&2
+    exit 1
+fi
+printf 'Normal f enters fullscreen, survives a tab switch, and restores both tiles.\n'
+
 # The new client is initially focused. Prove that modal movement changes the
 # receiver and that the mode/control key presses and releases do not leak.
 xdotool key Super_L+Escape "$previous" i b
@@ -382,7 +404,7 @@ printf 'Toolbar follows the focused client title and clears it on an empty tab.\
 printf '[csd]\npreferred=client\n' >"$test_dir/foot.ini"
 start_foot() {
     WAYLAND_DISPLAY=$(cat "$test_dir/socket-name") WAYLAND_DEBUG=client \
-        foot -c "$test_dir/foot.ini" >"$test_dir/foot.log" 2>&1 &
+        foot -c "$test_dir/foot.ini" "$@" >"$test_dir/foot.log" 2>&1 &
     foot_pid=$!
 }
 start_foot
@@ -424,9 +446,16 @@ if grep -Eq 'wl_keyboard[@#][0-9]+\.key\([^,]+, [^,]+, 16, ' "$test_dir/foot.log
 fi
 printf 'Only confirmed :q closes the focused window and restores the remaining tile and focus.\n'
 
-# Keep a live foot window for the privacy-shield coverage below.
-start_foot
+# Verify a real app's xdg_toplevel fullscreen request, then restore the
+# layout so the privacy-shield check below keeps its existing fixture.
+start_foot --fullscreen
+wait_for grep -Eq 'xdg_toplevel[@#][0-9]+\.set_fullscreen\(' "$test_dir/foot.log"
+wait_for grep -Eq "xdg_toplevel[@#][0-9]+\\.configure\\($width, $host_height," "$test_dir/foot.log"
 wait_for grep -Eq 'wl_surface[@#][0-9]+\.attach\(wl_buffer[@#][0-9]+' "$test_dir/foot.log"
+wait_for python3 "$pixel_helper" "$window" toolbar-hidden
+xdotool key Super_L+Escape f i
+wait_for python3 "$pixel_helper" "$window" 202b43 title
+printf 'A foot fullscreen request configures the whole output and can be reversed.\n'
 [[ $(wc -l <"$test_dir/startup.log") -eq 1 ]]
 printf 'The startup script ran once on the viwm socket; its nonzero exit did not stop the session.\n'
 

@@ -46,7 +46,7 @@ try:
         finally:
             destroy_image(image)
     black = argv[2] == "black"
-    corner = argv[2] == "corner"
+    corner = argv[2] in {"corner", "toolbar-hidden"}
     clock = argv[2] == "clock"
     date = argv[2] in {"date", "no-date"}
     width, height = (
@@ -59,7 +59,10 @@ try:
         raise SystemExit("Could not read the test window")
     try:
         if corner:
-            raise SystemExit((get_pixel(image, 0, 0) & 0xFFFFFF) not in {int(value, 16) for value in argv[3:]})
+            pixel = get_pixel(image, 0, 0) & 0xFFFFFF
+            if argv[2] == "toolbar-hidden":
+                raise SystemExit(pixel in {0x202B43, 0x314533})
+            raise SystemExit(pixel not in {int(value, 16) for value in argv[3:]})
         if clock or date:
             # HH:MM and MM-DD each occupy five glyph cells.
             covered = [

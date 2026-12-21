@@ -53,6 +53,7 @@ enum KeyboardAction {
     },
     CloseEmptyTab,
     CloseFocusedWindow,
+    ToggleFullscreen,
     #[cfg(feature = "test-privacy-shield")]
     TestPrivacyShield,
 }
@@ -186,6 +187,7 @@ fn modal_action(
         match symbol.raw() {
             keysyms::KEY_t if shift => KeyboardAction::CloseEmptyTab,
             keysyms::KEY_t => KeyboardAction::NewTab,
+            keysyms::KEY_f if !shift => KeyboardAction::ToggleFullscreen,
             keysyms::KEY_v => KeyboardAction::Split(Some(SplitAxis::X)),
             keysyms::KEY_s => KeyboardAction::Split(Some(SplitAxis::Y)),
             keysyms::KEY_Escape => KeyboardAction::Split(None),
@@ -406,6 +408,7 @@ impl ViWm {
             KeyboardAction::MoveToTab { backwards } => self.move_focused_to_tab(backwards, time),
             KeyboardAction::CloseEmptyTab => self.close_empty_tab(time),
             KeyboardAction::CloseFocusedWindow => self.close_focused_window(),
+            KeyboardAction::ToggleFullscreen => self.toggle_fullscreen(time),
             KeyboardAction::Native(action) => {
                 self.modal_sequence = ModalSequence::Idle;
                 if action == NativeKeyAction::Quit || self.native_action.is_none() {
