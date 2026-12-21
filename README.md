@@ -25,8 +25,10 @@ percentage points. It uses the opposite divider if there is none on that side.
 Each side retains at least 20% of that split; focus stays on the same window.
 **t** opens a new tab page, **Tab / Shift+Tab** cycle forward/back, and
 **Shift+t** closes the current page only if it is empty. Each page keeps its
-own layout, next split direction and remembered focus. New windows open on
-the active page; switching does not close hidden clients.
+own layout, next split direction and remembered focus. **Ctrl+Tab** and
+**Ctrl+Shift+Tab** move the focused window to the next or previous page and
+follow it, without restarting the app. New windows open on the active page;
+switching does not close hidden clients.
 Windows that negotiate XDG decorations, including foot, have no per-window frame
 or title bar. The viwm toolbar remains visible. Apps that draw their own header
 without negotiating decorations may still display it.

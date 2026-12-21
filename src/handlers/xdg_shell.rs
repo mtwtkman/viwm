@@ -170,6 +170,19 @@ pub fn handle_popup_commit(popups: &mut PopupManager, surface: &WlSurface) {
     }
 }
 
+fn remembered_window(page: &TabPage) -> Option<&Window> {
+    page.focus
+        .as_ref()
+        .and_then(|surface| {
+            page.layout.find(&|window| {
+                window
+                    .toplevel()
+                    .is_some_and(|top| top.wl_surface() == surface)
+            })
+        })
+        .or_else(|| page.layout.last())
+}
+
 impl ViWm {
     pub(crate) fn set_window_focus(&mut self, focus: Option<WlSurface>, serial: Serial) {
         if self.desktop_hidden && focus.is_some() {
@@ -213,9 +226,46 @@ impl ViWm {
         if self.seat.get_pointer().unwrap().is_grabbed() {
             return;
         }
+        self.select_tab(self.adjacent_tab(backwards), time);
+    }
+
+    fn adjacent_tab(&self, backwards: bool) -> usize {
         let count = self.tabs.len();
         let step = if backwards { count - 1 } else { 1 };
-        self.select_tab((self.active_tab + step) % count, time);
+        (self.active_tab + step) % count
+    }
+
+    pub(crate) fn move_focused_to_tab(&mut self, backwards: bool, time: u32) {
+        if self.desktop_hidden || self.tabs.len() < 2 {
+            return;
+        }
+        let keyboard = self.seat.get_keyboard().unwrap();
+        if keyboard.is_grabbed() || self.seat.get_pointer().unwrap().is_grabbed() {
+            return;
+        }
+        let Some(bounds) = self.tile_bounds() else {
+            return;
+        };
+        let Some(surface) = keyboard.current_focus() else {
+            return;
+        };
+        let Some((origin, window)) = self.window_on_tab(&surface) else {
+            return;
+        };
+        if origin != self.active_tab {
+            return;
+        }
+        let window = window.clone();
+        let index = self.adjacent_tab(backwards);
+        self.tab_mut().layout.remove(&window);
+        let destination = &mut self.tabs[index];
+        let anchor = remembered_window(destination).cloned();
+        let axis = anchor.as_ref().and_then(|_| destination.next_split.take());
+        destination
+            .layout
+            .insert(window, anchor.as_ref(), bounds, axis);
+        destination.focus = Some(surface);
+        self.select_tab(index, time);
     }
 
     pub(crate) fn close_empty_tab(&mut self, time: u32) {
@@ -244,7 +294,10 @@ impl ViWm {
         }
         let keyboard = self.seat.get_keyboard().unwrap();
         let pointer = self.seat.get_pointer().unwrap();
-        self.tab_mut().focus = keyboard.current_focus();
+        self.tab_mut().focus = keyboard.current_focus().filter(|surface| {
+            self.window_on_tab(surface)
+                .is_some_and(|(owner, _)| owner == self.active_tab)
+        });
         let old: Vec<_> = self.space.elements().cloned().collect();
         for window in old {
             window.set_activated(false);
@@ -259,19 +312,7 @@ impl ViWm {
         self.active_tab = index;
         self.retile();
 
-        let page = self.tab();
-        let focus = page
-            .focus
-            .as_ref()
-            .and_then(|surface| {
-                page.layout.find(&|window| {
-                    window
-                        .toplevel()
-                        .is_some_and(|top| top.wl_surface() == surface)
-                })
-            })
-            .or_else(|| page.layout.last())
-            .cloned();
+        let focus = remembered_window(self.tab()).cloned();
         let surface = focus
             .as_ref()
             .and_then(|window| window.toplevel().map(|top| top.wl_surface().clone()));

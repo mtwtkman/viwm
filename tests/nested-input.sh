@@ -302,6 +302,24 @@ if grep -Eq "utf8: '[pru]'" "$test_dir/wev.log" "$test_dir/wev2.log" ||
 fi
 printf 'Tab pages preserve independent layouts and focus, even when a hidden client exits.\n'
 
+# Move the focused client to the next page; the same client receives input,
+# the destination splits, and sending it back restores both pages.
+xdotool key Super_L+Escape Control_L+Tab i x
+wait_for grep -Fq "utf8: 'x'" "$test_dir/wev.log"
+wait_for has_size "$test_dir/wev3.log" "$first_size"
+wait_for has_size "$test_dir/wev.log" "$second_size"
+xdotool key Super_L+Escape Control_L+Shift_L+Tab i y
+wait_for seen "utf8: 'y'"
+wait_for has_size "$test_dir/wev.log" "$width $height"
+xdotool key Super_L+Escape Tab i
+wait_for has_size "$test_dir/wev3.log" "$width $height"
+xdotool key Super_L+Escape Shift_L+Tab i
+if grep -Eq "utf8: '[xy]'" "$test_dir/wev3.log"; then
+    printf 'Moving a window to another tab lost keyboard focus.\n' >&2
+    exit 1
+fi
+printf 'Ctrl+Tab and Ctrl+Shift+Tab move and follow a window without reopening it.\n'
+
 toolbar_image() {
     bar_hash=$(python3 "$pixel_helper" "$window" "$@")
 }
