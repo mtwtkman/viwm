@@ -26,6 +26,7 @@ use crate::{layout::Axis, state::ClientState, ViWm};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LaunchPlacement {
+    Auto,
     Split(Axis),
     Tab,
 }
@@ -141,7 +142,7 @@ impl ViWm {
     }
 }
 
-pub(crate) fn placement_for(surface: &WlSurface, consume: bool) -> Option<LaunchPlacement> {
+pub(crate) fn launch_placement(surface: &WlSurface, consume: bool) -> Option<LaunchPlacement> {
     let client = surface.client()?;
     let intent = client.get_data::<ClientState>()?.launch_intent.as_ref()?;
     let mut mode = intent.mode.lock().unwrap();

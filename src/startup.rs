@@ -40,16 +40,14 @@ pub(crate) fn launch_fuzzel(state: &mut ViWm, placement: Option<LaunchPlacement>
         return;
     }
     let mut command = wayland_command(state, "fuzzel");
-    if let Some(placement) = placement {
-        match state.prepare_launch_route(placement) {
-            Ok(socket) => {
-                command.env("WAYLAND_DISPLAY", socket);
-            }
-            Err(error) => {
-                state.command_error = Some("Could not prepare app placement");
-                eprintln!("Could not prepare app placement: {error}");
-                return;
-            }
+    match state.prepare_launch_route(placement.unwrap_or(LaunchPlacement::Auto)) {
+        Ok(socket) => {
+            command.env("WAYLAND_DISPLAY", socket);
+        }
+        Err(error) => {
+            state.command_error = Some("Could not prepare app launch");
+            eprintln!("Could not prepare app launch: {error}");
+            return;
         }
     }
     let result = watch(&state.loop_handle, command, |state, result| {
