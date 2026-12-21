@@ -75,6 +75,11 @@ try:
             if argv[2] == "toolbar-hidden":
                 raise SystemExit(pixel in {0x202B43, 0x314533})
             raise SystemExit(pixel not in {int(value, 16) for value in argv[3:]})
+        if argv[2] == "notice":
+            raise SystemExit(not any(
+                get_pixel(image, x, y) & 0xFFFFFF == 0xFFB49D
+                for x in range(160, width) for y in range(height)
+            ))
         if clock or date:
             # HH:MM and MM-DD each occupy five glyph cells.
             covered = [

@@ -63,6 +63,7 @@ fn local_clock(seconds: u64) -> (String, String) {
 const INSERT: [u8; 4] = [0x20, 0x2b, 0x43, 0xff];
 const NORMAL: [u8; 4] = [0x31, 0x45, 0x33, 0xff];
 const TEXT: [u8; 4] = [0xef, 0xf2, 0xf6, 0xff];
+const ERROR_TEXT: [u8; 4] = [0xff, 0xb4, 0x9d, 0xff];
 
 pub(crate) fn display_title(title: &str) -> String {
     let mut glyphs = title.trim().chars().map(|c| {
@@ -145,11 +146,11 @@ impl Status {
         }
     }
 
-    fn paint(self, pixels: &mut [u8], title: &str) {
+    fn paint(self, pixels: &mut [u8], title: &str, color: &[u8; 4]) {
         for pixel in pixels.chunks_exact_mut(4) {
             pixel.copy_from_slice(&self.background());
         }
-        self.paint_text(pixels, 8, &self.label(title));
+        self.paint_text_color(pixels, 8, &self.label(title), color);
     }
 
     fn paint_right_rail(
@@ -199,6 +200,10 @@ impl Status {
     }
 
     fn paint_text(self, pixels: &mut [u8], start: usize, text: &str) {
+        self.paint_text_color(pixels, start, text, &TEXT);
+    }
+
+    fn paint_text_color(self, pixels: &mut [u8], start: usize, text: &str, color: &[u8; 4]) {
         let width = self.width as usize;
         for (column, c) in text.chars().enumerate() {
             let x0 = start + column * 8;
@@ -210,7 +215,7 @@ impl Status {
                     for x in 0..8 {
                         if bits & (1 << x) != 0 {
                             let offset = ((y + 8) * width + x0 + x) * 4;
-                            pixels[offset..offset + 4].copy_from_slice(&TEXT);
+                            pixels[offset..offset + 4].copy_from_slice(color);
                         }
                     }
                 }
@@ -224,6 +229,7 @@ pub(crate) struct Toolbar {
     status: Option<Status>,
     title: String,
     command: Option<String>,
+    command_error: Option<&'static str>,
     buffer: Option<MemoryRenderBuffer>,
     clock: Option<(u64, (String, String))>,
     show_date: bool,
@@ -303,7 +309,8 @@ impl Toolbar {
         let command = state.modal_sequence.command();
         let full_repaint = Some(status) != self.status
             || self.title != state.focused_title
-            || self.command.as_deref() != command;
+            || self.command.as_deref() != command
+            || self.command_error != state.command_error;
         if full_repaint || clock_changed || hover_changed || battery_changed {
             let mut context = buffer.render();
             if self.status.is_some_and(|old| old.width != width) {
@@ -314,9 +321,11 @@ impl Toolbar {
                 .draw::<_, std::convert::Infallible>(|pixels| {
                     if full_repaint {
                         if let Some(command) = command {
-                            status.paint(pixels, &format!(":{command}"));
+                            status.paint(pixels, &format!(":{command}"), &TEXT);
+                        } else if let Some(error) = state.command_error {
+                            status.paint(pixels, error, &ERROR_TEXT);
                         } else {
-                            status.paint(pixels, &state.focused_title);
+                            status.paint(pixels, &state.focused_title, &TEXT);
                         }
                     }
                     let clock_damage = (width >= CLOCK_MIN_WIDTH).then(|| {
@@ -343,6 +352,7 @@ impl Toolbar {
             self.battery = battery;
             self.title.clone_from(&state.focused_title);
             self.command = command.map(str::to_owned);
+            self.command_error = state.command_error;
         }
         MemoryRenderBufferRenderElement::from_buffer(
             renderer,
@@ -376,7 +386,7 @@ mod tests {
         };
         assert_eq!(status.label("not enough room"), "INSERT   TAB 3/5");
         let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
-        status.paint(&mut pixels, "");
+        status.paint(&mut pixels, "", &TEXT);
         assert_eq!(pixels[..4], INSERT);
         assert!(pixels.chunks_exact(4).any(|pixel| pixel == TEXT));
         assert_eq!(height(24), 0);
@@ -403,7 +413,7 @@ mod tests {
         };
         let title = "long title that should not overwrite the clock";
         let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
-        status.paint(&mut pixels, title);
+        status.paint(&mut pixels, title, &TEXT);
         let before = pixels.clone();
         let damage = status.paint_right_rail(&mut pixels, "23:59", "", None);
         assert_eq!(damage.loc.x, 208);
@@ -435,7 +445,7 @@ mod tests {
             has_battery: true,
         };
         let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
-        status.paint(&mut pixels, "example");
+        status.paint(&mut pixels, "example", &TEXT);
         let charging = Battery::parse("Battery", "System", "1", "100", "Charging").unwrap();
         let discharging = Battery::parse("Battery", "System", "1", "100", "Discharging").unwrap();
         let damage = status.paint_right_rail(&mut pixels, "23:59", "12-21", Some(charging));

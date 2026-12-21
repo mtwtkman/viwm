@@ -51,7 +51,14 @@ pub(crate) fn launch_fuzzel(state: &mut ViWm) {
     );
     match result {
         Ok(token) => state.fuzzel_watch = Some(token),
-        Err(error) => eprintln!("Could not start fuzzel from PATH: {error}"),
+        Err(error) => {
+            state.command_error = Some(if error.kind() == io::ErrorKind::NotFound {
+                "fuzzel not found"
+            } else {
+                "Could not start fuzzel"
+            });
+            eprintln!("Could not start fuzzel from PATH: {error}");
+        }
     }
 }
 

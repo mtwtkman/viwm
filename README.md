@@ -23,6 +23,8 @@ In Normal mode, type **:q** and press
 **Enter** to ask the focused app to close its window. The toolbar shows the
 command as you type; **Escape** cancels it and **Backspace** edits it. Plain
 **q** does not close the window, and the command does not kill the app or exit viwm.
+An unknown command, an empty focus target for **:q**, or failure to start
+fuzzel from **:app** is shown in the toolbar until the next key or click.
 Tiles have a one-pixel gap only where they meet; there is no outer margin.
 In Normal mode, **f** toggles fullscreen for the focused window. The original
 split layout remains intact, and each tab remembers its fullscreen window.

@@ -454,6 +454,7 @@ impl ViWm {
         }
         let keyboard = self.seat.get_keyboard().unwrap();
         if keyboard.current_focus() != focus {
+            self.command_error = None;
             // A pending command must not follow a click or newly opened window.
             self.modal_sequence = Default::default();
             self.focus_prefix_started = None;
@@ -644,15 +645,15 @@ impl ViWm {
         })
     }
 
-    pub(crate) fn close_focused_window(&self) {
+    pub(crate) fn close_focused_window(&self) -> bool {
         let Some(keyboard) = self.seat.get_keyboard() else {
-            return;
+            return false;
         };
         if self.desktop_hidden || keyboard.is_grabbed() {
-            return;
+            return false;
         }
         let Some(focus) = keyboard.current_focus() else {
-            return;
+            return false;
         };
         if let Some((_, window)) = self
             .window_on_tab(&focus)
@@ -660,8 +661,10 @@ impl ViWm {
         {
             if let Some(top) = window.toplevel().filter(|top| top.alive()) {
                 top.send_close();
+                return true;
             }
         }
+        false
     }
 
     pub(crate) fn resize_focused_tile(&mut self, direction: Direction, time: u32) {
