@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     ffi::OsString,
     sync::Arc,
 };
@@ -45,6 +45,7 @@ pub struct ViWm {
 
     pub space: Space<Window>,
     pub(crate) tabs: Vec<TabPage>,
+    pub(crate) pending_toplevels: HashMap<WlSurface, PendingToplevel>,
     pub(crate) active_tab: usize,
     pub(crate) focused_title: String,
     pub(crate) desktop_hidden: bool,
@@ -79,6 +80,11 @@ pub struct ViWm {
     pub(crate) popup_input: VecDeque<(Serial, WlSurface)>,
 
     pub seat: Seat<Self>,
+}
+
+pub(crate) struct PendingToplevel {
+    pub(crate) window: Window,
+    pub(crate) fullscreen: bool,
 }
 
 pub(crate) struct TabPage {
@@ -150,6 +156,7 @@ impl ViWm {
 
             space,
             tabs: vec![TabPage::new()],
+            pending_toplevels: HashMap::new(),
             active_tab: 0,
             focused_title: String::new(),
             desktop_hidden: false,

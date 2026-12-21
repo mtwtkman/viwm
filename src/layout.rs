@@ -67,6 +67,7 @@ fn neighbor_rank(
     Some((off_axis, distance, offset))
 }
 
+#[derive(Clone)]
 pub(crate) enum Layout<T> {
     Empty,
     Leaf(T),
