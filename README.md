@@ -143,6 +143,9 @@ power-supply events. After an event, viwm reads battery status off the
 compositor loop and checks once more after two seconds to allow the driver to
 settle. There is no idle polling timer. For multiple system batteries, the
 first by device path is shown.
+On the ThinkPad X121e running Void Linux, the maintainer confirmed that
+plugging in AC after starting `viwm --native` on battery switches the icon to
+charging without restarting the compositor.
 
 ## Session startup script
 
