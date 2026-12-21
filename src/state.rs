@@ -8,7 +8,10 @@ use smithay::{
     desktop::{PopupGrab, PopupManager, Space, Window, WindowSurfaceType},
     input::{keyboard::Keycode, Seat, SeatState},
     reexports::{
-        calloop::{generic::Generic, EventLoop, Interest, LoopSignal, Mode, PostAction},
+        calloop::{
+            generic::Generic, EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction,
+            RegistrationToken,
+        },
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::wl_surface::WlSurface,
@@ -49,6 +52,8 @@ pub struct ViWm {
     pub(crate) test_privacy_shield: bool,
     pub(crate) session_lock: crate::handlers::session_lock::SessionLock,
     pub loop_signal: LoopSignal,
+    pub(crate) loop_handle: LoopHandle<'static, Self>,
+    pub(crate) fuzzel_watch: Option<RegistrationToken>,
     pub(crate) native_mode: Option<NativeMode>,
     pub(crate) battery: Option<crate::power::Battery>,
     pub(crate) native_action: Option<NativeKeyAction>,
@@ -150,6 +155,8 @@ impl ViWm {
             test_privacy_shield: false,
             session_lock: Default::default(),
             loop_signal,
+            loop_handle: event_loop.handle(),
+            fuzzel_watch: None,
             native_mode: None,
             battery: None,
             native_action: None,

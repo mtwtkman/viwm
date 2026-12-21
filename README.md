@@ -86,7 +86,10 @@ selection, independently of clipboard copy/paste. The nested check
 
 ## Application launcher
 
-Run `fuzzel` from foot in viwm. The launcher appears above the tiled windows;
+With fuzzel installed on `PATH`, press **Super+Escape** to enter Normal mode,
+type **:app**, and press **Enter**. fuzzel searches installed desktop entries
+using its own configuration. You can also run `fuzzel` from foot.
+The launcher appears above the tiled windows;
 when closed, keyboard input returns to the previous tile. Use the default
 exclusive keyboard focus and either `top` or `overlay`. This is one transient
 launcher on one output, not support for panels, reserved space or desktop
