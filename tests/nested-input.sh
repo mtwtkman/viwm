@@ -301,6 +301,39 @@ stop_second
 printf 'Control directions resize both split axes without changing client focus.\n'
 printf 'The requested split orientation applies once, then automatic splitting returns.\n'
 
+printf '[csd]\npreferred=client\n' >"$test_dir/foot.ini"
+start_foot() {
+    WAYLAND_DISPLAY=$(cat "$test_dir/socket-name") WAYLAND_DEBUG=client \
+        foot -c "$test_dir/foot.ini" "$@" >"$test_dir/foot.log" 2>&1 &
+    foot_pid=$!
+}
+foot_exited() {
+    ! kill -0 "$foot_pid" 2>/dev/null
+}
+
+# Split the first tile while an unrelated second tile stays last in the tree.
+# Closing foot must focus the other half of its own split, not the last tile.
+start_second
+wait_for has_size "$test_dir/wev.log" "$first_size"
+wait_for has_size "$test_dir/wev2.log" "$second_size"
+xdotool key Super_L+Escape "$previous" v
+start_foot
+wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$test_dir/foot.log"
+wait_for grep -Eq 'wl_surface[@#][0-9]+\.attach\(wl_buffer[@#][0-9]+' "$test_dir/foot.log"
+xdotool key colon q Return
+wait_for foot_exited
+wait "$foot_pid" || :
+foot_pid=
+wait_for has_size "$test_dir/wev.log" "$first_size"
+xdotool key i 1
+wait_for seen "utf8: '1'"
+if grep -Fq "utf8: '1'" "$test_dir/wev2.log"; then
+    echo 'Closing a tile focused the unrelated last window.' >&2
+    exit 1
+fi
+printf 'Closing a focused tile returned input to the split that fills its place.\n'
+stop_second
+
 start_second
 wait_for has_size "$test_dir/wev.log" "$first_size"
 wait_for has_size "$test_dir/wev2.log" "$second_size"
@@ -409,12 +442,7 @@ wait_for toolbar_restored 314533 "$return_bar"
 printf 'Toolbar follows the focused client title and clears it on an empty tab.\n'
 # foot explicitly asks for client-side decorations. viwm negotiates
 # server-side mode, but draws no frame of its own.
-printf '[csd]\npreferred=client\n' >"$test_dir/foot.ini"
-start_foot() {
-    WAYLAND_DISPLAY=$(cat "$test_dir/socket-name") WAYLAND_DEBUG=client \
-        foot -c "$test_dir/foot.ini" "$@" >"$test_dir/foot.log" 2>&1 &
-    foot_pid=$!
-}
+
 start_foot
 wait_for grep -Eq 'zxdg_toplevel_decoration_v1[@#][0-9]+\.set_mode\(1\)' "$test_dir/foot.log"
 wait_for grep -Eq 'zxdg_toplevel_decoration_v1[@#][0-9]+\.configure\(2\)' "$test_dir/foot.log"
@@ -438,9 +466,6 @@ if grep -Eq 'xdg_toplevel[@#][0-9]+\.close\(' "$test_dir/foot.log"; then
 fi
 xdotool key Return
 wait_for grep -Eq 'xdg_toplevel[@#][0-9]+\.close\(' "$test_dir/foot.log"
-foot_exited() {
-    ! kill -0 "$foot_pid" 2>/dev/null
-}
 wait_for foot_exited
 wait "$foot_pid" || :
 foot_pid=

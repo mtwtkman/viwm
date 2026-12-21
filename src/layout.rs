@@ -132,6 +132,30 @@ impl<T: Clone + PartialEq> Layout<T> {
         }
     }
 
+    fn first(&self) -> Option<&T> {
+        match self {
+            Self::Empty => None,
+            Self::Leaf(item) => Some(item),
+            Self::Split { first, .. } => first.first(),
+        }
+    }
+
+    /// Focus a leaf at the edge of the branch that will fill the removed slot.
+    pub(crate) fn close_neighbor(&self, item: &T) -> Option<&T> {
+        let Self::Split { first, second, .. } = self else {
+            return None;
+        };
+        if matches!(&**first, Self::Leaf(leaf) if leaf == item) {
+            return second.first();
+        }
+        if matches!(&**second, Self::Leaf(leaf) if leaf == item) {
+            return first.last();
+        }
+        first
+            .close_neighbor(item)
+            .or_else(|| second.close_neighbor(item))
+    }
+
     pub(crate) fn insert(
         &mut self,
         item: T,
@@ -473,6 +497,24 @@ mod tests {
         assert_eq!(layout.placements(bounds), vec![(3, bounds)]);
         layout.remove(&3);
         assert!(layout.placements(bounds).is_empty());
+    }
+
+    #[test]
+    fn close_focus_prefers_the_promoted_branch_over_the_last_tile() {
+        use super::Axis;
+        let bounds = rect(0, 24, 1280, 776);
+        let mut layout = Layout::Empty;
+        assert_eq!(layout.close_neighbor(&1), None);
+        layout.insert(1, None, bounds, None);
+        assert_eq!(layout.close_neighbor(&1), None);
+        layout.insert(2, Some(&1), bounds, Some(Axis::X));
+        layout.insert(3, Some(&1), bounds, Some(Axis::Y));
+        assert_eq!(layout.close_neighbor(&1), Some(&3));
+        assert_eq!(layout.close_neighbor(&3), Some(&1));
+        assert_eq!(layout.close_neighbor(&2), Some(&3));
+        assert_eq!(layout.close_neighbor(&99), None);
+        layout.remove(&3);
+        assert_eq!(layout.close_neighbor(&1), Some(&2));
     }
 
     #[test]

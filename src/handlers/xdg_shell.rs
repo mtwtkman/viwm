@@ -93,8 +93,13 @@ impl XdgShellHandler for ViWm {
             .is_some_and(|focus| self.popup_window_root(&focus) == *surface.wl_surface());
         let parent = surface.parent();
         let page = &mut self.tabs[index];
-        page.layout.remove(&window);
         let was_fullscreen = page.fullscreen.as_ref() == Some(surface.wl_surface());
+        let replacement = if index == self.active_tab && (was_focused || was_fullscreen) {
+            page.layout.close_neighbor(&window).cloned()
+        } else {
+            None
+        };
+        page.layout.remove(&window);
         if was_fullscreen {
             page.fullscreen = None;
         }
@@ -119,8 +124,9 @@ impl XdgShellHandler for ViWm {
                     *owner == index && self.space.element_location(window).is_some()
                 })
                 .map(|(_, window)| window)
-                .or_else(|| self.tab().layout.last())
-                .cloned();
+                .cloned()
+                .or(replacement)
+                .or_else(|| self.tab().layout.last().cloned());
             let focus = next
                 .as_ref()
                 .and_then(|window| window.toplevel().map(|top| top.wl_surface().clone()));
@@ -135,9 +141,7 @@ impl XdgShellHandler for ViWm {
             }
             self.set_window_focus(focus, SERIAL_COUNTER.next_serial());
         }
-        if was_fullscreen {
-            self.refresh_pointer(Clock::<Monotonic>::new().now().as_millis());
-        }
+        self.refresh_pointer(Clock::<Monotonic>::new().now().as_millis());
     }
 
     fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
