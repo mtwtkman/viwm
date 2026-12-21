@@ -26,7 +26,8 @@ use smithay::{
 };
 
 use crate::{
-    layout::{inset_internal_edges, neighbor, Direction, TileRect},
+    launch_route::{placement_for, LaunchPlacement},
+    layout::{inset_internal_edges, neighbor, Direction, Layout, TileRect},
     state::{PendingToplevel, TabPage},
     ViWm,
 };
@@ -320,7 +321,8 @@ impl ViWm {
         let top = pending.window.toplevel().unwrap();
         if let Some(bounds) = self.tile_bounds() {
             let output = self.space.outputs().next().unwrap();
-            let fullscreen = pending.fullscreen && !self.desktop_hidden;
+            let placement = placement_for(top.wl_surface(), false);
+            let fullscreen = pending.fullscreen && !self.desktop_hidden && placement.is_none();
             if fullscreen {
                 if let Some(full) = self.space.output_geometry(output) {
                     configure_tile(top, full, true);
@@ -328,12 +330,16 @@ impl ViWm {
             } else {
                 // Compute a size without splitting the visible layout or taking its pending direction.
                 let page = self.tab();
-                let mut preview = page.layout.clone();
+                let (mut preview, axis) = match placement {
+                    Some(LaunchPlacement::Tab) => (Layout::Empty, None),
+                    Some(LaunchPlacement::Split(axis)) => (page.layout.clone(), Some(axis)),
+                    None => (page.layout.clone(), page.next_split),
+                };
                 preview.insert(
                     pending.window.clone(),
                     self.placement_anchor(),
                     bounds,
-                    page.next_split,
+                    axis,
                 );
                 if let Some((_, tile)) = preview
                     .placements(bounds)
@@ -350,24 +356,36 @@ impl ViWm {
     fn map_toplevel(&mut self, pending: PendingToplevel) {
         let time = Clock::<Monotonic>::new().now().as_millis();
         self.dismiss_popup_grab(time);
-        let focused = self.placement_anchor().cloned();
         let window = pending.window;
         window.on_commit();
         let top = window.toplevel().unwrap().wl_surface().clone();
+        let placement = placement_for(&top, true);
+        if matches!(placement, Some(LaunchPlacement::Tab)) {
+            if self.desktop_hidden || self.seat.get_pointer().unwrap().is_grabbed() {
+                // Do not displace an active grab or reveal a desktop under lock.
+                let mut page = TabPage::new();
+                page.layout = Layout::Leaf(window);
+                page.focus = Some(top);
+                self.tabs.insert(self.active_tab + 1, page);
+                return;
+            }
+            self.new_tab(time);
+        }
+        let focused = self.placement_anchor().cloned();
         let bounds = self
             .tile_bounds()
             .unwrap_or_else(|| TileRect::new((0, 0).into(), (1, 1).into()));
         let activate = !self.desktop_hidden;
         let page = self.tab_mut();
         if activate {
-            page.fullscreen = pending.fullscreen.then(|| top.clone());
+            page.fullscreen = (pending.fullscreen && placement.is_none()).then(|| top.clone());
         }
-        let axis = page
-            .layout
-            .last()
-            .is_some()
-            .then(|| page.next_split.take())
-            .flatten();
+        let axis = match placement {
+            Some(LaunchPlacement::Split(axis)) => Some(axis),
+            Some(LaunchPlacement::Tab) => None,
+            None if page.layout.last().is_some() => page.next_split.take(),
+            None => None,
+        };
         page.layout
             .insert(window.clone(), focused.as_ref(), bounds, axis);
         self.space.map_element(window, bounds.loc, activate);
@@ -565,8 +583,7 @@ impl ViWm {
         if index == self.active_tab {
             return;
         }
-        let keyboard = self.seat.get_keyboard().unwrap();
-        self.tab_mut().focus = keyboard.current_focus().filter(|surface| {
+        self.tab_mut().focus = self.desktop_return_focus().filter(|surface| {
             self.window_on_tab(surface)
                 .is_some_and(|(owner, _)| owner == self.active_tab)
         });

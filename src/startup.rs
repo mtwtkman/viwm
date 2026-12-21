@@ -9,7 +9,7 @@ use smithay::reexports::{
     rustix::process::{pidfd_open, Pid, PidfdFlags},
 };
 
-use crate::ViWm;
+use crate::{launch_route::LaunchPlacement, ViWm};
 
 pub(crate) struct SessionChild(pub Child);
 
@@ -35,23 +35,34 @@ pub(crate) fn run(state: &ViWm, path: Option<&OsStr>) {
     }
 }
 
-pub(crate) fn launch_fuzzel(state: &mut ViWm) {
+pub(crate) fn launch_fuzzel(state: &mut ViWm, placement: Option<LaunchPlacement>) {
     if state.desktop_hidden || state.fuzzel_watch.is_some() || state.launcher_focus.is_some() {
         return;
     }
-    let result = watch(
-        &state.loop_handle,
-        wayland_command(state, "fuzzel"),
-        |state, result| {
-            state.fuzzel_watch = None;
-            if let Err(error) = result {
-                eprintln!("Could not reap fuzzel: {error}");
+    let mut command = wayland_command(state, "fuzzel");
+    if let Some(placement) = placement {
+        match state.prepare_launch_route(placement) {
+            Ok(socket) => {
+                command.env("WAYLAND_DISPLAY", socket);
             }
-        },
-    );
+            Err(error) => {
+                state.command_error = Some("Could not prepare app placement");
+                eprintln!("Could not prepare app placement: {error}");
+                return;
+            }
+        }
+    }
+    let result = watch(&state.loop_handle, command, |state, result| {
+        state.fuzzel_watch = None;
+        state.finish_launch_route(result.as_ref().is_ok_and(|status| status.success()));
+        if let Err(error) = result {
+            eprintln!("Could not reap fuzzel: {error}");
+        }
+    });
     match result {
         Ok(token) => state.fuzzel_watch = Some(token),
         Err(error) => {
+            state.finish_launch_route(false);
             state.command_error = Some(if error.kind() == io::ErrorKind::NotFound {
                 "fuzzel not found"
             } else {
@@ -66,6 +77,7 @@ pub(crate) fn stop_fuzzel(state: &mut ViWm) {
     if let Some(token) = state.fuzzel_watch.take() {
         state.loop_handle.remove(token);
     }
+    state.finish_launch_route(false);
 }
 
 fn spawn(state: &ViWm, path: &OsStr) -> io::Result<()> {

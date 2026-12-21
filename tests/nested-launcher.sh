@@ -22,12 +22,24 @@ cat >"$XDG_RUNTIME_DIR/selected" <<'SELECTED'
 #!/bin/sh
 printf '%s %s %s\n' "$WAYLAND_DISPLAY" "$XDG_SESSION_TYPE" "$XDG_CURRENT_DESKTOP" > "$XDG_RUNTIME_DIR/selected-app"
 SELECTED
-chmod +x "$XDG_RUNTIME_DIR/bin/fuzzel" "$XDG_RUNTIME_DIR/selected"
+cat >"$XDG_RUNTIME_DIR/place" <<'PLACE'
+#!/bin/sh
+printf '%s\n' "$$" >"$XDG_RUNTIME_DIR/placed.pid"
+printf '%s\n' "$WAYLAND_DISPLAY" >"$XDG_RUNTIME_DIR/placed.socket"
+exec stdbuf -oL wev >"$XDG_RUNTIME_DIR/placed.log" 2>&1
+PLACE
+chmod +x "$XDG_RUNTIME_DIR/bin/fuzzel" "$XDG_RUNTIME_DIR/selected" "$XDG_RUNTIME_DIR/place"
 cat >"$XDG_DATA_HOME/applications/viwm-test.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=Violet Widget Test
 Exec=$XDG_RUNTIME_DIR/selected
+DESKTOP
+cat >"$XDG_DATA_HOME/applications/viwm-placement.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Canvas Placement Fixture
+Exec=$XDG_RUNTIME_DIR/place
 DESKTOP
 export PATH="$XDG_RUNTIME_DIR/bin:$PATH"
 pid=
@@ -39,6 +51,9 @@ cleanup() {
         [[ -z $child ]] || kill "$child" 2>/dev/null || :
         [[ -z $child ]] || wait "$child" 2>/dev/null || :
     done
+    if [[ -s $XDG_RUNTIME_DIR/placed.pid ]]; then
+        kill "$(cat "$XDG_RUNTIME_DIR/placed.pid")" 2>/dev/null || :
+    fi
     if [[ -r $XDG_RUNTIME_DIR/client.pid ]]; then
         kill "$(cat "$XDG_RUNTIME_DIR/client.pid")" 2>/dev/null || :
     fi
@@ -129,7 +144,9 @@ command_log=$XDG_RUNTIME_DIR/command.log
 command_calls=$XDG_RUNTIME_DIR/fuzzel.calls
 start_command() {
     : >"$command_log"
-    xdotool key colon a p p Return
+    xdotool key colon
+    xdotool type "${1:-app}"
+    xdotool key Return
     wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$command_log"
 }
 command_reaped() {
@@ -183,6 +200,65 @@ wait_for enters "$((return_enters + 1))"
 xdotool key i n
 wait_for grep -Fq "utf8: 'n'" "$client"
 printf 'The launcher restored focus to the surviving tile when the previously focused tile exited.\n'
+
+# Full screen before a launch and after cancelling a pending :tab.
+xdotool key Super_L+Escape
+launch_count=$(wc -l <"$command_calls")
+before_cancel=$(grep -Ec 'wl_keyboard[^]]*\][[:space:]]+enter:' "$client")
+start_command tab
+xdotool key Escape
+wait_for command_reaped
+wait_for enters "$((before_cancel + 1))"
+xdotool key i u
+wait_for grep -Fq "utf8: 'u'" "$client"
+wait_for client_is_full
+test ! -e "$XDG_RUNTIME_DIR/placed.pid"
+[[ $(wc -l <"$command_calls") -eq $((launch_count + 1)) ]]
+
+host_height=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^HEIGHT=//p')
+tile_height=$((host_height - 24))
+place_size() {
+    grep -Eq "xdg_toplevel[^]]*\] configure: width: $1; height: $2$" "$XDG_RUNTIME_DIR/placed.log"
+}
+run_placement() {
+    local command=$1 w=$2 h=$3
+    rm -f -- "$XDG_RUNTIME_DIR/placed.pid" "$XDG_RUNTIME_DIR/placed.log" "$XDG_RUNTIME_DIR/placed.socket"
+    xdotool key Super_L+Escape
+    start_command "$command"
+    xdotool type canvas
+    xdotool key Return
+    wait_for test -s "$XDG_RUNTIME_DIR/placed.socket"
+    grep -Eq '^viwm-launch-' "$XDG_RUNTIME_DIR/placed.socket"
+    wait_for place_size "$w" "$h"
+    wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+enter:' "$XDG_RUNTIME_DIR/placed.log"
+    wait_for command_reaped
+    xdotool key i y
+    wait_for grep -Fq "utf8: 'y'" "$XDG_RUNTIME_DIR/placed.log"
+    local placed_pid
+    placed_pid=$(cat "$XDG_RUNTIME_DIR/placed.pid")
+    kill "$placed_pid"
+    placed_gone() { ! kill -0 "$placed_pid" 2>/dev/null; }
+    wait_for placed_gone
+    rm -f -- "$XDG_RUNTIME_DIR/placed.pid"
+    if [[ $command == tab ]]; then
+        # Close the now-empty launched tab and return to the original client.
+        local before_close
+        before_close=$(grep -Ec 'wl_keyboard[^]]*\][[:space:]]+enter:' "$client")
+        close_empty_placed_tab() {
+            xdotool key Super_L+Escape Shift_L+t
+            enters "$((before_close + 1))"
+        }
+        wait_for close_empty_placed_tab
+        xdotool key i t
+        wait_for grep -Fq "utf8: 't'" "$client"
+    else
+        wait_for client_is_full
+    fi
+}
+run_placement sp "$host_width" "$((tile_height - tile_height / 2))"
+run_placement vsp "$((host_width - host_width / 2))" "$tile_height"
+run_placement tab "$host_width" "$tile_height"
+printf ':sp, :vsp, and :tab placed actual fuzzel-launched windows; cancel left the layout unchanged.\n'
 
 if [[ ${VIWM_TEST_PRIVACY_SHIELD:-} == 1 ]]; then
     start_fuzzel
