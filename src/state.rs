@@ -56,6 +56,7 @@ pub struct ViWm {
     pub loop_signal: LoopSignal,
     pub(crate) loop_handle: LoopHandle<'static, Self>,
     pub(crate) fuzzel_watch: Option<RegistrationToken>,
+    pub(crate) launch_routes: crate::launch_route::LaunchRoutes,
     pub(crate) native_mode: Option<NativeMode>,
     pub(crate) battery: Option<crate::power::Battery>,
     pub(crate) native_action: Option<NativeKeyAction>,
@@ -168,6 +169,7 @@ impl ViWm {
             loop_signal,
             loop_handle: event_loop.handle(),
             fuzzel_watch: None,
+            launch_routes: Default::default(),
             native_mode: None,
             battery: None,
             native_action: None,
@@ -246,6 +248,7 @@ impl ViWm {
                     unsafe {
                         display.get_mut().dispatch_clients(state).unwrap();
                     }
+                    state.prune_launch_routes();
                     Ok(PostAction::Continue)
                 },
             )
@@ -300,9 +303,18 @@ impl ViWm {
 #[derive(Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
+    pub(crate) launch_intent: Option<Arc<crate::launch_route::LaunchIntent>>,
 }
 
 impl ClientData for ClientState {
-    fn initialized(&self, _client_id: ClientId) {}
-    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+    fn initialized(&self, _client_id: ClientId) {
+        if let Some(intent) = &self.launch_intent {
+            intent.connected();
+        }
+    }
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {
+        if let Some(intent) = &self.launch_intent {
+            intent.disconnected();
+        }
+    }
 }

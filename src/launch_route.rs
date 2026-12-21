@@ -1,0 +1,153 @@
+//! A short-lived launch intent, attached to the selected app's Wayland connection.
+//! Using a separate display socket leaves fuzzel's desktop entry and launch-prefix
+//! configuration alone, without guessing which newly appearing window it launched.
+use std::{
+    collections::HashMap,
+    io,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+
+use smithay::{
+    reexports::{
+        calloop::{
+            timer::{TimeoutAction, Timer},
+            RegistrationToken,
+        },
+        wayland_server::{protocol::wl_surface::WlSurface, Resource},
+    },
+    wayland::socket::ListeningSocketSource,
+};
+
+use crate::{layout::Axis, state::ClientState, ViWm};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LaunchPlacement {
+    Split(Axis),
+    Tab,
+}
+
+const LAUNCH_GRACE: Duration = Duration::from_secs(30);
+const MAX_ROUTES: usize = 32;
+
+pub(crate) struct LaunchIntent {
+    mode: Mutex<Option<LaunchPlacement>>,
+    clients: AtomicUsize,
+}
+
+impl LaunchIntent {
+    pub(crate) fn connected(&self) {
+        self.clients.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn disconnected(&self) {
+        self.clients.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+struct Route {
+    source: RegistrationToken,
+    intent: Arc<LaunchIntent>,
+    expired: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct LaunchRoutes {
+    sequence: u64,
+    active: Option<u64>,
+    routes: HashMap<u64, Route>,
+}
+
+impl ViWm {
+    pub(crate) fn prepare_launch_route(&mut self, mode: LaunchPlacement) -> io::Result<String> {
+        self.prune_launch_routes();
+        if self.launch_routes.routes.len() >= MAX_ROUTES {
+            return Err(io::Error::other("too many active launch displays"));
+        }
+        self.launch_routes.sequence = self.launch_routes.sequence.wrapping_add(1);
+        let id = self.launch_routes.sequence;
+        let name = format!("viwm-launch-{}-{id}", std::process::id());
+        let socket = ListeningSocketSource::with_name(&name)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        let intent = Arc::new(LaunchIntent {
+            mode: Mutex::new(Some(mode)),
+            clients: AtomicUsize::new(0),
+        });
+        let for_clients = intent.clone();
+        let source = self
+            .loop_handle
+            .insert_source(socket, move |stream, _, state| {
+                let client = ClientState {
+                    launch_intent: Some(for_clients.clone()),
+                    ..ClientState::default()
+                };
+                if let Err(error) = state.display_handle.insert_client(stream, Arc::new(client)) {
+                    eprintln!("Could not accept placed app connection: {error}");
+                }
+            })
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        self.launch_routes.routes.insert(
+            id,
+            Route {
+                source,
+                intent,
+                expired: false,
+            },
+        );
+        self.launch_routes.active = Some(id);
+        Ok(name)
+    }
+
+    pub(crate) fn finish_launch_route(&mut self, launched: bool) {
+        let Some(id) = self.launch_routes.active.take() else {
+            return;
+        };
+        // fuzzel may exit before the chosen app connects. Keep the display
+        // available during startup, then remove it once it has no clients.
+        if launched
+            && self
+                .loop_handle
+                .insert_source(Timer::from_duration(LAUNCH_GRACE), move |_, _, state| {
+                    state.expire_launch_route(id);
+                    TimeoutAction::Drop
+                })
+                .is_ok()
+        {
+            return;
+        }
+        self.expire_launch_route(id);
+    }
+
+    fn expire_launch_route(&mut self, id: u64) {
+        if let Some(route) = self.launch_routes.routes.get_mut(&id) {
+            route.expired = true;
+            route.intent.mode.lock().unwrap().take();
+        }
+        self.prune_launch_routes();
+    }
+
+    pub(crate) fn prune_launch_routes(&mut self) {
+        self.launch_routes.routes.retain(|_, route| {
+            if route.expired && route.intent.clients.load(Ordering::Relaxed) == 0 {
+                self.loop_handle.remove(route.source);
+                false
+            } else {
+                true
+            }
+        });
+    }
+}
+
+pub(crate) fn placement_for(surface: &WlSurface, consume: bool) -> Option<LaunchPlacement> {
+    let client = surface.client()?;
+    let intent = client.get_data::<ClientState>()?.launch_intent.as_ref()?;
+    let mut mode = intent.mode.lock().unwrap();
+    if consume {
+        mode.take()
+    } else {
+        *mode
+    }
+}

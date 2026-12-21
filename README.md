@@ -102,7 +102,12 @@ above the lock screen.
 
 With fuzzel installed on `PATH`, enter Normal mode with **Super+[** or **Super+Escape**,
 type **:app**, and press **Enter**. fuzzel searches installed desktop entries
-using its own configuration. You can also run `fuzzel` from foot.
+using its own configuration. **:sp** opens the chosen app in a top/bottom
+split, **:vsp** in a side-by-side split, and **:tab** in a new tab. These place
+the first new Wayland window from the launch; canceling creates no tile or
+tab. If a launch only controls an already-running app through its existing
+connection, viwm does not move unrelated or existing windows. **:app** keeps
+normal automatic placement. You can also run `fuzzel` from foot.
 The launcher appears above the tiled windows;
 when closed, keyboard input returns to the previous tile or the split that
 replaced it if it closed. Use the default

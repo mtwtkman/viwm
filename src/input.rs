@@ -11,6 +11,7 @@ use smithay::{
 };
 
 use crate::{
+    launch_route::LaunchPlacement,
     layout::{Axis as SplitAxis, Direction},
     state::ViWm,
 };
@@ -54,7 +55,7 @@ enum KeyboardAction {
     CloseEmptyTab,
     CloseFocusedWindow,
     UnknownCommand,
-    LaunchFuzzel,
+    LaunchFuzzel(Option<LaunchPlacement>),
     ToggleFullscreen,
     #[cfg(feature = "test-privacy-shield")]
     TestPrivacyShield,
@@ -118,7 +119,14 @@ impl ModalSequence {
                         keysyms::KEY_Return | keysyms::KEY_KP_Enter => {
                             let action = match text.as_str() {
                                 "q" => KeyboardAction::CloseFocusedWindow,
-                                "app" => KeyboardAction::LaunchFuzzel,
+                                "app" => KeyboardAction::LaunchFuzzel(None),
+                                "sp" => KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Split(
+                                    SplitAxis::Y,
+                                ))),
+                                "vsp" => KeyboardAction::LaunchFuzzel(Some(
+                                    LaunchPlacement::Split(SplitAxis::X),
+                                )),
+                                "tab" => KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Tab)),
                                 "" => KeyboardAction::Swallow,
                                 _ => KeyboardAction::UnknownCommand,
                             };
@@ -486,7 +494,9 @@ impl ViWm {
                 }
             }
             KeyboardAction::UnknownCommand => self.command_error = Some("Unknown command"),
-            KeyboardAction::LaunchFuzzel => crate::startup::launch_fuzzel(self),
+            KeyboardAction::LaunchFuzzel(placement) => {
+                crate::startup::launch_fuzzel(self, placement)
+            }
             KeyboardAction::ToggleFullscreen => self.toggle_fullscreen(time),
             KeyboardAction::Native(action) => {
                 self.focus_prefix_started = None;
@@ -900,13 +910,16 @@ mod tests {
         let mut key = |sym: u32| seq.handle(sym.into(), sym.into(), true, false);
         for invalid in [keysyms::KEY_Escape, keysyms::KEY_x, keysyms::KEY_space] {
             for sym in app.into_iter().chain([invalid, keysyms::KEY_Return]) {
-                assert_ne!(key(sym), Some(KeyboardAction::LaunchFuzzel));
+                assert_ne!(key(sym), Some(KeyboardAction::LaunchFuzzel(None)));
             }
         }
         for sym in app {
             assert_eq!(key(sym), Some(KeyboardAction::Swallow));
         }
-        assert_eq!(key(keysyms::KEY_Return), Some(KeyboardAction::LaunchFuzzel));
+        assert_eq!(
+            key(keysyms::KEY_Return),
+            Some(KeyboardAction::LaunchFuzzel(None))
+        );
         assert_eq!(key(keysyms::KEY_Return), None);
     }
 

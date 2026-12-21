@@ -5,6 +5,7 @@ mod handlers;
 
 mod icons;
 mod input;
+mod launch_route;
 mod layout;
 mod native;
 mod power;
