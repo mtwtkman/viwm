@@ -1,7 +1,11 @@
-use std::{collections::HashSet, ffi::OsString, sync::Arc};
+use std::{
+    collections::{HashSet, VecDeque},
+    ffi::OsString,
+    sync::Arc,
+};
 
 use smithay::{
-    desktop::{PopupManager, Space, Window, WindowSurfaceType},
+    desktop::{PopupGrab, PopupManager, Space, Window, WindowSurfaceType},
     input::{keyboard::Keycode, Seat, SeatState},
     reexports::{
         calloop::{generic::Generic, EventLoop, Interest, LoopSignal, Mode, PostAction},
@@ -11,7 +15,7 @@ use smithay::{
             Display, DisplayHandle,
         },
     },
-    utils::{Logical, Point},
+    utils::{Logical, Point, Serial},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
         idle_notify::IdleNotifierState,
@@ -58,6 +62,8 @@ pub struct ViWm {
     pub(crate) idle_notifier: IdleNotifierState<Self>,
     pub data_device_state: DataDeviceState,
     pub popups: PopupManager,
+    pub(crate) popup_grab: Option<PopupGrab<Self>>,
+    pub(crate) popup_input: VecDeque<(Serial, WlSurface)>,
 
     pub seat: Seat<Self>,
 }
@@ -152,6 +158,8 @@ impl ViWm {
             idle_notifier,
             data_device_state,
             popups,
+            popup_grab: None,
+            popup_input: VecDeque::new(),
             seat,
         }
     }

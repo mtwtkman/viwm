@@ -1,9 +1,13 @@
 use smithay::{
     delegate_xdg_decoration, delegate_xdg_shell,
     desktop::{
-        find_popup_root_surface, get_popup_toplevel_coords, PopupKind, PopupManager, Window,
+        find_popup_root_surface, get_popup_toplevel_coords, PopupKeyboardGrab, PopupKind,
+        PopupManager, PopupPointerGrab, PopupUngrabStrategy, Window,
     },
-    input::pointer::MotionEvent,
+    input::{
+        pointer::{Focus, MotionEvent},
+        Seat,
+    },
     reexports::{
         wayland_protocols::xdg::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode, shell::server::xdg_toplevel,
@@ -12,7 +16,7 @@ use smithay::{
     },
     utils::{Clock, Monotonic, Serial, SERIAL_COUNTER},
     wayland::{
-        compositor::with_states,
+        compositor::{get_parent, with_states},
         shell::xdg::{
             decoration::XdgDecorationHandler, PopupSurface, PositionerState, ToplevelSurface,
             XdgShellHandler, XdgShellState, XdgToplevelSurfaceData,
@@ -45,6 +49,7 @@ impl XdgShellHandler for ViWm {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        self.dismiss_popup_grab(Clock::<Monotonic>::new().now().as_millis());
         let keyboard = self.seat.get_keyboard().unwrap();
         let focused = keyboard.current_focus().and_then(|surface| {
             self.space
@@ -147,8 +152,49 @@ impl XdgShellHandler for ViWm {
         surface.send_repositioned(token);
     }
 
-    fn grab(&mut self, _surface: PopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
-        // TODO popup grabs
+    fn grab(&mut self, surface: PopupSurface, resource: wl_seat::WlSeat, serial: Serial) {
+        let popup = PopupKind::Xdg(surface.clone());
+        let seat = self.seat.clone();
+        let Some(root) = find_popup_root_surface(&popup).ok() else {
+            surface.send_popup_done();
+            return;
+        };
+        let keyboard = seat.get_keyboard().unwrap();
+        let pointer = seat.get_pointer().unwrap();
+        let focused = keyboard
+            .current_focus()
+            .map(|focus| self.popup_window_root(&focus));
+        let recent = self
+            .popup_input
+            .iter()
+            .any(|(input, owner)| *input == serial && *owner == root);
+        let previous = self.popup_grab.as_ref().map(|grab| grab.serial());
+        if self.desktop_hidden
+            || Seat::<Self>::from_resource(&resource).as_ref() != Some(&seat)
+            || focused.as_ref() != Some(&root)
+            || !recent
+            || !self.space.elements().any(|window| {
+                window
+                    .toplevel()
+                    .is_some_and(|top| top.wl_surface() == &root)
+            })
+            || (keyboard.is_grabbed() && !previous.is_some_and(|old| keyboard.has_grab(old)))
+            || (pointer.is_grabbed()
+                && !pointer.has_grab(serial)
+                && !previous.is_some_and(|old| pointer.has_grab(old)))
+        {
+            surface.send_popup_done();
+            return;
+        }
+        // Install Smithay's paired grabs only after checking both devices. This
+        // follows the Smithay Anvil example (see LICENSE-SMITHAY).
+        if let Ok(grab) = self.popups.grab_popup(root, popup, &seat, serial) {
+            self.modal_sequence = Default::default();
+            pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+            keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+            keyboard.set_focus(self, grab.current_grab(), serial);
+            self.popup_grab = Some(grab);
+        }
     }
 }
 
@@ -206,6 +252,58 @@ fn remembered_window(page: &TabPage) -> Option<&Window> {
 }
 
 impl ViWm {
+    pub(crate) fn popup_window_root(&self, surface: &WlSurface) -> WlSurface {
+        let mut root = surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        self.popups
+            .find_popup(&root)
+            .and_then(|popup| find_popup_root_surface(&popup).ok())
+            .unwrap_or(root)
+    }
+
+    pub(crate) fn record_popup_input(&mut self, serial: Serial, surface: &WlSurface) {
+        if self.desktop_hidden {
+            return;
+        }
+        // Retain the press as well as the release when they arrive in one
+        // dispatch, but do not grant input recorded on another toplevel.
+        let root = self.popup_window_root(surface);
+        if self.popup_input.len() == 8 {
+            self.popup_input.pop_front();
+        }
+        self.popup_input.push_back((serial, root));
+    }
+
+    pub(crate) fn dismiss_popup_grab(&mut self, time: u32) {
+        let Some(mut grab) = self.popup_grab.take() else {
+            return;
+        };
+        let keyboard = self.seat.get_keyboard().unwrap();
+        let pointer = self.seat.get_pointer().unwrap();
+        let keyboard_owned = keyboard.has_grab(grab.serial());
+        let pointer_owned = pointer.has_grab(grab.serial());
+        if !keyboard_owned && !pointer_owned {
+            return;
+        }
+        let serial = SERIAL_COUNTER.next_serial();
+        let root = grab.ungrab(PopupUngrabStrategy::All);
+        if keyboard_owned {
+            keyboard.unset_grab(self);
+        }
+        if pointer_owned {
+            pointer.unset_grab(self, serial, time);
+        }
+        if keyboard_owned && !self.desktop_hidden {
+            let root = root.filter(|surface| {
+                self.window_on_tab(surface)
+                    .is_some_and(|(index, _)| index == self.active_tab)
+            });
+            self.set_window_focus(root, serial);
+        }
+    }
+
     pub(crate) fn set_window_focus(&mut self, focus: Option<WlSurface>, serial: Serial) {
         if self.desktop_hidden && focus.is_some() {
             return;
@@ -214,6 +312,7 @@ impl ViWm {
         if keyboard.current_focus() != focus {
             // A pending command must not follow a click or newly opened window.
             self.modal_sequence = Default::default();
+            self.popup_input.clear();
         }
         let clearing = focus.is_none();
         keyboard.set_focus(self, focus, serial);
@@ -226,12 +325,13 @@ impl ViWm {
 
     pub(crate) fn refresh_focused_title(&mut self, focused: Option<&WlSurface>) {
         self.focused_title = focused
+            .map(|focus| self.popup_window_root(focus))
             .and_then(|root| {
-                let (index, _) = self.window_on_tab(root)?;
+                let (index, _) = self.window_on_tab(&root)?;
                 if index != self.active_tab {
                     return None;
                 }
-                with_states(root, |states| {
+                with_states(&root, |states| {
                     let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
                     let state = data.lock().unwrap();
                     state.title.as_deref().map(crate::toolbar::display_title)

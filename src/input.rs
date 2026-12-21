@@ -7,7 +7,7 @@ use smithay::{
         keyboard::{keysyms, FilterResult, KeyboardTarget, Keycode, Keysym},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
-    utils::{Serial, SERIAL_COUNTER},
+    utils::{Clock, Monotonic, Serial, SERIAL_COUNTER},
 };
 
 use crate::{
@@ -347,6 +347,13 @@ impl ViWm {
                     None
                 };
                 let action = action.or_else(|| {
+                    if state
+                        .popup_grab
+                        .as_ref()
+                        .is_some_and(|grab| !grab.has_ended())
+                    {
+                        return None;
+                    }
                     if state.input_mode == InputMode::Insert && !modifiers.logo {
                         return None;
                     }
@@ -381,6 +388,9 @@ impl ViWm {
             });
         let action = match result {
             FilterResult::Forward => {
+                if let Some(focus) = keyboard.current_focus() {
+                    self.record_popup_input(serial, &focus);
+                }
                 keyboard.input_forward(self, code, key_state, serial, time, modifiers_changed);
                 return;
             }
@@ -448,15 +458,26 @@ impl ViWm {
 
     pub(crate) fn release_pressed_keys(&mut self, time: u32) {
         self.modal_sequence = ModalSequence::Idle;
+        self.dismiss_popup_grab(time);
         if let Some(keyboard) = self.seat.get_keyboard() {
             for code in keyboard.pressed_keys() {
                 self.keyboard_event(code, KeyState::Released, SERIAL_COUNTER.next_serial(), time);
             }
         }
         self.intercepted_keys.clear();
+        self.popup_input.clear();
     }
 
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
+        // Smithay's ended grab restores the old pointer position and consumes
+        // the first motion. Retire it before dispatching that event.
+        if self
+            .popup_grab
+            .as_ref()
+            .is_some_and(|grab| grab.has_ended())
+        {
+            self.dismiss_popup_grab(Clock::<Monotonic>::new().now().as_millis());
+        }
         // Count backend keyboard/pointer input, including consumed WM shortcuts.
         // Synthetic releases during VT handoff bypass this method.
         if matches!(
@@ -579,6 +600,9 @@ impl ViWm {
                     }
                 };
 
+                if let Some(focus) = pointer.current_focus() {
+                    self.record_popup_input(serial, &focus);
+                }
                 pointer.button(
                     self,
                     &ButtonEvent {
