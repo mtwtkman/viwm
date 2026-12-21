@@ -102,7 +102,8 @@ With fuzzel installed on `PATH`, enter Normal mode with **Super+[** or **Super+E
 type **:app**, and press **Enter**. fuzzel searches installed desktop entries
 using its own configuration. You can also run `fuzzel` from foot.
 The launcher appears above the tiled windows;
-when closed, keyboard input returns to the previous tile. Use the default
+when closed, keyboard input returns to the previous tile or the split that
+replaced it if it closed. Use the default
 exclusive keyboard focus and either `top` or `overlay`. This is one transient
 launcher on one output, not support for panels, reserved space or desktop
 backgrounds. A desktop lock closes the launcher.

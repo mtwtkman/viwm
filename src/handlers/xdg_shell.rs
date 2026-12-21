@@ -87,9 +87,11 @@ impl XdgShellHandler for ViWm {
             return;
         };
         let window = window.clone();
-        let keyboard = self.seat.get_keyboard().unwrap();
-        let was_focused = keyboard
-            .current_focus()
+        let logical_focus = self.launcher_focus.as_ref().map_or_else(
+            || self.seat.get_keyboard().unwrap().current_focus(),
+            |launcher| launcher.previous.clone(),
+        );
+        let was_focused = logical_focus
             .is_some_and(|focus| self.popup_window_root(&focus) == *surface.wl_surface());
         let parent = surface.parent();
         let page = &mut self.tabs[index];

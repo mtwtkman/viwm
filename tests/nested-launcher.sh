@@ -32,9 +32,10 @@ DESKTOP
 export PATH="$XDG_RUNTIME_DIR/bin:$PATH"
 pid=
 launcher=
+second=
 cleanup() {
     local result=$?
-    for child in "$launcher" "$pid"; do
+    for child in "$launcher" "$second" "$pid"; do
         [[ -z $child ]] || kill "$child" 2>/dev/null || :
         [[ -z $child ]] || wait "$child" 2>/dev/null || :
     done
@@ -149,6 +150,37 @@ wait_for grep -Fx "$(cat "$XDG_RUNTIME_DIR/socket") wayland viwm" "$XDG_RUNTIME_
 wait_for command_reaped
 [[ $(wc -l <"$command_calls") -eq 2 ]]
 printf ':app opens fuzzel on demand, reaps it, and launches the matched desktop entry on the viwm display.\n'
+
+# The visible launcher keeps exclusive keyboard input while a background tile
+# exits. When dismissed, focus must go to the tile that fills the closed one.
+WAYLAND_DISPLAY=$(cat "$XDG_RUNTIME_DIR/socket") stdbuf -oL wev >"$XDG_RUNTIME_DIR/second.log" 2>&1 &
+second=$!
+wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+enter:' "$XDG_RUNTIME_DIR/second.log"
+host_width=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^WIDTH=//p')
+client_width() {
+    sed -nE 's/.*xdg_toplevel[^]]*\] configure: width: ([0-9]+);.*/\1/p' "$client" | tail -n1
+}
+client_is_split() {
+    local width
+    width=$(client_width)
+    [[ -n $width ]] && (( width > 0 && width < host_width ))
+}
+client_is_full() {
+    [[ $(client_width) == "$host_width" ]]
+}
+wait_for client_is_split
+start_fuzzel
+kill "$second"
+wait "$second" || :
+second=
+wait_for client_is_full
+xdotool key Escape
+wait_for closed
+wait "$launcher" || :
+launcher=
+xdotool key i n
+wait_for grep -Fq "utf8: 'n'" "$client"
+printf 'The launcher restored focus to the surviving tile when the previously focused tile exited.\n'
 
 if [[ ${VIWM_TEST_PRIVACY_SHIELD:-} == 1 ]]; then
     start_fuzzel
