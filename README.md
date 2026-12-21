@@ -139,8 +139,10 @@ Native sessions show a Nerd Font battery icon and the numeric percentage on
 displays at least 376 px wide when Linux exposes battery capacity. The icon
 switches to a lightning bolt while Linux reports charging. The two symbols
 are built in: no font installation is needed. Battery changes follow Linux
-power-supply events, which can lag behind plugging in AC. There is no polling
-timer. For multiple system batteries, the first by device path is shown.
+power-supply events. After an event, viwm reads battery status off the
+compositor loop and checks once more after two seconds to allow the driver to
+settle. There is no idle polling timer. For multiple system batteries, the
+first by device path is shown.
 
 ## Session startup script
 

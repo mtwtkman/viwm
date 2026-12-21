@@ -8,6 +8,7 @@ on:
       - 'src/native/**'
       - 'src/state.rs'
       - 'src/toolbar.rs'
+      - 'src/power.rs'
       - 'src/handlers/xdg_shell.rs'
   push:
     branches: [main]
@@ -16,6 +17,7 @@ on:
       - 'src/native/**'
       - 'src/state.rs'
       - 'src/toolbar.rs'
+      - 'src/power.rs'
       - 'src/handlers/xdg_shell.rs'
 
 permissions:

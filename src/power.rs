@@ -1,6 +1,22 @@
-use std::{collections::BTreeMap, ffi::OsStr, io, path::PathBuf};
+use std::{
+    cell::RefCell,
+    ffi::OsStr,
+    io,
+    path::PathBuf,
+    rc::Rc,
+    sync::{
+        atomic::{AtomicU64, Ordering::Relaxed},
+        Arc,
+    },
+    thread,
+    time::Duration,
+};
 
-use smithay::reexports::calloop::{generic::Generic, Interest, LoopHandle, Mode, PostAction};
+use smithay::reexports::calloop::{
+    channel::{self, Event as ChannelEvent, Sender},
+    generic::Generic,
+    Interest, LoopHandle, Mode, PostAction,
+};
 use udev::{Enumerator, EventType, MonitorBuilder};
 
 use crate::ViWm;
@@ -53,45 +69,150 @@ fn text(value: Option<&OsStr>) -> Option<String> {
     value?.to_str().map(|value| value.trim().to_owned())
 }
 
-fn update(batteries: &mut BTreeMap<PathBuf, Battery>, path: PathBuf, value: Option<Battery>) {
-    if let Some(value) = value {
-        batteries.insert(path, value);
-    } else {
-        batteries.remove(&path);
-    }
-}
-
-/// The initial sysfs read happens before dispatch. Subsequent updates use only
-/// the properties already carried on the non-blocking udev socket.
-pub(crate) fn watch(handle: &LoopHandle<'_, ViWm>, state: &mut ViWm) -> io::Result<()> {
-    let monitor = MonitorBuilder::new()?
-        .match_subsystem("power_supply")?
-        .listen()?;
+fn snapshot() -> io::Result<Option<Battery>> {
     let mut scan = Enumerator::new()?;
     scan.match_subsystem("power_supply")?;
-    let mut batteries = BTreeMap::new();
+    let mut first: Option<(PathBuf, Battery)> = None;
     for device in scan.scan_devices()? {
         let value = battery(|prop, attr| {
             text(device.attribute_value(attr)).or_else(|| text(device.property_value(prop)))
         });
-        update(&mut batteries, device.syspath().to_owned(), value);
+        if let Some(value) = value {
+            let path = device.syspath();
+            if first
+                .as_ref()
+                .is_none_or(|(current, _)| path < current.as_path())
+            {
+                first = Some((path.to_owned(), value));
+            }
+        }
     }
-    let initial = batteries.values().next().copied();
+    Ok(first.map(|(_, value)| value))
+}
+
+const DRIVER_SETTLE: Duration = Duration::from_secs(2);
+
+struct Observation {
+    generation: u64,
+    value: io::Result<Option<Battery>>,
+    last: bool,
+}
+
+#[derive(Default)]
+struct Refresh {
+    generation: Arc<AtomicU64>,
+    running: bool,
+}
+
+impl Refresh {
+    fn notify(&self) {
+        self.generation.fetch_add(1, Relaxed);
+    }
+
+    fn current(&self, generation: u64) -> bool {
+        self.generation.load(Relaxed) == generation
+    }
+
+    fn begin(&mut self) -> Option<Arc<AtomicU64>> {
+        if self.running {
+            return None;
+        }
+        self.running = true;
+        Some(self.generation.clone())
+    }
+
+    fn complete(&mut self, observation: &Observation) -> bool {
+        if observation.last {
+            self.running = false;
+            return !self.current(observation.generation);
+        }
+        false
+    }
+
+    fn start(&mut self, tx: &Sender<Observation>) {
+        let Some(generation) = self.begin() else {
+            return;
+        };
+        let tx = tx.clone();
+        if let Err(error) = thread::Builder::new()
+            .name("viwm-power".into())
+            .spawn(move || {
+                read_event_window(&generation, snapshot, thread::sleep, |sample| {
+                    tx.send(sample).is_ok()
+                });
+            })
+        {
+            self.running = false;
+            eprintln!("Could not refresh battery status: {error}");
+        }
+    }
+}
+
+fn read_event_window(
+    generation: &AtomicU64,
+    mut read: impl FnMut() -> io::Result<Option<Battery>>,
+    wait: impl FnOnce(Duration),
+    mut emit: impl FnMut(Observation) -> bool,
+) {
+    let mut report = |last| {
+        let generation = generation.load(Relaxed);
+        emit(Observation {
+            generation,
+            value: read(),
+            last,
+        })
+    };
+    if report(false) {
+        wait(DRIVER_SETTLE);
+        report(true);
+    }
+}
+
+/// Use events as invalidations, not as the source of charge status. An AC
+/// event can precede the driver updating battery attributes, or arrive without
+/// a battery change event. A short-lived worker reads without blocking
+/// calloop, with just one follow-up read and no worker or timer while idle.
+pub(crate) fn watch(handle: &LoopHandle<'_, ViWm>, state: &mut ViWm) -> io::Result<()> {
+    let monitor = MonitorBuilder::new()?
+        .match_subsystem("power_supply")?
+        .listen()?;
+    let initial = snapshot()?;
+    let refresh = Rc::new(RefCell::new(Refresh::default()));
+    let (tx, rx) = channel::channel::<Observation>();
+    let completion = refresh.clone();
+    let completion_tx = tx.clone();
+    handle
+        .insert_source(rx, move |event, _, state| {
+            let ChannelEvent::Msg(observation) = event else {
+                return;
+            };
+            let mut refresh = completion.borrow_mut();
+            if refresh.current(observation.generation) {
+                if let Ok(value) = observation.value.as_ref() {
+                    state.battery = *value;
+                }
+            }
+            if refresh.complete(&observation) {
+                refresh.start(&completion_tx);
+            }
+        })
+        .map_err(|error| io::Error::other(error.error))?;
     handle
         .insert_source(
             Generic::new(monitor, Interest::READ, Mode::Level),
-            move |_, socket, state| {
+            move |_, socket, _| {
+                let mut changed = false;
                 for event in socket.iter() {
-                    let value = match event.event_type() {
-                        EventType::Add | EventType::Change => {
-                            battery(|prop, _| text(event.property_value(prop)))
-                        }
-                        EventType::Remove => None,
-                        _ => continue,
-                    };
-                    update(&mut batteries, event.syspath().to_owned(), value);
+                    changed |= matches!(
+                        event.event_type(),
+                        EventType::Add | EventType::Change | EventType::Remove
+                    );
                 }
-                state.battery = batteries.values().next().copied();
+                if changed {
+                    let mut refresh = refresh.borrow_mut();
+                    refresh.notify();
+                    refresh.start(&tx);
+                }
                 Ok(PostAction::Continue)
             },
         )
@@ -102,8 +223,7 @@ pub(crate) fn watch(handle: &LoopHandle<'_, ViWm>, state: &mut ViWm) -> io::Resu
 
 #[cfg(test)]
 mod tests {
-    use super::{update, Battery};
-    use std::{collections::BTreeMap, path::PathBuf};
+    use super::{read_event_window, Battery, Observation, Refresh, DRIVER_SETTLE};
 
     #[test]
     fn valid_system_battery_is_not_confused_with_ac_or_peripherals() {
@@ -125,16 +245,52 @@ mod tests {
     }
 
     #[test]
-    fn updates_and_removals_do_not_leave_a_stale_battery() {
-        let mut state = BTreeMap::new();
-        let path = PathBuf::from("/test/BAT1");
-        let current = |percent, status| Battery::parse("Battery", "System", "1", percent, status);
-        update(&mut state, path.clone(), current("40", "Charging"));
-        update(&mut state, path.clone(), current("41", "Discharging"));
-        let latest = state.values().next().unwrap();
-        assert_eq!(latest.percent(), 41);
-        assert!(!latest.is_charging());
-        update(&mut state, path, None);
-        assert!(state.is_empty());
+    fn ac_event_gets_one_settled_read_even_without_another_battery_event() {
+        let refresh = Refresh::default();
+        refresh.notify();
+        let before = Battery::parse("Battery", "System", "1", "40", "Discharging");
+        let after = Battery::parse("Battery", "System", "1", "40", "Charging");
+        let mut readings = [before, after].into_iter();
+        let mut observed = Vec::new();
+        let mut delay_calls = 0;
+        read_event_window(
+            &refresh.generation,
+            || Ok(readings.next().unwrap()),
+            |delay| {
+                assert_eq!(delay, DRIVER_SETTLE);
+                delay_calls += 1;
+            },
+            |sample| {
+                observed.push((sample.value.unwrap(), sample.last));
+                true
+            },
+        );
+        assert_eq!(delay_calls, 1);
+        assert_eq!(observed, [(before, false), (after, true)]);
+    }
+
+    #[test]
+    fn newer_events_supersede_old_reads_without_running_parallel_workers() {
+        let mut refresh = Refresh::default();
+        refresh.notify();
+        assert!(refresh.begin().is_some());
+        refresh.notify();
+        assert!(refresh.begin().is_none());
+        let obsolete = Observation {
+            generation: 1,
+            value: Ok(None),
+            last: true,
+        };
+        assert!(!refresh.current(obsolete.generation));
+        assert!(refresh.complete(&obsolete));
+        assert!(refresh.begin().is_some());
+        let current = Observation {
+            generation: 2,
+            value: Ok(None),
+            last: true,
+        };
+        assert!(refresh.current(current.generation));
+        assert!(!refresh.complete(&current));
+        assert!(!refresh.running);
     }
 }
