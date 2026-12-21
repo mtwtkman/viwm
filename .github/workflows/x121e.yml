@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/x121e.yml'
       - 'src/native/**'
+      - 'src/main.rs'
       - 'src/state.rs'
       - 'src/input.rs'
       - 'src/cursor.rs'
@@ -19,6 +20,7 @@ on:
     paths:
       - '.github/workflows/x121e.yml'
       - 'src/native/**'
+      - 'src/main.rs'
       - 'src/state.rs'
       - 'src/input.rs'
       - 'src/cursor.rs'
@@ -64,7 +66,7 @@ jobs:
           if [ -f /source/Cargo.lock ]; then cp /source/Cargo.lock /tmp/build/; fi
           cd /tmp/build
           if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
-          cargo build --release --locked
+          VIWM_BUILD_REVISION="$SOURCE_SHA" cargo build --release --locked
           cd /tmp/package
           mkdir "$ARCHIVE_NAME"
           cd "$ARCHIVE_NAME"
@@ -104,6 +106,13 @@ jobs:
           sh -n contrib/lock-and-suspend.sh
           cat BUILD.txt
           /usr/lib/ld-linux-x86-64.so.2 --list ./viwm
+          revision=$(sed -n 's/^source=//p' BUILD.txt)
+          test -n "$revision"
+          version=$(env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR LD_BIND_NOW=1 ./viwm --version)
+          case "$version" in
+            "viwm "*" ($revision)") printf 'Packaged binary version matched BUILD.txt: %s\n' "$version" ;;
+            *) printf 'Version did not match BUILD.txt: %s\n' "$version" >&2; exit 1 ;;
+          esac
           for mode in --native-smoke --native; do
             status=0
             output=$(LD_BIND_NOW=1 ./viwm "$mode" --invalid-option 2>&1) || status=$?

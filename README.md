@@ -134,7 +134,9 @@ Download the artifact ZIP, extract the tarball inside it, then run
 `sha256sum -c SHA256SUMS` and `ldd ./viwm` in the extracted directory.
 The same archive includes both test helpers under `contrib/`, so no source
 checkout is needed on the X121e. The idle sampler needs Python 3.
-`BUILD.txt` lists the source revision and required glibc symbol version.
+`./viwm --version` reports the package version and the source revision of the
+binary without starting a session. `BUILD.txt` also lists the required glibc
+symbol version.
 The CI check loads the binary in a Void container; it cannot verify your GPU,
 seat or input devices. Rust and build packages are not needed on the X121e.
 
@@ -313,6 +315,9 @@ runs a separate persistent helper other than `kwm-status`, include its PID in
 the second command. Do not start a helper just to include it. The per-process
 rows let one run report both the core and status-inclusive scopes. Leave fuzzel closed for this idle baseline; launcher latency needs
 a different test. Repeat each capture before treating a small gap as real.
+
+When reporting measurements, include `./viwm --version` for the binary
+that was launched, so the JSON can be tied to the tested revision.
 
 The sampler reads the explicit PIDs at the start and end of the 90-second
 window. It reports CPU time as a percentage of one logical core, separates
