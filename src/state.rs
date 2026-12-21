@@ -24,7 +24,7 @@ use smithay::{
 };
 
 use crate::{
-    input::{InputMode, NativeKeyAction, NativeMode},
+    input::{InputMode, ModalSequence, NativeKeyAction, NativeMode},
     layout::{Axis, Layout},
 };
 
@@ -46,6 +46,7 @@ pub struct ViWm {
     pub(crate) battery: Option<crate::power::Battery>,
     pub(crate) native_action: Option<NativeKeyAction>,
     pub(crate) input_mode: InputMode,
+    pub(crate) modal_sequence: ModalSequence,
     pub(crate) intercepted_keys: HashSet<Keycode>,
 
     // Smithay State
@@ -137,6 +138,7 @@ impl ViWm {
             battery: None,
             native_action: None,
             input_mode: InputMode::default(),
+            modal_sequence: ModalSequence::default(),
             intercepted_keys: HashSet::new(),
             socket_name,
 

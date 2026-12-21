@@ -221,6 +221,7 @@ impl Status {
 pub(crate) struct Toolbar {
     status: Option<Status>,
     title: String,
+    command: Option<String>,
     buffer: Option<MemoryRenderBuffer>,
     clock: Option<(u64, (String, String))>,
     show_date: bool,
@@ -297,7 +298,10 @@ impl Toolbar {
                 Some(vec![area]),
             )
         });
-        let full_repaint = Some(status) != self.status || self.title != state.focused_title;
+        let command = state.modal_sequence.command();
+        let full_repaint = Some(status) != self.status
+            || self.title != state.focused_title
+            || self.command.as_deref() != command;
         if full_repaint || clock_changed || hover_changed || battery_changed {
             let mut context = buffer.render();
             if self.status.is_some_and(|old| old.width != width) {
@@ -307,7 +311,11 @@ impl Toolbar {
             context
                 .draw::<_, std::convert::Infallible>(|pixels| {
                     if full_repaint {
-                        status.paint(pixels, &state.focused_title);
+                        if let Some(command) = command {
+                            status.paint(pixels, &format!(":{command}"));
+                        } else {
+                            status.paint(pixels, &state.focused_title);
+                        }
                     }
                     let clock_damage = (width >= CLOCK_MIN_WIDTH).then(|| {
                         let (clock, date) =
@@ -332,6 +340,7 @@ impl Toolbar {
             self.show_date = show_date;
             self.battery = battery;
             self.title.clone_from(&state.focused_title);
+            self.command = command.map(str::to_owned);
         }
         MemoryRenderBufferRenderElement::from_buffer(
             renderer,
