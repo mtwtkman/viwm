@@ -57,6 +57,9 @@ wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+enter:' "$client"
 log=$XDG_RUNTIME_DIR/fuzzel.log
 result=$XDG_RUNTIME_DIR/result
 launch_fuzzel() {
+    # Clear the old trace before forking, so readiness never matches an older run.
+    : >"$log"
+    : >"$result"
     env -u DISPLAY WAYLAND_DISPLAY="$(cat "$XDG_RUNTIME_DIR/socket")" WAYLAND_DEBUG=client \
         fuzzel --dmenu --layer=overlay <"$XDG_RUNTIME_DIR/entries" >"$result" 2>"$log" &
     launcher=$!
@@ -106,10 +109,17 @@ if [[ ${VIWM_TEST_PRIVACY_SHIELD:-} == 1 ]]; then
     launcher=
     grep -Eq 'zwlr_layer_surface_v1[@#][0-9]+\.closed\(' "$log"
     launch_fuzzel
-    wait_for closed
+    # A client rejected before its first configure may still be waiting for it.
+    # Wait for protocol rejection and completion of the initial round trip, not exit.
+    wait_for grep -Eq 'zwlr_layer_surface_v1[@#][0-9]+\.closed\(' "$log"
+    rejected_roundtrip() {
+        sed -nE '/zwlr_layer_surface_v1[@#][0-9]+\.closed\(/,$p' "$log" |
+            grep -Eq 'wl_callback[@#][0-9]+\.done\('
+    }
+    wait_for rejected_roundtrip
+    kill "$launcher" 2>/dev/null || :
     wait "$launcher" || :
     launcher=
-    grep -Eq 'zwlr_layer_surface_v1[@#][0-9]+\.closed\(' "$log"
     if grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$log"; then
         echo 'A new launcher took keyboard focus behind the privacy shield.' >&2
         exit 1
