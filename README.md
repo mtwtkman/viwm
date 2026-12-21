@@ -132,6 +132,8 @@ Linux glibc is available from [X121e smoke binary](https://github.com/mtwtkman/v
 Use the **Run workflow** button to build the selected branch when needed.
 Download the artifact ZIP, extract the tarball inside it, then run
 `sha256sum -c SHA256SUMS` and `ldd ./viwm` in the extracted directory.
+The same archive includes both test helpers under `contrib/`, so no source
+checkout is needed on the X121e. The idle sampler needs Python 3.
 `BUILD.txt` lists the source revision and required glibc symbol version.
 The CI check loads the binary in a Void container; it cannot verify your GPU,
 seat or input devices. Rust and build packages are not needed on the X121e.
