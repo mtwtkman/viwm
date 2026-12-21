@@ -20,7 +20,7 @@ use smithay::{
         compositor::{CompositorClientState, CompositorState},
         idle_notify::IdleNotifierState,
         output::OutputManagerState,
-        selection::data_device::DataDeviceState,
+        selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
         shell::xdg::{decoration::XdgDecorationState, XdgShellState},
         shm::ShmState,
         socket::ListeningSocketSource,
@@ -61,6 +61,7 @@ pub struct ViWm {
     pub seat_state: SeatState<ViWm>,
     pub(crate) idle_notifier: IdleNotifierState<Self>,
     pub data_device_state: DataDeviceState,
+    pub(crate) primary_selection_state: PrimarySelectionState,
     pub popups: PopupManager,
     pub(crate) popup_grab: Option<PopupGrab<Self>>,
     pub(crate) popup_input: VecDeque<(Serial, WlSurface)>,
@@ -104,6 +105,7 @@ impl ViWm {
         let mut seat_state = SeatState::new();
         let idle_notifier = IdleNotifierState::new(&dh, event_loop.handle());
         let data_device_state = DataDeviceState::new::<Self>(&dh);
+        let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
         let popups = PopupManager::default();
 
         // A seat is a group of keyboards, pointer and touch devices.
@@ -157,6 +159,7 @@ impl ViWm {
             seat_state,
             idle_notifier,
             data_device_state,
+            primary_selection_state,
             popups,
             popup_grab: None,
             popup_input: VecDeque::new(),

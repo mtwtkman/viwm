@@ -32,6 +32,7 @@ jobs:
           bash tests/nested-lock.sh ./target/debug/viwm idle
           bash tests/nested-lock.sh ./target/debug/viwm suspend
           bash tests/nested-popup.sh ./target/debug/viwm
+          bash tests/nested-primary.sh ./target/debug/viwm
       - run: cargo +stable test
       - name: Check the Linux idle sampler
         run: python3 tests/sample-idle.py -v

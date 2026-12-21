@@ -435,13 +435,16 @@ impl ViWm {
     }
 
     pub(crate) fn hide_desktop(&mut self, serial: Serial, time: u32) {
-        use smithay::wayland::selection::data_device::set_data_device_focus;
+        use smithay::wayland::selection::{
+            data_device::set_data_device_focus, primary_selection::set_primary_focus,
+        };
 
         self.desktop_hidden = true;
         self.release_pressed_keys(time);
         self.set_window_focus(None, serial);
         // Clearing keyboard focus does not always call SeatHandler::focus_changed.
         set_data_device_focus(&self.display_handle, &self.seat, None);
+        set_primary_focus(&self.display_handle, &self.seat, None);
         let pointer = self.seat.get_pointer().unwrap();
         pointer.unset_grab(self, serial, time);
         pointer.motion(
