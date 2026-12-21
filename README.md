@@ -14,7 +14,7 @@ Install Rust, Wayland, EGL/GLES and xkbcommon development libraries, and foot. F
 cargo run --release -- -c foot
 ```
 
-Check terminal rendering, typing, pointer clicks and scrolling. Close the host window to exit. This baseline is adapted from Smithay v0.7.0 Smallvil (MIT; see LICENSE-SMITHAY). It still uses continuous redraw in nested mode. Opening another toplevel splits the focused tile along its longer axis; closing a tile lets its sibling fill the space. The default Insert mode forwards keys to the client. Press **Super+Escape** to
+Check terminal rendering, typing, pointer clicks and scrolling. Close the host window to exit. This baseline is adapted from Smithay v0.7.0 Smallvil (MIT; see LICENSE-SMITHAY). It still uses continuous redraw in nested mode. Opening another toplevel splits the focused tile along its longer axis; closing a tile lets its sibling fill the space. The default Insert mode forwards keys to the client. Press **Super+[** or **Super+Escape** to
 enter Normal mode, use **h/j/k/l** to focus the window to the left/down/up/right,
 and press **i** to return to Insert mode. To focus a neighboring tile without
 changing modes, press **Super+w**, then **h/j/k/l** within 1.5 seconds. **Escape**
@@ -89,7 +89,7 @@ selection, independently of clipboard copy/paste. The nested check
 
 ## Application launcher
 
-With fuzzel installed on `PATH`, press **Super+Escape** to enter Normal mode,
+With fuzzel installed on `PATH`, enter Normal mode with **Super+[** or **Super+Escape**,
 type **:app**, and press **Enter**. fuzzel searches installed desktop entries
 using its own configuration. You can also run `fuzzel` from foot.
 The launcher appears above the tiled windows;
