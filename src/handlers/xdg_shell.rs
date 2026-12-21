@@ -189,6 +189,10 @@ impl ViWm {
             return;
         }
         let keyboard = self.seat.get_keyboard().unwrap();
+        if keyboard.current_focus() != focus {
+            // A pending command must not follow a click or newly opened window.
+            self.modal_sequence = Default::default();
+        }
         let clearing = focus.is_none();
         keyboard.set_focus(self, focus, serial);
         // Smithay 0.7 reports new focus via SeatHandler, but does not call

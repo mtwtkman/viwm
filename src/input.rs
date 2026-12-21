@@ -57,6 +57,89 @@ enum KeyboardAction {
     TestPrivacyShield,
 }
 
+#[derive(Default)]
+pub(crate) enum ModalSequence {
+    #[default]
+    Idle,
+    G,
+    Command(String),
+}
+
+impl ModalSequence {
+    pub(crate) fn command(&self) -> Option<&str> {
+        match self {
+            Self::Command(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    fn handle(
+        &mut self,
+        raw: Keysym,
+        modified: Keysym,
+        plain: bool,
+        shift: bool,
+    ) -> Option<KeyboardAction> {
+        let action = match self {
+            Self::Idle => {
+                if !plain {
+                    return None;
+                }
+                if modified.raw() == keysyms::KEY_colon {
+                    *self = Self::Command(String::new());
+                } else if raw.raw() == keysyms::KEY_g && !shift {
+                    *self = Self::G;
+                } else {
+                    return None;
+                }
+                KeyboardAction::Swallow
+            }
+            _ if modified.is_modifier_key() => KeyboardAction::Swallow,
+            Self::G => {
+                *self = Self::Idle;
+                if plain && raw.raw() == keysyms::KEY_t {
+                    KeyboardAction::CycleTab { backwards: shift }
+                } else {
+                    KeyboardAction::Swallow
+                }
+            }
+            Self::Command(text) => {
+                if modified.raw() == keysyms::KEY_Escape || !plain {
+                    *self = Self::Idle;
+                } else {
+                    match modified.raw() {
+                        keysyms::KEY_Return | keysyms::KEY_KP_Enter => {
+                            let close = text == "q";
+                            *self = Self::Idle;
+                            if close {
+                                return Some(KeyboardAction::CloseFocusedWindow);
+                            }
+                        }
+                        keysyms::KEY_BackSpace => {
+                            text.pop();
+                        }
+                        _ => {
+                            // Do not drop an unknown key from a command and
+                            // accidentally turn a different sequence into q.
+                            let ch = modified
+                                .key_char()
+                                .filter(|ch| ch.is_ascii_graphic() || *ch == ' ')
+                                .unwrap_or('?');
+                            if text.len() < 48 {
+                                text.push(ch);
+                            } else {
+                                *self = Self::Idle;
+                            }
+                        }
+                    }
+                }
+                KeyboardAction::Swallow
+            }
+        };
+        Some(action)
+    }
+}
+
 fn modal_action(
     mode: InputMode,
     symbol: Keysym,
@@ -99,7 +182,6 @@ fn modal_action(
         match symbol.raw() {
             keysyms::KEY_t if shift => KeyboardAction::CloseEmptyTab,
             keysyms::KEY_t => KeyboardAction::NewTab,
-            keysyms::KEY_q if !shift => KeyboardAction::CloseFocusedWindow,
             keysyms::KEY_v => KeyboardAction::Split(Some(SplitAxis::X)),
             keysyms::KEY_s => KeyboardAction::Split(Some(SplitAxis::Y)),
             keysyms::KEY_Escape => KeyboardAction::Split(None),
@@ -265,6 +347,16 @@ impl ViWm {
                     let symbol = key
                         .raw_latin_sym_or_raw_current_sym()
                         .unwrap_or_else(|| key.modified_sym());
+                    if state.input_mode == InputMode::Normal {
+                        if let Some(action) = state.modal_sequence.handle(
+                            symbol,
+                            key.modified_sym(),
+                            !(modifiers.logo || modifiers.ctrl || modifiers.alt),
+                            modifiers.shift,
+                        ) {
+                            return Some(action);
+                        }
+                    }
                     modal_action(
                         state.input_mode,
                         symbol,
@@ -297,7 +389,10 @@ impl ViWm {
             }
         }
         match action {
-            KeyboardAction::Mode(mode) => self.input_mode = mode,
+            KeyboardAction::Mode(mode) => {
+                self.modal_sequence = ModalSequence::Idle;
+                self.input_mode = mode;
+            }
             KeyboardAction::Focus(direction) => self.select_neighbor(direction, false),
             KeyboardAction::Move(direction) => self.select_neighbor(direction, true),
             KeyboardAction::Resize(direction) => self.resize_focused_tile(direction),
@@ -308,6 +403,7 @@ impl ViWm {
             KeyboardAction::CloseEmptyTab => self.close_empty_tab(time),
             KeyboardAction::CloseFocusedWindow => self.close_focused_window(),
             KeyboardAction::Native(action) => {
+                self.modal_sequence = ModalSequence::Idle;
                 if action == NativeKeyAction::Quit || self.native_action.is_none() {
                     self.native_action = Some(action);
                 }
@@ -344,6 +440,7 @@ impl ViWm {
     }
 
     pub(crate) fn release_pressed_keys(&mut self, time: u32) {
+        self.modal_sequence = ModalSequence::Idle;
         if let Some(keyboard) = self.seat.get_keyboard() {
             for code in keyboard.pressed_keys() {
                 self.keyboard_event(code, KeyState::Released, SERIAL_COUNTER.next_serial(), time);
@@ -549,7 +646,7 @@ mod tests {
         assert_eq!(key(InputMode::Insert, keysyms::KEY_q, false), None);
         assert_eq!(
             key(InputMode::Normal, keysyms::KEY_q, false),
-            Some(KeyboardAction::CloseFocusedWindow)
+            Some(KeyboardAction::Swallow)
         );
         assert_eq!(
             modal_action(
@@ -590,6 +687,59 @@ mod tests {
             key(InputMode::Normal, keysyms::KEY_a, false),
             Some(KeyboardAction::Swallow)
         );
+    }
+
+    #[test]
+    fn vim_tab_prefix_survives_shift_but_is_consumed_by_the_next_key() {
+        use super::{KeyboardAction, ModalSequence};
+        let mut seq = ModalSequence::default();
+        let mut key =
+            |raw: u32, modified: u32, shift| seq.handle(raw.into(), modified.into(), true, shift);
+        let g = keysyms::KEY_g;
+        let t = keysyms::KEY_t;
+        assert_eq!(key(g, g, false), Some(KeyboardAction::Swallow));
+        assert_eq!(
+            key(t, t, false),
+            Some(KeyboardAction::CycleTab { backwards: false })
+        );
+        assert_eq!(key(g, g, false), Some(KeyboardAction::Swallow));
+        assert_eq!(
+            key(keysyms::KEY_Shift_L, keysyms::KEY_Shift_L, true),
+            Some(KeyboardAction::Swallow)
+        );
+        assert_eq!(
+            key(t, keysyms::KEY_T, true),
+            Some(KeyboardAction::CycleTab { backwards: true })
+        );
+        assert_eq!(key(g, g, false), Some(KeyboardAction::Swallow));
+        assert_eq!(
+            key(t, keysyms::KEY_Escape, false),
+            Some(KeyboardAction::Swallow)
+        );
+        assert_eq!(key(t, t, false), None);
+    }
+
+    #[test]
+    fn a_window_close_requires_exact_command_and_enter() {
+        use super::{KeyboardAction, ModalSequence};
+        let mut seq = ModalSequence::default();
+        let q = keysyms::KEY_q;
+        let colon = keysyms::KEY_colon;
+        let enter = keysyms::KEY_Return;
+        let esc = keysyms::KEY_Escape;
+        let x = keysyms::KEY_x;
+        let mut key = |sym: u32| seq.handle(sym.into(), sym.into(), true, false);
+        assert_eq!(key(q), None);
+        for keys in [[colon, q, esc, enter], [colon, q, x, enter]] {
+            for sym in keys {
+                assert_ne!(key(sym), Some(KeyboardAction::CloseFocusedWindow));
+            }
+        }
+        for sym in [colon, q, x, keysyms::KEY_BackSpace] {
+            assert_eq!(key(sym), Some(KeyboardAction::Swallow));
+        }
+        assert_eq!(key(enter), Some(KeyboardAction::CloseFocusedWindow));
+        assert_eq!(key(enter), None);
     }
 
     #[test]

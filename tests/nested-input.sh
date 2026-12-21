@@ -276,13 +276,13 @@ WAYLAND_DISPLAY=$(cat "$test_dir/socket-name") stdbuf -oL wev >"$test_dir/wev3.l
 third_pid=$!
 wait_for has_size "$test_dir/wev3.log" "$width $height"
 
-xdotool key Super_L+Escape Shift_L+Tab i q
+xdotool key Super_L+Escape g Shift_L+t i q
 wait_for grep -Fq "utf8: 'q'" "$test_dir/wev2.log"
 wait_for has_size "$test_dir/wev.log" "$first_size"
 wait_for has_size "$test_dir/wev2.log" "$second_size"
 
 # A populated page cannot be closed by the empty-page shortcut.
-xdotool key Super_L+Escape Tab Shift_L+t i r
+xdotool key Super_L+Escape g t Shift_L+t i r
 wait_for grep -Fq "utf8: 'r'" "$test_dir/wev3.log"
 xdotool key Super_L+Escape t Shift_L+t i u
 wait_for grep -Fq "utf8: 'u'" "$test_dir/wev3.log"
@@ -382,10 +382,20 @@ wait_for grep -Eq 'wl_surface[@#][0-9]+\.attach\(wl_buffer[@#][0-9]+' "$test_dir
 kill -0 "$foot_pid"
 printf 'foot maps a window with server-managed, frame-free decorations.\n'
 
-# Normal-mode q asks the focused app to close (no process signal), then
-# the remaining client gets its full tile and keyboard focus back.
+# Only entering :q closes foot. Bare q, an escaped command, and a
+# different command must not close it; command text is visible until Enter.
 wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$test_dir/foot.log"
-xdotool key Super_L+Escape q
+xdotool key Super_L+Escape
+wait_for toolbar_image 314533 title
+foot_bar=$bar_hash
+xdotool key q colon q Escape colon q x Return colon q
+wait_for toolbar_changed 314533 "$foot_bar"
+kill -0 "$foot_pid"
+if grep -Eq 'xdg_toplevel[@#][0-9]+\.close\(' "$test_dir/foot.log"; then
+    printf 'The window closed before the exact command was confirmed.\n' >&2
+    exit 1
+fi
+xdotool key Return
 wait_for grep -Eq 'xdg_toplevel[@#][0-9]+\.close\(' "$test_dir/foot.log"
 foot_exited() {
     ! kill -0 "$foot_pid" 2>/dev/null
@@ -401,7 +411,7 @@ if grep -Eq 'wl_keyboard[@#][0-9]+\.key\([^,]+, [^,]+, 16, ' "$test_dir/foot.log
     printf 'The close command leaked to a client.\n' >&2
     exit 1
 fi
-printf 'Normal q sends one window a close request and restores the remaining tile and focus.\n'
+printf 'Only confirmed :q closes the focused window and restores the remaining tile and focus.\n'
 
 # Keep a live foot window for the privacy-shield coverage below.
 start_foot
