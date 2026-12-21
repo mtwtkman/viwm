@@ -482,8 +482,8 @@ impl ViWm {
         self.refresh_pointer(time);
     }
 
-    fn refresh_pointer(&mut self, time: u32) {
-        if self.desktop_hidden {
+    pub(crate) fn refresh_pointer(&mut self, time: u32) {
+        if self.desktop_hidden || self.seat.get_pointer().unwrap().is_grabbed() {
             return;
         }
         let serial = SERIAL_COUNTER.next_serial();
@@ -540,7 +540,7 @@ impl ViWm {
         }
     }
 
-    pub(crate) fn resize_focused_tile(&mut self, direction: Direction) {
+    pub(crate) fn resize_focused_tile(&mut self, direction: Direction, time: u32) {
         if self.tab().fullscreen.is_some() {
             return;
         }
@@ -553,10 +553,11 @@ impl ViWm {
         };
         if self.tab_mut().layout.resize(focused, direction) {
             self.retile();
+            self.refresh_pointer(time);
         }
     }
 
-    pub(crate) fn select_neighbor(&mut self, direction: Direction, swap: bool) {
+    pub(crate) fn select_neighbor(&mut self, direction: Direction, swap: bool, time: u32) {
         if self.tab().fullscreen.is_some() {
             return;
         }
@@ -571,8 +572,10 @@ impl ViWm {
         if swap {
             if let Some(focused) = focused {
                 self.tab_mut().layout.swap_leaves(focused, target);
-                // Keyboard focus stays on the same surface as it is moved.
+                // Keyboard focus follows the moved window; the pointer stays
+                // over the tile now occupying the same screen position.
                 self.retile();
+                self.refresh_pointer(time);
             }
             return;
         }
