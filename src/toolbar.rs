@@ -17,12 +17,14 @@ use smithay::{
     utils::{Rectangle, Transform},
 };
 
-use crate::{input::InputMode, ViWm};
+use crate::{input::InputMode, power::Battery, ViWm};
 
 const HEIGHT: i32 = 24;
 const CLOCK_MIN_WIDTH: i32 = 256;
 const CLOCK_STRIP: i32 = 48;
 const DATE_MIN_WIDTH: i32 = CLOCK_MIN_WIDTH + CLOCK_STRIP;
+const BATTERY_STRIP: i32 = 72;
+const BATTERY_MIN_WIDTH: i32 = DATE_MIN_WIDTH + BATTERY_STRIP;
 
 fn date_hovered(width: i32, x: f64, y: f64) -> bool {
     width >= DATE_MIN_WIDTH
@@ -93,22 +95,28 @@ struct Status {
     mode: InputMode,
     active_tab: usize,
     tabs: usize,
+    has_battery: bool,
 }
 
 impl Status {
+    fn right_rail(self) -> i32 {
+        if self.width < CLOCK_MIN_WIDTH {
+            0
+        } else if self.width < DATE_MIN_WIDTH {
+            CLOCK_STRIP
+        } else {
+            CLOCK_STRIP * 2 + if self.has_battery { BATTERY_STRIP } else { 0 }
+        }
+    }
+
     fn label(self, title: &str) -> String {
         let mode = match self.mode {
             InputMode::Insert => "INSERT",
             InputMode::Normal => "NORMAL",
         };
         let mut label = format!("{mode}   TAB {}/{}", self.active_tab + 1, self.tabs);
-        let right_reserve = if self.width >= DATE_MIN_WIDTH {
-            CLOCK_STRIP * 2 + 8
-        } else if self.width >= CLOCK_MIN_WIDTH {
-            CLOCK_STRIP + 8
-        } else {
-            0
-        };
+        let rail = self.right_rail();
+        let right_reserve = if rail == 0 { 0 } else { rail + 8 };
         let columns = self.width.saturating_sub(8 + right_reserve).max(0) as usize / 8;
         let room = columns.saturating_sub(label.len() + 3);
         if !title.is_empty() && room > 0 {
@@ -142,12 +150,9 @@ impl Status {
         pixels: &mut [u8],
         clock: &str,
         date: &str,
+        battery: &str,
     ) -> Rectangle<i32, smithay::utils::Buffer> {
-        let strip = if self.width >= DATE_MIN_WIDTH {
-            CLOCK_STRIP * 2
-        } else {
-            CLOCK_STRIP
-        };
+        let strip = self.right_rail();
         let start = self.width - strip;
         for row in pixels.chunks_exact_mut(self.width as usize * 4) {
             for pixel in row[start as usize * 4..].chunks_exact_mut(4) {
@@ -156,7 +161,10 @@ impl Status {
         }
         self.paint_text(pixels, (self.width - CLOCK_STRIP) as usize, clock);
         if strip > CLOCK_STRIP {
-            self.paint_text(pixels, start as usize, date);
+            self.paint_text(pixels, (self.width - 2 * CLOCK_STRIP) as usize, date);
+        }
+        if self.has_battery {
+            self.paint_text(pixels, start as usize, battery);
         }
         Rectangle::new((start, 0).into(), (strip, HEIGHT).into())
     }
@@ -189,6 +197,7 @@ pub(crate) struct Toolbar {
     buffer: Option<MemoryRenderBuffer>,
     clock: Option<(u64, (String, String))>,
     show_date: bool,
+    battery: Option<Battery>,
     clock_deadline: Option<Instant>,
 }
 
@@ -232,11 +241,18 @@ impl Toolbar {
             self.clock_deadline = None;
             return Ok(None);
         }
+        let battery = if width >= BATTERY_MIN_WIDTH {
+            state.battery
+        } else {
+            None
+        };
+        let battery_changed = battery != self.battery;
         let status = Status {
             width,
             mode: state.input_mode,
             active_tab: state.active_tab,
             tabs: state.tabs.len(),
+            has_battery: battery.is_some(),
         };
         let clock_changed = self.refresh_clock(width);
         let show_date = state.seat.get_pointer().is_some_and(|pointer| {
@@ -255,7 +271,7 @@ impl Toolbar {
             )
         });
         let full_repaint = Some(status) != self.status || self.title != state.focused_title;
-        if full_repaint || clock_changed || hover_changed {
+        if full_repaint || clock_changed || hover_changed || battery_changed {
             let mut context = buffer.render();
             if self.status.is_some_and(|old| old.width != width) {
                 context.resize(area.size);
@@ -271,7 +287,13 @@ impl Toolbar {
                             self.clock.as_ref().map_or(("", ""), |(_, (clock, date))| {
                                 (clock.as_str(), date.as_str())
                             });
-                        status.paint_clock(pixels, clock, if show_date { date } else { "" })
+                        let battery = battery.map(Battery::label).unwrap_or_default();
+                        status.paint_clock(
+                            pixels,
+                            clock,
+                            if show_date { date } else { "" },
+                            &battery,
+                        )
                     });
                     Ok(if full_repaint {
                         vec![area]
@@ -282,6 +304,7 @@ impl Toolbar {
                 .unwrap();
             self.status = Some(status);
             self.show_date = show_date;
+            self.battery = battery;
             self.title.clone_from(&state.focused_title);
         }
         MemoryRenderBufferRenderElement::from_buffer(
@@ -312,6 +335,7 @@ mod tests {
             mode: InputMode::Insert,
             active_tab: 2,
             tabs: 5,
+            has_battery: false,
         };
         assert_eq!(status.label("not enough room"), "INSERT   TAB 3/5");
         let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
@@ -338,12 +362,13 @@ mod tests {
             mode: InputMode::Insert,
             active_tab: 0,
             tabs: 1,
+            has_battery: false,
         };
         let title = "long title that should not overwrite the clock";
         let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
         status.paint(&mut pixels, title);
         let before = pixels.clone();
-        let damage = status.paint_clock(&mut pixels, "23:59", "");
+        let damage = status.paint_clock(&mut pixels, "23:59", "", "");
         assert_eq!(damage.loc.x, 208);
         assert_eq!(damage.size.w, 48);
         let rail = 208 * 4;
@@ -364,6 +389,28 @@ mod tests {
     }
 
     #[test]
+    fn battery_is_drawn_left_of_date_and_clock() {
+        let status = Status {
+            width: 400,
+            mode: InputMode::Insert,
+            active_tab: 0,
+            tabs: 1,
+            has_battery: true,
+        };
+        let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
+        status.paint(&mut pixels, "example");
+        let damage = status.paint_clock(&mut pixels, "23:59", "12-21", "BAT+100%");
+        assert_eq!(damage.loc.x, 232);
+        assert_eq!(damage.size.w, 168);
+        for (start, end) in [(232, 296), (304, 344), (352, 392)] {
+            assert!((8..16).any(|y| (start..end).any(|x| {
+                let offset = (400 * y + x) * 4;
+                pixels[offset..offset + 4] == TEXT
+            })));
+        }
+    }
+
+    #[test]
     fn titles_are_single_line_and_truncated_after_the_tab_status() {
         assert_eq!(display_title("  shell\n\t日\u{001b}a  "), "shell  ? a");
         let status = Status {
@@ -371,6 +418,7 @@ mod tests {
             mode: InputMode::Normal,
             active_tab: 0,
             tabs: 1,
+            has_battery: false,
         };
         assert_eq!(status.label("wev"), "NORMAL   TAB 1/1 | wev");
         assert_eq!(

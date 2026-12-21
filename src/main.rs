@@ -5,6 +5,7 @@ mod handlers;
 mod input;
 mod layout;
 mod native;
+mod power;
 mod startup;
 mod state;
 mod toolbar;
