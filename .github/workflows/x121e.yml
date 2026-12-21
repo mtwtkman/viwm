@@ -12,6 +12,8 @@ on:
       - 'src/toolbar.rs'
       - 'src/power.rs'
       - 'src/handlers/xdg_shell.rs'
+      - 'contrib/sample-idle.py'
+      - 'contrib/lock-and-suspend.sh'
   push:
     branches: [main]
     paths:
@@ -23,6 +25,8 @@ on:
       - 'src/toolbar.rs'
       - 'src/power.rs'
       - 'src/handlers/xdg_shell.rs'
+      - 'contrib/sample-idle.py'
+      - 'contrib/lock-and-suspend.sh'
 
 permissions:
   contents: read
@@ -66,7 +70,9 @@ jobs:
           cd "$ARCHIVE_NAME"
           install -m755 /tmp/build/target/release/viwm ./viwm
           cp -a /tmp/build/Cargo.lock /tmp/build/README.md /tmp/build/LICENSE-SMITHAY /tmp/build/licenses .
-          sha256sum viwm > SHA256SUMS
+          install -Dm644 /source/contrib/sample-idle.py contrib/sample-idle.py
+          install -Dm644 /source/contrib/lock-and-suspend.sh contrib/lock-and-suspend.sh
+          sha256sum viwm contrib/sample-idle.py contrib/lock-and-suspend.sh > SHA256SUMS
           {
             printf 'source=%s\nbaseline=x86-64\nbuilder=Debian 13 (trixie)\n' "$SOURCE_SHA"
             rustc -V
@@ -77,6 +83,10 @@ jobs:
           cd ..
           tar -czf "/dist/$ARCHIVE_NAME.tar.gz" "$ARCHIVE_NAME"
           BUILD
+          for helper in sample-idle.py lock-and-suspend.sh; do
+            tar -xOzf "dist/$name.tar.gz" "$name/contrib/$helper" | cmp - "contrib/$helper"
+          done
+          echo "Packaged test helpers match the checked-out source."
           echo "ARTIFACT_NAME=$name" >> "$GITHUB_ENV"
       - name: Verify the archive loads on Void Linux glibc
         shell: bash
@@ -90,6 +100,8 @@ jobs:
           tar -xzf "/dist/$ARCHIVE_NAME.tar.gz" -C /tmp/test
           cd "/tmp/test/$ARCHIVE_NAME"
           sha256sum -c SHA256SUMS
+          test -s contrib/sample-idle.py
+          sh -n contrib/lock-and-suspend.sh
           cat BUILD.txt
           /usr/lib/ld-linux-x86-64.so.2 --list ./viwm
           for mode in --native-smoke --native; do
