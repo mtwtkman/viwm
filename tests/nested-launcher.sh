@@ -169,6 +169,7 @@ client_is_full() {
     [[ $(client_width) == "$host_width" ]]
 }
 wait_for client_is_split
+return_enters=$(grep -Ec 'wl_keyboard[^]]*\][[:space:]]+enter:' "$client")
 start_fuzzel
 kill "$second"
 wait "$second" || :
@@ -178,6 +179,7 @@ xdotool key Escape
 wait_for closed
 wait "$launcher" || :
 launcher=
+wait_for enters "$((return_enters + 1))"
 xdotool key i n
 wait_for grep -Fq "utf8: 'n'" "$client"
 printf 'The launcher restored focus to the surviving tile when the previously focused tile exited.\n'
