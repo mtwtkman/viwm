@@ -25,6 +25,26 @@ display = open_display(None)
 if not display:
     raise SystemExit("Could not open the test display")
 try:
+    if argv[2] in {"split-x", "split-y"}:
+        horizontal = argv[2] == "split-x"
+        x, y = map(int, argv[3:])
+        image = get_image(
+            display, int(argv[1]), x - horizontal, y - (not horizontal),
+            3 if horizontal else 1, 1 if horizontal else 3, c_ulong(-1).value, 2,
+        )
+        if not image:
+            raise SystemExit("Could not read split boundary")
+        try:
+            background = {0x191919, 0x1A1A1A}
+            colors = [
+                get_pixel(image, i if horizontal else 0, 0 if horizontal else i) & 0xFFFFFF
+                for i in range(3)
+            ]
+            raise SystemExit(not (
+                colors[0] not in background and colors[1] in background and colors[2] not in background
+            ))
+        finally:
+            destroy_image(image)
     black = argv[2] == "black"
     corner = argv[2] == "corner"
     clock = argv[2] == "clock"

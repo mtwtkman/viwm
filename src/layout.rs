@@ -2,6 +2,18 @@ use smithay::utils::{Logical, Rectangle};
 
 pub(crate) type TileRect = Rectangle<i32, Logical>;
 
+/// Keep the logical split tree intact. Trim only the trailing side of an
+/// internal divider so the two windows share a single pixel of clearance.
+pub(crate) fn inset_internal_edges(mut tile: TileRect, bounds: TileRect) -> TileRect {
+    if tile.size.w > 1 && tile.loc.x + tile.size.w < bounds.loc.x + bounds.size.w {
+        tile.size.w -= 1;
+    }
+    if tile.size.h > 1 && tile.loc.y + tile.size.h < bounds.loc.y + bounds.size.h {
+        tile.size.h -= 1;
+    }
+    tile
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Direction {
     Left,
@@ -300,6 +312,37 @@ mod tests {
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> TileRect {
         TileRect::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn only_internal_dividers_get_a_single_pixel_gap() {
+        use super::{inset_internal_edges, Axis};
+        let bounds = rect(10, 24, 13, 9);
+        let mut layout = Layout::Empty;
+        layout.insert(1, None, bounds, None);
+        assert_eq!(
+            inset_internal_edges(layout.placements(bounds)[0].1, bounds),
+            bounds
+        );
+        layout.insert(2, Some(&1), bounds, Some(Axis::X));
+        layout.insert(3, Some(&1), bounds, Some(Axis::Y));
+        let contents: Vec<_> = layout
+            .placements(bounds)
+            .into_iter()
+            .map(|(item, tile)| (item, inset_internal_edges(tile, bounds)))
+            .collect();
+        assert_eq!(
+            contents,
+            vec![
+                (1, rect(10, 24, 5, 3)),
+                (3, rect(10, 28, 5, 5)),
+                (2, rect(16, 24, 7, 9)),
+            ]
+        );
+        assert_eq!(
+            inset_internal_edges(rect(10, 24, 1, 1), bounds),
+            rect(10, 24, 1, 1)
+        );
     }
 
     #[test]

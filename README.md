@@ -20,6 +20,7 @@ and press **i** to return to Insert mode. In Normal mode, type **:q** and press
 **Enter** to ask the focused app to close its window. The toolbar shows the
 command as you type; **Escape** cancels it and **Backspace** edits it. Plain
 **q** does not close the window, and the command does not kill the app or exit viwm.
+Tiles have a one-pixel gap only where they meet; there is no outer margin.
 **Shift+h/j/k/l** swaps the focused window with the neighbor in that direction,
 keeping focus on the moved window.
 **Ctrl+h/j/k/l** moves the focused tile's divider left/down/up/right by five
