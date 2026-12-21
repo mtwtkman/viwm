@@ -8,10 +8,11 @@ use smithay::{
             element::{
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
                 solid::SolidColorRenderElement,
+                surface::WaylandSurfaceRenderElement,
                 Kind,
             },
             gles::{GlesError, GlesRenderer},
-            ImportMem,
+            ImportAll, ImportMem,
         },
     },
     utils::{Rectangle, Transform},
@@ -89,9 +90,10 @@ pub(crate) fn height(output_height: i32) -> i32 {
 }
 
 smithay::backend::renderer::element::render_elements! {
-    pub(crate) DesktopOverlay<R> where R: ImportMem;
+    pub(crate) DesktopOverlay<R> where R: ImportMem + ImportAll;
     Toolbar=MemoryRenderBufferRenderElement<R>,
     Cursor=SolidColorRenderElement,
+    ClientCursor=WaylandSurfaceRenderElement<R>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

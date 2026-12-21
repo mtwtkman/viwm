@@ -6,7 +6,7 @@ use std::{
 
 use smithay::{
     desktop::{PopupGrab, PopupManager, Space, Window, WindowSurfaceType},
-    input::{keyboard::Keycode, Seat, SeatState},
+    input::{keyboard::Keycode, pointer::CursorImageStatus, Seat, SeatState},
     reexports::{
         calloop::{
             generic::Generic, EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction,
@@ -58,6 +58,7 @@ pub struct ViWm {
     pub(crate) battery: Option<crate::power::Battery>,
     pub(crate) native_action: Option<NativeKeyAction>,
     pub(crate) input_mode: InputMode,
+    pub(crate) cursor_image: CursorImageStatus,
     pub(crate) modal_sequence: ModalSequence,
     pub(crate) focus_prefix_started: Option<u32>,
     pub(crate) intercepted_keys: HashSet<Keycode>,
@@ -162,6 +163,7 @@ impl ViWm {
             battery: None,
             native_action: None,
             input_mode: InputMode::default(),
+            cursor_image: CursorImageStatus::default_named(),
             modal_sequence: ModalSequence::default(),
             focus_prefix_started: None,
             intercepted_keys: HashSet::new(),

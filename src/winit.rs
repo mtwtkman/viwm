@@ -2,10 +2,7 @@ use std::time::Duration;
 
 use smithay::{
     backend::{
-        renderer::{
-            damage::OutputDamageTracker, element::memory::MemoryRenderBufferRenderElement,
-            gles::GlesRenderer,
-        },
+        renderer::damage::OutputDamageTracker,
         winit::{self, WinitEvent},
     },
     output::{Mode, Output, PhysicalProperties, Subpixel},
@@ -13,7 +10,10 @@ use smithay::{
     utils::{Rectangle, Transform},
 };
 
-use crate::{toolbar::Toolbar, ViWm};
+use crate::{
+    toolbar::{DesktopOverlay, Toolbar},
+    ViWm,
+};
 
 pub fn init_winit(
     event_loop: &mut EventLoop<ViWm>,
@@ -48,6 +48,7 @@ pub fn init_winit(
 
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
     let mut toolbar = Toolbar::default();
+    let mut host_cursor_visible = true;
 
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
 
@@ -75,6 +76,7 @@ pub fn init_winit(
                     let damage = Rectangle::from_size(size);
 
                     let mut lock_frame = None;
+                    let mut show_host_cursor = false;
                     {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
                         if state.desktop_hidden {
@@ -91,25 +93,28 @@ pub fn init_winit(
                                 .unwrap();
                             lock_frame = frame;
                         } else {
+                            let mut overlays = state.cursor_elements(renderer);
+                            show_host_cursor =
+                                overlays.is_empty() && !state.cursor_client_controlled();
                             let bar = toolbar.element(renderer, size.w, size.h, state).unwrap();
-                            smithay::desktop::space::render_output::<
-                                _,
-                                MemoryRenderBufferRenderElement<GlesRenderer>,
-                                _,
-                                _,
-                            >(
+                            overlays.extend(bar.map(DesktopOverlay::Toolbar));
+                            smithay::desktop::space::render_output(
                                 &output,
                                 renderer,
                                 &mut framebuffer,
                                 1.0,
                                 0,
                                 [&state.space],
-                                bar.as_slice(),
+                                &overlays,
                                 &mut damage_tracker,
                                 [0.1, 0.1, 0.1, 1.0],
                             )
                             .unwrap();
                         }
+                    }
+                    if host_cursor_visible != show_host_cursor {
+                        backend.window().set_cursor_visible(show_host_cursor);
+                        host_cursor_visible = show_host_cursor;
                     }
                     backend.submit(Some(&[damage])).unwrap();
                     if let Some(frame) = lock_frame {
@@ -128,6 +133,7 @@ pub fn init_winit(
 
                     if !state.desktop_hidden {
                         state.launcher_frame(&output);
+                        state.cursor_frame(&output);
                         state.space.elements().for_each(|window| {
                             window.send_frame(
                                 &output,

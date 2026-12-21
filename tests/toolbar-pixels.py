@@ -25,6 +25,18 @@ display = open_display(None)
 if not display:
     raise SystemExit("Could not open the test display")
 try:
+    if argv[2] == "pixel":
+        x, y = map(int, argv[3:5])
+        expected = argv[5]
+        image = get_image(display, int(argv[1]), x, y, 1, 1, c_ulong(-1).value, 2)
+        if not image:
+            raise SystemExit("Could not read the cursor pixel")
+        try:
+            value = get_pixel(image, 0, 0) & 0xFFFFFF
+            matches = value == int(expected.lstrip("!"), 16)
+            raise SystemExit(matches == expected.startswith("!"))
+        finally:
+            destroy_image(image)
     if argv[2] in {"split-x", "split-y"}:
         horizontal = argv[2] == "split-x"
         x, y = map(int, argv[3:])
