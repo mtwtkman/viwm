@@ -351,15 +351,43 @@ printf 'Toolbar follows the focused client title and clears it on an empty tab.\
 # foot explicitly asks for client-side decorations. viwm negotiates
 # server-side mode, but draws no frame of its own.
 printf '[csd]\npreferred=client\n' >"$test_dir/foot.ini"
-WAYLAND_DISPLAY=$(cat "$test_dir/socket-name") WAYLAND_DEBUG=client \
-    foot -c "$test_dir/foot.ini" >"$test_dir/foot.log" 2>&1 &
-foot_pid=$!
+start_foot() {
+    WAYLAND_DISPLAY=$(cat "$test_dir/socket-name") WAYLAND_DEBUG=client \
+        foot -c "$test_dir/foot.ini" >"$test_dir/foot.log" 2>&1 &
+    foot_pid=$!
+}
+start_foot
 wait_for grep -Eq 'zxdg_toplevel_decoration_v1[@#][0-9]+\.set_mode\(1\)' "$test_dir/foot.log"
 wait_for grep -Eq 'zxdg_toplevel_decoration_v1[@#][0-9]+\.configure\(2\)' "$test_dir/foot.log"
 wait_for grep -Eq 'xdg_surface[@#][0-9]+\.ack_configure\(' "$test_dir/foot.log"
 wait_for grep -Eq 'wl_surface[@#][0-9]+\.attach\(wl_buffer[@#][0-9]+' "$test_dir/foot.log"
 kill -0 "$foot_pid"
 printf 'foot maps a window with server-managed, frame-free decorations.\n'
+
+# Normal-mode q asks the focused app to close (no process signal), then
+# the remaining client gets its full tile and keyboard focus back.
+wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$test_dir/foot.log"
+xdotool key Super_L+Escape q
+wait_for grep -Eq 'xdg_toplevel[@#][0-9]+\.close\(' "$test_dir/foot.log"
+foot_exited() {
+    ! kill -0 "$foot_pid" 2>/dev/null
+}
+wait_for foot_exited
+wait "$foot_pid" || :
+foot_pid=
+wait_for has_size "$test_dir/wev3.log" "$width $height"
+xdotool key i y
+wait_for grep -Fq "utf8: 'y'" "$test_dir/wev3.log"
+if grep -Eq 'wl_keyboard[@#][0-9]+\.key\([^,]+, [^,]+, 16, ' "$test_dir/foot.log" ||
+   grep -Fq "utf8: 'q'" "$test_dir/wev3.log"; then
+    printf 'The close command leaked to a client.\n' >&2
+    exit 1
+fi
+printf 'Normal q sends one window a close request and restores the remaining tile and focus.\n'
+
+# Keep a live foot window for the privacy-shield coverage below.
+start_foot
+wait_for grep -Eq 'wl_surface[@#][0-9]+\.attach\(wl_buffer[@#][0-9]+' "$test_dir/foot.log"
 [[ $(wc -l <"$test_dir/startup.log") -eq 1 ]]
 printf 'The startup script ran once on the viwm socket; its nonzero exit did not stop the session.\n'
 

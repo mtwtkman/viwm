@@ -49,6 +49,7 @@ enum KeyboardAction {
         backwards: bool,
     },
     CloseEmptyTab,
+    CloseFocusedWindow,
     #[cfg(feature = "test-privacy-shield")]
     TestPrivacyShield,
 }
@@ -91,6 +92,7 @@ fn modal_action(
             keysyms::KEY_Tab | keysyms::KEY_ISO_Left_Tab => {
                 KeyboardAction::CycleTab { backwards: shift }
             }
+            keysyms::KEY_q if !shift => KeyboardAction::CloseFocusedWindow,
             keysyms::KEY_v => KeyboardAction::Split(Some(SplitAxis::X)),
             keysyms::KEY_s => KeyboardAction::Split(Some(SplitAxis::Y)),
             keysyms::KEY_Escape => KeyboardAction::Split(None),
@@ -296,6 +298,7 @@ impl ViWm {
             KeyboardAction::NewTab => self.new_tab(time),
             KeyboardAction::CycleTab { backwards } => self.cycle_tab(backwards, time),
             KeyboardAction::CloseEmptyTab => self.close_empty_tab(time),
+            KeyboardAction::CloseFocusedWindow => self.close_focused_window(),
             KeyboardAction::Native(action) => {
                 if action == NativeKeyAction::Quit || self.native_action.is_none() {
                     self.native_action = Some(action);
@@ -535,6 +538,22 @@ mod tests {
         let key = |mode, raw: u32, logo| modal_action(mode, raw.into(), logo, false, false, false);
         assert_eq!(key(InputMode::Insert, keysyms::KEY_h, false), None);
         assert_eq!(key(InputMode::Insert, keysyms::KEY_v, false), None);
+        assert_eq!(key(InputMode::Insert, keysyms::KEY_q, false), None);
+        assert_eq!(
+            key(InputMode::Normal, keysyms::KEY_q, false),
+            Some(KeyboardAction::CloseFocusedWindow)
+        );
+        assert_eq!(
+            modal_action(
+                InputMode::Normal,
+                keysyms::KEY_q.into(),
+                false,
+                false,
+                false,
+                true
+            ),
+            Some(KeyboardAction::Swallow)
+        );
         assert_eq!(
             key(InputMode::Normal, keysyms::KEY_v, false),
             Some(KeyboardAction::Split(Some(SplitAxis::X)))

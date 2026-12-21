@@ -318,6 +318,26 @@ impl ViWm {
         })
     }
 
+    pub(crate) fn close_focused_window(&self) {
+        let Some(keyboard) = self.seat.get_keyboard() else {
+            return;
+        };
+        if self.desktop_hidden || keyboard.is_grabbed() {
+            return;
+        }
+        let Some(focus) = keyboard.current_focus() else {
+            return;
+        };
+        if let Some((_, window)) = self
+            .window_on_tab(&focus)
+            .filter(|(index, _)| *index == self.active_tab)
+        {
+            if let Some(top) = window.toplevel().filter(|top| top.alive()) {
+                top.send_close();
+            }
+        }
+    }
+
     pub(crate) fn resize_focused_tile(&mut self, direction: Direction) {
         let Some(bounds) = self.tile_bounds() else {
             return;

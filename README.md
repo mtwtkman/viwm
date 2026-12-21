@@ -16,8 +16,10 @@ cargo run --release -- -c foot
 
 Check terminal rendering, typing, pointer clicks and scrolling. Close the host window to exit. This baseline is adapted from Smithay v0.7.0 Smallvil (MIT; see LICENSE-SMITHAY). It still uses continuous redraw in nested mode. Opening another toplevel splits the focused tile along its longer axis; closing a tile lets its sibling fill the space. The default Insert mode forwards keys to the client. Press **Super+Escape** to
 enter Normal mode, use **h/j/k/l** to focus the window to the left/down/up/right,
-and press **i** to return to Insert mode. **Shift+h/j/k/l** swaps the focused
-window with the neighbor in that direction, keeping focus on the moved window.
+and press **i** to return to Insert mode. In Normal mode, **q** asks the focused
+app to close its window. It does not kill the app or exit viwm.
+**Shift+h/j/k/l** swaps the focused window with the neighbor in that direction,
+keeping focus on the moved window.
 **Ctrl+h/j/k/l** moves the focused tile's divider left/down/up/right by five
 percentage points. It uses the opposite divider if there is none on that side.
 Each side retains at least 20% of that split; focus stays on the same window.
