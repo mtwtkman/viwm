@@ -56,10 +56,13 @@ client=$XDG_RUNTIME_DIR/client.log
 wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+enter:' "$client"
 log=$XDG_RUNTIME_DIR/fuzzel.log
 result=$XDG_RUNTIME_DIR/result
-start_fuzzel() {
+launch_fuzzel() {
     env -u DISPLAY WAYLAND_DISPLAY="$(cat "$XDG_RUNTIME_DIR/socket")" WAYLAND_DEBUG=client \
         fuzzel --dmenu --layer=overlay <"$XDG_RUNTIME_DIR/entries" >"$result" 2>"$log" &
     launcher=$!
+}
+start_fuzzel() {
+    launch_fuzzel
     wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$log"
 }
 closed() {
@@ -95,4 +98,22 @@ if grep -Fq "utf8: 'z'" "$client"; then
     exit 1
 fi
 printf 'fuzzel accepted typing in Normal mode and returned input to the tile after Escape and selection.\n'
+if [[ ${VIWM_TEST_PRIVACY_SHIELD:-} == 1 ]]; then
+    start_fuzzel
+    xdotool key Super_L+b
+    wait_for closed
+    wait "$launcher" || :
+    launcher=
+    grep -Eq 'zwlr_layer_surface_v1[@#][0-9]+\.closed\(' "$log"
+    launch_fuzzel
+    wait_for closed
+    wait "$launcher" || :
+    launcher=
+    grep -Eq 'zwlr_layer_surface_v1[@#][0-9]+\.closed\(' "$log"
+    if grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$log"; then
+        echo 'A new launcher took keyboard focus behind the privacy shield.' >&2
+        exit 1
+    fi
+    printf 'The privacy shield closed the existing launcher and refused a new one.\n'
+fi
 INNER

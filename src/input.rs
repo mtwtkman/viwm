@@ -442,9 +442,9 @@ impl ViWm {
             data_device::set_data_device_focus, primary_selection::set_primary_focus,
         };
 
-        self.close_launcher();
         self.desktop_hidden = true;
         self.release_pressed_keys(time);
+        self.close_launcher();
         self.set_window_focus(None, serial);
         // Clearing keyboard focus does not always call SeatHandler::focus_changed.
         set_data_device_focus(&self.display_handle, &self.seat, None);

@@ -126,6 +126,9 @@ impl ViWm {
 
     fn restore_launcher_focus(&mut self) {
         if let Some(LauncherFocus { previous }) = self.launcher_focus.take() {
+            if self.desktop_hidden {
+                return;
+            }
             let focus = previous.filter(|s| {
                 self.window_on_tab(s)
                     .is_some_and(|(tab, _)| tab == self.active_tab)
