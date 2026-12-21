@@ -74,13 +74,13 @@ xdotool mousemove --window "$host" 110 50 click 1 key ctrl+a
 wait_for grep -Eq 'zwp_primary_selection_device_v1[@#][0-9]+\.selection\(zwp_primary_selection_offer_v1' "$log"
 if [[ $mode == retained || $mode == default ]]; then
     xdotool key ctrl+c
-    wait_for grep -Eq 'wl_data_device[@#][0-9]+\.selection\(wl_data_offer_v1' "$log"
+    wait_for grep -Eq 'wl_data_device[@#][0-9]+\.selection\(wl_data_offer[@#]' "$log"
     if [[ $mode == retained ]]; then
         wait_for grep -Eq 'wl_data_source[@#][0-9]+\.send\(' "$log"
     fi
     # Verify live paste first, then let the original app disconnect.
     xdotool mousemove --window "$host" 920 50 click 1
-    wait_for grep -Eq 'wl_data_device[@#][0-9]+\.selection\(wl_data_offer_v1' "$target"
+    wait_for grep -Eq 'wl_data_device[@#][0-9]+\.selection\(wl_data_offer[@#]' "$target"
     xdotool key ctrl+v
     wait_for grep -Fx 'PASTED' "$target"
     xdotool key ctrl+a BackSpace
