@@ -27,7 +27,7 @@ use smithay::{
 
 use crate::{
     launch_route::{launch_placement, LaunchPlacement},
-    layout::{inset_internal_edges, neighbor, Direction, Layout, TileRect},
+    layout::{focus_neighbor, inset_internal_edges, neighbor, Direction, Layout, TileRect},
     state::{PendingToplevel, TabPage},
     ViWm,
 };
@@ -719,7 +719,12 @@ impl ViWm {
         };
         let placed = self.tab().layout.placements(bounds);
         let focused = self.focused_tile(&placed);
-        let Some(target) = neighbor(&placed, focused, direction) else {
+        let target = if swap {
+            neighbor(&placed, focused, direction)
+        } else {
+            focus_neighbor(&placed, focused, direction)
+        };
+        let Some(target) = target else {
             return;
         };
         if swap {

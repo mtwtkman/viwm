@@ -83,4 +83,14 @@ if grep -Fq "utf8: 'h'" "$first"; then
     exit 1
 fi
 printf 'Super+w moved focus without changing Insert mode; the chord, cancellation and expiry route keys correctly.\n'
+# The two directional-focus entry points both wrap at the edge.
+xdotool key Super_L+w l c
+wait_for grep -Fq "utf8: 'c'" "$first"
+xdotool key Super_L+w h d
+wait_for grep -Fq "utf8: 'd'" "$right"
+xdotool key Super_L+Escape l i e
+wait_for grep -Fq "utf8: 'e'" "$first"
+xdotool key Super_L+Escape h i f
+wait_for grep -Fq "utf8: 'f'" "$right"
+printf 'Both Normal and Super+w focus wrap across the tab edge without moving tiles.\n'
 INNER
