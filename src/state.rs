@@ -120,6 +120,18 @@ impl TabPage {
 }
 
 impl ViWm {
+    /// Set the seat's XKB map before any startup or Wayland client runs. The
+    /// same keyboard drives modal shortcuts and the keymap sent to clients.
+    pub(crate) fn apply_keymap(&mut self, keymap: Option<String>) -> std::io::Result<()> {
+        if let Some(keymap) = keymap {
+            let keyboard = self.seat.get_keyboard().expect("keyboard is initialized");
+            keyboard
+                .set_keymap_from_string(self, keymap)
+                .map_err(|error| std::io::Error::other(format!("Invalid XKB keymap: {error}")))?;
+        }
+        Ok(())
+    }
+
     pub fn new(
         event_loop: &mut EventLoop<'static, ViWm>,
         display: Display<Self>,

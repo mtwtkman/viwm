@@ -169,6 +169,7 @@ pub(crate) fn run_native(
     mode: NativeMode,
     startup: Option<&OsStr>,
     retain_clipboard: bool,
+    keymap: Option<String>,
 ) -> RunResult {
     let current_vt = std::fs::read_link("/proc/self/fd/0")
         .ok()
@@ -216,6 +217,7 @@ pub(crate) fn run_native(
         mode,
         startup,
         retain_clipboard,
+        keymap,
     );
     input.suspend();
     result
@@ -231,10 +233,12 @@ fn run_session(
     mode: NativeMode,
     startup: Option<&OsStr>,
     retain_clipboard: bool,
+    keymap: Option<String>,
 ) -> RunResult {
     let mut event_loop = EventLoop::<ViWm>::try_new()?;
     let display = Display::new()?;
     let mut state = ViWm::new(&mut event_loop, display, &session.seat());
+    state.apply_keymap(keymap)?;
     state.native_mode = Some(mode);
     state.set_idle_output_active(false);
     state.clipboard = retain_clipboard.then(Box::default);
