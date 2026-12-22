@@ -481,6 +481,7 @@ impl ViWm {
         }
         let keyboard = self.seat.get_keyboard().unwrap();
         if keyboard.current_focus() != focus {
+            self.last_directional_focus = None;
             self.command_error = None;
             // A pending command must not follow a click or newly opened window.
             self.modal_sequence = Default::default();
@@ -719,10 +720,31 @@ impl ViWm {
         };
         let placed = self.tab().layout.placements(bounds);
         let focused = self.focused_tile(&placed);
+        let origin = focused
+            .and_then(Window::toplevel)
+            .map(|top| top.wl_surface().clone());
         let target = if swap {
+            self.last_directional_focus = None;
             neighbor(&placed, focused, direction)
         } else {
-            focus_neighbor(&placed, focused, direction)
+            let preferred =
+                self.last_directional_focus
+                    .as_ref()
+                    .and_then(|(previous, from, to)| {
+                        if previous.opposite() == direction && origin.as_ref() == Some(to) {
+                            placed
+                                .iter()
+                                .find(|(window, _)| {
+                                    window
+                                        .toplevel()
+                                        .is_some_and(|top| top.wl_surface() == from)
+                                })
+                                .map(|(window, _)| window)
+                        } else {
+                            None
+                        }
+                    });
+            focus_neighbor(&placed, focused, direction, preferred)
         };
         let Some(target) = target else {
             return;
@@ -738,10 +760,19 @@ impl ViWm {
             return;
         }
         self.space.raise_element(target, true);
-        self.set_window_focus(
-            target.toplevel().map(|top| top.wl_surface().clone()),
-            SERIAL_COUNTER.next_serial(),
-        );
+        let destination = target.toplevel().map(|top| top.wl_surface().clone());
+        self.set_window_focus(destination.clone(), SERIAL_COUNTER.next_serial());
+        if let (Some(from), Some(to)) = (origin, destination) {
+            if self
+                .seat
+                .get_keyboard()
+                .and_then(|key| key.current_focus())
+                .as_ref()
+                == Some(&to)
+            {
+                self.last_directional_focus = Some((direction, from, to));
+            }
+        }
         for top in self.space.elements().filter_map(Window::toplevel) {
             if top.is_initial_configure_sent() {
                 top.send_pending_configure();

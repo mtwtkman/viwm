@@ -36,7 +36,7 @@ use smithay::{
 
 use crate::{
     input::{InputMode, ModalSequence, NativeKeyAction, NativeMode},
-    layout::{Axis, Layout},
+    layout::{Axis, Direction, Layout},
 };
 
 pub struct ViWm {
@@ -66,6 +66,8 @@ pub struct ViWm {
     pub(crate) cursor_image: CursorImageStatus,
     pub(crate) modal_sequence: ModalSequence,
     pub(crate) focus_prefix_started: Option<u32>,
+    // One successful directional move, for reversing an ambiguous boundary.
+    pub(crate) last_directional_focus: Option<(Direction, WlSurface, WlSurface)>,
     pub(crate) intercepted_keys: HashSet<Keycode>,
 
     // Smithay State
@@ -183,6 +185,7 @@ impl ViWm {
             cursor_image: CursorImageStatus::default_named(),
             modal_sequence: ModalSequence::default(),
             focus_prefix_started: None,
+            last_directional_focus: None,
             intercepted_keys: HashSet::new(),
             socket_name,
 

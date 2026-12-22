@@ -7,10 +7,10 @@ unset WAYLAND_DISPLAY WAYLAND_SOCKET
 export LIBGL_ALWAYS_SOFTWARE=1
 export XDG_RUNTIME_DIR
 XDG_RUNTIME_DIR=$(mktemp -d)
-pid= second=
+pid= second= third= fourth=
 cleanup() {
     local result=$?
-    for child in "$second" "$pid"; do
+    for child in "$fourth" "$third" "$second" "$pid"; do
         [[ -z $child ]] || kill "$child" 2>/dev/null || :
         [[ -z $child ]] || wait "$child" 2>/dev/null || :
     done
@@ -93,4 +93,31 @@ wait_for grep -Fq "utf8: 'e'" "$first"
 xdotool key Super_L+Escape h i f
 wait_for grep -Fq "utf8: 'f'" "$right"
 printf 'Both Normal and Super+w focus wrap across the tab edge without moving tiles.\n'
+
+# Reproduce one full-height tile at left and three stacked tiles at right.
+third_log=$XDG_RUNTIME_DIR/third.log
+fourth_log=$XDG_RUNTIME_DIR/fourth.log
+xdotool key Super_L+Escape s i
+WAYLAND_DISPLAY=$(cat "$XDG_RUNTIME_DIR/socket") stdbuf -oL wev >"$third_log" 2>&1 &
+third=$!
+wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+enter:' "$third_log"
+xdotool key Super_L+Escape s i
+WAYLAND_DISPLAY=$(cat "$XDG_RUNTIME_DIR/socket") stdbuf -oL wev >"$fourth_log" 2>&1 &
+fourth=$!
+wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+enter:' "$fourth_log"
+xdotool key Super_L+w k Super_L+w k p
+wait_for grep -Fq "utf8: 'p'" "$right"
+xdotool key Super_L+w h q
+wait_for grep -Fq "utf8: 'q'" "$first"
+xdotool key Super_L+w l r
+wait_for grep -Fq "utf8: 'r'" "$right"
+# Repeat from the bottom in Normal mode.
+xdotool key Super_L+Escape k i t
+wait_for grep -Fq "utf8: 't'" "$fourth_log"
+xdotool key Super_L+Escape h i u
+wait_for grep -Fq "utf8: 'u'" "$first"
+xdotool key Super_L+Escape l i v
+wait_for grep -Fq "utf8: 'v'" "$fourth_log"
+printf 'Asymmetric layout: returning across a shared edge restored the previous top or bottom tile.\n'
+
 INNER
