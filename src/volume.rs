@@ -53,6 +53,10 @@ impl Volume {
         }
     }
 
+    pub(crate) fn is_muted(self) -> bool {
+        self.muted
+    }
+
     pub(crate) fn is_silent(self) -> bool {
         self.muted || self.percent == 0
     }

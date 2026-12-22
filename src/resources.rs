@@ -22,9 +22,11 @@ pub(crate) struct Resources {
     pub(crate) memory_percent: Option<u8>,
     pub(crate) load_hundredths: Option<u32>,
     pub(crate) temperature_c: Option<i16>,
+    pub(crate) memory_mib: Option<(u64, u64)>,
+    pub(crate) load_5_15: Option<(u32, u32)>,
 }
 
-fn memory_percent(text: &str) -> Option<u8> {
+fn memory_reading(text: &str) -> Option<(u8, (u64, u64))> {
     let field = |key: &str| {
         text.lines().find_map(|line| {
             let (name, value) = line.split_once(':')?;
@@ -39,12 +41,24 @@ fn memory_percent(text: &str) -> Option<u8> {
     if total == 0 || available > total {
         return None;
     }
-    Some((((total - available) as u128 * 100 + total as u128 / 2) / total as u128) as u8)
+    let used = total - available;
+    let percent = ((used as u128 * 100 + total as u128 / 2) / total as u128) as u8;
+    Some((percent, (used / 1024, total / 1024)))
 }
 
 fn load_hundredths(text: &str) -> Option<u32> {
     let value: f64 = text.split_whitespace().next()?.parse().ok()?;
     (value.is_finite() && value >= 0.0).then(|| (value * 100.0).round().min(100_000.0) as u32)
+}
+
+fn load_readings(text: &str) -> (Option<u32>, Option<(u32, u32)>) {
+    let mut loads = text.split_whitespace();
+    let one = loads.next().and_then(load_hundredths);
+    let others = loads
+        .next()
+        .and_then(load_hundredths)
+        .zip(loads.next().and_then(load_hundredths));
+    (one, others)
 }
 
 fn temperature(text: &str) -> Option<i16> {
@@ -122,13 +136,16 @@ fn cpu_temperature(hwmon: &Path, thermal: &Path) -> Option<i16> {
 }
 
 fn read() -> Resources {
+    let memory = fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|s| memory_reading(&s));
+    let load = fs::read_to_string("/proc/loadavg").ok();
+    let (load_hundredths, load_5_15) = load_readings(load.as_deref().unwrap_or_default());
     Resources {
-        memory_percent: fs::read_to_string("/proc/meminfo")
-            .ok()
-            .and_then(|s| memory_percent(&s)),
-        load_hundredths: fs::read_to_string("/proc/loadavg")
-            .ok()
-            .and_then(|s| load_hundredths(&s)),
+        memory_percent: memory.map(|(percent, _)| percent),
+        memory_mib: memory.map(|(_, mib)| mib),
+        load_hundredths,
+        load_5_15,
         temperature_c: cpu_temperature(
             Path::new("/sys/class/hwmon"),
             Path::new("/sys/class/thermal"),
@@ -230,17 +247,22 @@ mod tests {
     #[test]
     fn parsers_use_available_ram_one_minute_load_and_millidegrees() {
         assert_eq!(
-            memory_percent("MemTotal: 8000 kB\nMemFree: 100 kB\nMemAvailable: 6000 kB\n"),
-            Some(25)
+            memory_reading("MemTotal: 8192 kB\nMemFree: 100 kB\nMemAvailable: 6144 kB\n"),
+            Some((25, (2, 8)))
         );
         assert_eq!(
-            memory_percent("MemTotal: 100 kB\nMemAvailable: 101 kB"),
+            memory_reading("MemTotal: 100 kB\nMemAvailable: 101 kB"),
             None
         );
-        assert_eq!(memory_percent("MemTotal: 0 kB\nMemAvailable: 0 kB"), None);
-        assert_eq!(memory_percent("MemTotal: 8000 kB"), None);
+        assert_eq!(memory_reading("MemTotal: 0 kB\nMemAvailable: 0 kB"), None);
+        assert_eq!(memory_reading("MemTotal: 8000 kB"), None);
         assert_eq!(load_hundredths("1.23 2.34 3.45 1/20 42"), Some(123));
         assert_eq!(load_hundredths("0.00"), Some(0));
+        assert_eq!(
+            load_readings("1.23 2.34 3.45 1/20 42"),
+            (Some(123), Some((234, 345)))
+        );
+        assert_eq!(load_readings("1.23 invalid"), (Some(123), None));
         assert_eq!(load_hundredths("NaN"), None);
         assert_eq!(load_hundredths("-1"), None);
         assert_eq!(temperature("42500\n"), Some(43));
