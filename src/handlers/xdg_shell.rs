@@ -55,20 +55,20 @@ impl XdgShellHandler for ViWm {
             surface.wl_surface().clone(),
             PendingToplevel {
                 window: Window::new_wayland_window(surface),
+                previous_tab: None,
                 fullscreen: false,
             },
         );
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
-        if self
-            .pending_toplevels
-            .remove(surface.wl_surface())
-            .is_some()
-        {
+        if let Some(pending) = self.pending_toplevels.remove(surface.wl_surface()) {
+            if let Some(id) = pending.previous_tab {
+                self.remove_closed_empty_tab(id, Clock::<Monotonic>::new().now().as_millis());
+            }
             return;
         }
-        self.remove_mapped_toplevel(&surface);
+        self.remove_mapped_toplevel(&surface, true);
     }
 
     fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
@@ -201,7 +201,7 @@ fn remembered_window(page: &TabPage) -> Option<&Window> {
 }
 
 impl ViWm {
-    fn remove_mapped_toplevel(&mut self, surface: &ToplevelSurface) {
+    fn remove_mapped_toplevel(&mut self, surface: &ToplevelSurface, destroyed: bool) {
         let Some((index, window)) = self.window_on_tab(surface.wl_surface()) else {
             return;
         };
@@ -209,6 +209,7 @@ impl ViWm {
         let was_focused = self.desktop_return_focus().as_ref() == Some(surface.wl_surface());
         let parent = surface.parent();
         let page = &mut self.tabs[index];
+        let tab_id = page.id;
         let was_fullscreen = page.fullscreen.as_ref() == Some(surface.wl_surface());
         let replacement = if index == self.active_tab && (was_focused || was_fullscreen) {
             page.layout.close_neighbor(&window).cloned()
@@ -223,12 +224,20 @@ impl ViWm {
             page.focus = None;
         }
         if index != self.active_tab {
+            if destroyed {
+                self.remove_closed_empty_tab(tab_id, Clock::<Monotonic>::new().now().as_millis());
+            }
             return;
         }
         if was_focused {
             self.dismiss_popup_grab(Clock::<Monotonic>::new().now().as_millis());
         }
         self.space.unmap_elem(&window);
+        if destroyed
+            && self.remove_closed_empty_tab(tab_id, Clock::<Monotonic>::new().now().as_millis())
+        {
+            return;
+        }
         self.retile();
         if was_focused || was_fullscreen {
             // A transient belongs to its parent, even when the final tile in
@@ -269,7 +278,7 @@ impl ViWm {
         if is_root_commit && self.commit_pending_toplevel(root) {
             return;
         }
-        let Some((_, window)) = self.window_on_tab(root) else {
+        let Some((index, window)) = self.window_on_tab(root) else {
             return;
         };
         let buffer_removed = is_root_commit
@@ -279,7 +288,8 @@ impl ViWm {
             // pending so a subsequent initial configure/attach can map it again.
             let window = window.clone();
             let top = window.toplevel().unwrap().clone();
-            self.remove_mapped_toplevel(&top);
+            let previous_tab = Some(self.tabs[index].id);
+            self.remove_mapped_toplevel(&top, false);
             if top.is_initial_configure_sent() {
                 top.reset_initial_configure_sent();
             }
@@ -287,6 +297,7 @@ impl ViWm {
                 root.clone(),
                 PendingToplevel {
                     window,
+                    previous_tab,
                     fullscreen: false,
                 },
             );
@@ -573,6 +584,31 @@ impl ViWm {
         self.select_tab(index, time);
     }
 
+    /// Only permanently closed windows remove a non-first empty tab. A
+    /// null-buffer unmap can remap, so remember the former tab until destruction.
+    fn remove_closed_empty_tab(&mut self, id: u64, time: u32) -> bool {
+        let Some(index) = self.tabs.iter().position(|page| page.id == id) else {
+            return false;
+        };
+        if index == 0
+            || self.tabs[index].layout.last().is_some()
+            || self
+                .pending_toplevels
+                .values()
+                .any(|pending| pending.previous_tab == Some(id))
+        {
+            return false;
+        }
+        if self.active_tab == index {
+            self.select_tab(index - 1, time);
+        }
+        self.tabs.remove(index);
+        if self.active_tab > index {
+            self.active_tab -= 1;
+        }
+        true
+    }
+
     pub(crate) fn close_empty_tab(&mut self, time: u32) {
         if self.tabs.len() == 1
             || self.tab().layout.last().is_some()
@@ -634,7 +670,11 @@ impl ViWm {
                 top.send_pending_configure();
             }
         }
-        self.set_window_focus(surface, SERIAL_COUNTER.next_serial());
+        if self.desktop_hidden {
+            self.session_lock.replace_return_focus(surface);
+        } else {
+            self.set_window_focus(surface, SERIAL_COUNTER.next_serial());
+        }
         self.refresh_pointer(time);
     }
 
