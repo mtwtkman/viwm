@@ -142,6 +142,20 @@ with fullscreen, unmapping it, or switching away from the native VT releases
 the inhibition; it can become active again when visible. The app must request
 inhibition itself. Manual lock and suspend commands remain independent.
 
+## Resource status
+
+The native toolbar shows used RAM (MemTotal minus MemAvailable, as a
+percentage), the one-minute load average (not CPU utilization percentage),
+and CPU temperature in Celsius when a supported CPU sensor is found. CPU
+temperature uses the hottest [coretemp](https://docs.kernel.org/hwmon/coretemp.html) reading or AMD
+[k10temp](https://docs.kernel.org/hwmon/k10temp.html) Tdie (Tctl control
+temperature if Tdie is unavailable), with a CPU-labelled thermal zone fallback. Unavailable
+fields occupy no space. All metrics are sampled together every 10 seconds
+while the toolbar is visible, off the compositor thread, with no external
+commands or persistent worker. Fullscreen without a toolbar, lock and
+inactive VT stop scheduled sampling; returning to the toolbar requests a
+fresh reading. Only changed displayed values damage the toolbar.
+
 ## Bluetooth radio status
 
 The native toolbar shows a Bluetooth or Bluetooth-off icon when Linux rfkill
