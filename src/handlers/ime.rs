@@ -36,6 +36,7 @@ use smithay::{
 };
 
 use crate::{state::ClientState, ViWm};
+use smithay::reexports::wayland_server::{backend::ClientId, Resource};
 
 fn trusted(client: &Client) -> bool {
     client
@@ -212,6 +213,14 @@ impl Dispatch<ZwpTextInputV3, TextInputUserData> for ViWm {
         display: &DisplayHandle,
         data_init: &mut DataInit<'_, Self>,
     ) {
+        if matches!(&request,
+            zwp_text_input_v3::Request::SetContentType { hint, purpose }
+                if hint.into_result().is_err() || purpose.into_result().is_err())
+            || matches!(&request,
+                zwp_text_input_v3::Request::SetTextChangeCause { cause } if cause.into_result().is_err())
+        {
+            return;
+        }
         state.sync_ime_focus();
         let id = resource.id();
         let matching = state
