@@ -8,6 +8,10 @@
 #include <unistd.h>
 #include <wayland-client.h>
 #include "xdg-shell-client-protocol.h"
+#ifdef VIWM_IDLE_INHIBIT_FIXTURE
+#include "idle-inhibit-client-protocol.h"
+static struct zwp_idle_inhibit_manager_v1 *inhibit_manager;
+#endif
 
 static struct wl_compositor *compositor;
 static struct wl_shm *shm;
@@ -25,6 +29,10 @@ static void global(void *unused, struct wl_registry *registry, uint32_t name,
         shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
     else if (strcmp(interface, "xdg_wm_base") == 0)
         shell = wl_registry_bind(registry, name, &xdg_wm_base_interface, 1);
+#ifdef VIWM_IDLE_INHIBIT_FIXTURE
+    else if (strcmp(interface, "zwp_idle_inhibit_manager_v1") == 0)
+        inhibit_manager = wl_registry_bind(registry, name, &zwp_idle_inhibit_manager_v1_interface, 1);
+#endif
 }
 
 static void removed(void *unused, struct wl_registry *registry, uint32_t name) {
@@ -70,6 +78,14 @@ int main(void) {
         return 2;
     xdg_wm_base_add_listener(shell, &base_listener, NULL);
     struct wl_surface *surface = wl_compositor_create_surface(compositor);
+#ifdef VIWM_IDLE_INHIBIT_FIXTURE
+    if (!inhibit_manager)
+        return 10;
+    struct zwp_idle_inhibitor_v1 *first_inhibitor =
+        zwp_idle_inhibit_manager_v1_create_inhibitor(inhibit_manager, surface);
+    struct zwp_idle_inhibitor_v1 *second_inhibitor =
+        zwp_idle_inhibit_manager_v1_create_inhibitor(inhibit_manager, surface);
+#endif
     struct xdg_surface *xdg = xdg_wm_base_get_xdg_surface(shell, surface);
     xdg_surface_add_listener(xdg, &surface_listener, NULL);
     struct xdg_toplevel *top = xdg_surface_get_toplevel(xdg);
@@ -106,6 +122,26 @@ int main(void) {
         fflush(stdout);
 
         command = getchar();
+#ifdef VIWM_IDLE_INHIBIT_FIXTURE
+        if (command == 'd') {
+            zwp_idle_inhibitor_v1_destroy(first_inhibitor);
+            first_inhibitor = NULL;
+            if (wl_display_roundtrip(display) < 0)
+                return 11;
+            puts("one-released");
+            fflush(stdout);
+            command = getchar();
+        }
+        if (command == 'e') {
+            zwp_idle_inhibitor_v1_destroy(second_inhibitor);
+            second_inhibitor = NULL;
+            if (wl_display_roundtrip(display) < 0)
+                return 12;
+            puts("all-released");
+            fflush(stdout);
+            command = getchar();
+        }
+#endif
         wl_buffer_destroy(buffer);
         if (command == 'q')
             break;

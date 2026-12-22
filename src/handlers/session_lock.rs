@@ -209,6 +209,7 @@ impl SessionLockHandler for ViWm {
         let time = Clock::<Monotonic>::new().now().as_millis();
         self.release_pressed_keys(time);
         self.desktop_hidden = false;
+        self.refresh_idle_inhibition();
 
         let visible = lock.previous_focus.and_then(|surface| {
             self.window_on_tab(&surface)

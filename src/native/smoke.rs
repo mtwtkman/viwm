@@ -239,6 +239,7 @@ fn run_session(
     let display = Display::new()?;
     let mut state = ViWm::new(&mut event_loop, display, &session.seat());
     state.native_mode = Some(mode);
+    state.set_idle_output_active(false);
     state.clipboard = retain_clipboard.then(Box::default);
     let output = Output::new(
         "native-smoke".into(),
@@ -325,6 +326,7 @@ fn run_session(
             previous.device.drm.pause();
             drop(previous);
             input_ready.set(false);
+            state.set_idle_output_active(false);
             vt_handoff = None;
             state.native_action = None;
             release_input(&mut state, &mut pressed_buttons.borrow_mut());
@@ -419,6 +421,7 @@ fn run_session(
                     eprintln!("Native smoke test: first page flip received.");
                 }
                 input_ready.set(true);
+                state.set_idle_output_active(true);
                 presented = true;
             }
         }

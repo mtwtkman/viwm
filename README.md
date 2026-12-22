@@ -133,6 +133,15 @@ A focused application can also request activation of an existing window via
 the token once, invalidates it on a new press or lock/VT handoff, and respects
 active grabs. This can focus a window in another tab without moving it.
 
+## Idle inhibition
+
+viwm honors Wayland idle inhibitors on mapped, visible application toplevels.
+A video player can keep the desktop from entering idle while its visible
+window requests inhibition. Hiding that window on another tab, covering it
+with fullscreen, unmapping it, or switching away from the native VT releases
+the inhibition; it can become active again when visible. The app must request
+inhibition itself. Manual lock and suspend commands remain independent.
+
 ## Optional clipboard retention
 
 Start viwm with **--retain-clipboard** to keep the latest UTF-8 clipboard text
