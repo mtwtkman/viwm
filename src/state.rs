@@ -53,6 +53,7 @@ pub struct ViWm {
     pub(crate) command_error: Option<&'static str>,
     pub(crate) desktop_hidden: bool,
     pub(crate) ime_enabled: bool,
+    pub(crate) ime_serial: crate::handlers::ime_serial::ImeSerial,
     pub(crate) clipboard: Option<Box<crate::clipboard::Clipboard>>,
     #[cfg(feature = "test-privacy-shield")]
     pub(crate) test_privacy_shield: bool,
@@ -191,6 +192,7 @@ impl ViWm {
             command_error: None,
             desktop_hidden: false,
             ime_enabled: false,
+            ime_serial: Default::default(),
             clipboard: None,
             #[cfg(feature = "test-privacy-shield")]
             test_privacy_shield: false,

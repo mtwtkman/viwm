@@ -36,7 +36,12 @@ cleanup() {
         [[ -z $child ]] || wait "$child" 2>/dev/null || :
     done
     if [[ -r $d/client.pid ]]; then kill "$(cat "$d/client.pid")" 2>/dev/null || :; fi
-    if (( result != 0 )); then tail -n 150 "$d/"*.log >&2 || :; fi
+    if (( result != 0 )); then
+        for output in "$d/first" "$d/second"; do
+            [[ ! -f $output ]] || { printf 'Terminal output %s (bytes):\n' "$output" >&2; od -An -tx1 "$output" >&2; }
+        done
+        tail -n 150 "$d/"*.log >&2 || :
+    fi
     rm -rf -- "$d"
 }
 trap cleanup EXIT

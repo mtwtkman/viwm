@@ -2,6 +2,7 @@ pub(crate) mod activation;
 mod compositor;
 mod idle_inhibit;
 mod ime;
+pub(crate) mod ime_serial;
 pub(crate) mod launcher;
 pub(crate) mod session_lock;
 mod xdg_shell;
@@ -44,6 +45,11 @@ impl SeatHandler for ViWm {
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        if self.ime_enabled {
+            if let Some(surface) = focused {
+                self.ime_serial.entered(surface);
+            }
+        }
         self.focus_prefix_started = None;
         self.last_directional_focus = None;
         self.refresh_focused_title(focused);

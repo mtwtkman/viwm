@@ -675,6 +675,13 @@ impl ViWm {
         self.dismiss_popup_grab(time);
         self.isolate_ime_from_lock();
         if let Some(keyboard) = self.seat.get_keyboard() {
+            if self.desktop_hidden && self.ime_enabled {
+                // Clear the focus before synthetic releases. Forwarding to
+                // no client still clears Smithay's forwarded-pressed set;
+                // intercepting releases would leave stale lock keycodes in
+                // the next application's keyboard-enter event.
+                keyboard.set_focus(self, None, SERIAL_COUNTER.next_serial());
+            }
             for code in keyboard.pressed_keys() {
                 self.keyboard_event(code, KeyState::Released, SERIAL_COUNTER.next_serial(), time);
             }
