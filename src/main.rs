@@ -61,15 +61,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 mode,
                 options.startup.as_deref(),
                 options.retain_clipboard,
+                options.load_keymap()?,
             );
         }
         _ => {}
     }
 
     let options = session_options("", args)?;
+    let keymap = options.load_keymap()?;
     let mut event_loop: EventLoop<ViWm> = EventLoop::try_new()?;
     let display = Display::new()?;
     let mut state = ViWm::new(&mut event_loop, display, "winit");
+    state.apply_keymap(keymap)?;
     state.clipboard = options.retain_clipboard.then(Box::default);
 
     #[cfg(feature = "test-privacy-shield")]
@@ -104,6 +107,23 @@ struct SessionOptions {
     command: OsString,
     startup: Option<OsString>,
     retain_clipboard: bool,
+    xkb_file: Option<OsString>,
+}
+
+impl SessionOptions {
+    fn load_keymap(&self) -> io::Result<Option<String>> {
+        self.xkb_file
+            .as_ref()
+            .map(|path| {
+                std::fs::read_to_string(path).map_err(|error| {
+                    io::Error::new(
+                        error.kind(),
+                        format!("Could not read XKB file {path:?}: {error}"),
+                    )
+                })
+            })
+            .transpose()
+    }
 }
 
 fn session_options(
@@ -125,10 +145,10 @@ fn session_options(
     let usage = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("Usage: viwm{prefix}{mode} [-c PROGRAM]{suffix}{clipboard_suffix}"),
+            format!("Usage: viwm{prefix}{mode} [-c PROGRAM] [--xkb-file PATH]{suffix}{clipboard_suffix}"),
         )
     };
-    let (mut command, mut startup) = (None, None);
+    let (mut command, mut startup, mut xkb_file) = (None, None, None);
     let mut legacy_lock_flag = false;
     let mut retain_clipboard = false;
     while let Some(flag) = args.next() {
@@ -150,6 +170,7 @@ fn session_options(
         let option = match flag.to_str() {
             Some("-c" | "--command") if command.is_none() => &mut command,
             Some("--startup") if allow_startup && startup.is_none() => &mut startup,
+            Some("--xkb-file") if xkb_file.is_none() => &mut xkb_file,
             _ => return Err(usage()),
         };
         *option = Some(
@@ -162,6 +183,7 @@ fn session_options(
         command: command.unwrap_or_else(|| "foot".into()),
         startup,
         retain_clipboard,
+        xkb_file,
     })
 }
 
@@ -169,6 +191,27 @@ fn session_options(
 mod tests {
     use super::session_options;
     use std::ffi::OsString;
+
+    #[test]
+    fn all_compositor_modes_accept_one_optional_xkb_file() {
+        for mode in ["", "--native", "--native-smoke"] {
+            let parse = |args: &[&str]| session_options(mode, args.iter().map(OsString::from));
+            assert!(parse(&[]).unwrap().xkb_file.is_none());
+            assert_eq!(
+                parse(&["--xkb-file", "./custom layout.xkb"])
+                    .unwrap()
+                    .xkb_file,
+                Some(OsString::from("./custom layout.xkb"))
+            );
+            for bad in [
+                &["--xkb-file"][..],
+                &["--xkb-file", "-c"],
+                &["--xkb-file", "one", "--xkb-file", "two"],
+            ] {
+                assert!(parse(bad).is_err());
+            }
+        }
+    }
 
     #[test]
     fn native_smoke_has_no_startup_hook() {

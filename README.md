@@ -275,6 +275,20 @@ toggled separately; volume changes do not implicitly unmute. These requests
 use the same audio worker, without spawning commands or forwarding the key
 to the focused application.
 
+## Keyboard keymap
+
+Use `--xkb-file PATH` in native, nested or native smoke mode to load an
+XKB text-format keymap, including existing keymaps used by other compositors:
+
+```sh
+./viwm --native --xkb-file "$HOME/.config/jp_remap.xkb" -c foot
+```
+
+The keymap applies both to application keyboard events and viwm's modal
+shortcuts. A missing or invalid file fails startup instead of silently falling
+back to the default. Without this option, viwm uses the normal libxkbcommon
+defaults. Input-method (IME) protocols are a separate compatibility item.
+
 ## Session startup script
 
 Pass `--startup /path/to/executable-script` in nested mode or with `--native`.
