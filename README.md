@@ -268,6 +268,12 @@ standard local socket under `$XDG_RUNTIME_DIR/pulse/native` is monitored for
 late startup and restarts without starting a sound server. Custom PulseAudio
 server addresses are not monitored. The binary links the client library
 (`libpulseaudio` on Void); it does not require a running audio daemon.
+In an unlocked native session, the hardware volume-up/down and mute keys
+work in either mode. Volume steps are five percentage points of the loudest
+channel, preserving channel balance, with raises capped at 100%. Mute is
+toggled separately; volume changes do not implicitly unmute. These requests
+use the same audio worker, without spawning commands or forwarding the key
+to the focused application.
 
 ## Session startup script
 

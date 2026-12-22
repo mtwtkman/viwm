@@ -14,6 +14,7 @@ use crate::{
     launch_route::LaunchPlacement,
     layout::{Axis as SplitAxis, Direction},
     state::ViWm,
+    volume::Control,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -46,6 +47,7 @@ pub(crate) enum InputMode {
 enum KeyboardAction {
     Swallow,
     Native(NativeKeyAction),
+    Audio(Control),
     Mode(InputMode),
     Focus(Direction),
     Move(Direction),
@@ -351,6 +353,24 @@ fn session_key_action(
     }
 }
 
+fn volume_key_action(raw: &[Keysym], modified: Keysym, evdev: Option<u32>) -> Option<Control> {
+    std::iter::once(modified)
+        .chain(raw.iter().copied())
+        .find_map(|sym| match sym.raw() {
+            keysyms::KEY_XF86AudioRaiseVolume => Some(Control::Raise),
+            keysyms::KEY_XF86AudioLowerVolume => Some(Control::Lower),
+            keysyms::KEY_XF86AudioMute => Some(Control::ToggleMute),
+            _ => None,
+        })
+        .or_else(|| match evdev {
+            // Linux KEY_MUTE, KEY_VOLUMEDOWN, KEY_VOLUMEUP.
+            Some(113) => Some(Control::ToggleMute),
+            Some(114) => Some(Control::Lower),
+            Some(115) => Some(Control::Raise),
+            _ => None,
+        })
+}
+
 // Smithay's libinput backend passes the Linux evdev code plus the XKB offset.
 fn physical_function_key(code: Keycode) -> Option<i32> {
     match code.raw().checked_sub(8)? {
@@ -450,6 +470,16 @@ impl ViWm {
                 } else {
                     None
                 };
+                let action = action.or_else(|| {
+                    if state.audio_control.is_none() {
+                        return None;
+                    }
+                    let physical = (state.native_mode == Some(NativeMode::Session))
+                        .then(|| code.raw().checked_sub(8))
+                        .flatten();
+                    volume_key_action(&key.raw_syms(), key.modified_sym(), physical)
+                        .map(KeyboardAction::Audio)
+                });
                 let action = action.or_else(|| {
                     if state.launcher_focus.is_some()
                         || state
@@ -558,6 +588,17 @@ impl ViWm {
             }
         }
         match action {
+            KeyboardAction::Audio(control) => {
+                // The worker publishes availability via the same channel.
+                // Do not queue media keys while the audio server is absent.
+                if self.volume.is_some() {
+                    if let Some(sender) = &self.audio_control {
+                        if let Err(error) = sender.send(control) {
+                            eprintln!("Audio key request dropped: {error}");
+                        }
+                    }
+                }
+            }
             KeyboardAction::Mode(mode) => {
                 self.modal_sequence = ModalSequence::Idle;
                 self.input_mode = mode;
@@ -862,6 +903,36 @@ mod tests {
     fn shortcut(raw: u32, ctrl: bool, alt: bool) -> Option<NativeKeyAction> {
         let symbol = Keysym::from(raw);
         smoke_key_action(&[symbol], symbol, ctrl, alt, None, true)
+    }
+
+    #[test]
+    fn audio_keysyms_and_native_evdev_fallback_only_match_audio_keys() {
+        use super::{volume_key_action, Control};
+        let no_symbol = Keysym::from(keysyms::KEY_NoSymbol);
+        assert_eq!(
+            volume_key_action(&[], keysyms::KEY_XF86AudioRaiseVolume.into(), None),
+            Some(Control::Raise)
+        );
+        assert_eq!(
+            volume_key_action(&[keysyms::KEY_XF86AudioLowerVolume.into()], no_symbol, None),
+            Some(Control::Lower)
+        );
+        assert_eq!(
+            volume_key_action(&[], no_symbol, Some(113)),
+            Some(Control::ToggleMute)
+        );
+        assert_eq!(
+            volume_key_action(&[], no_symbol, Some(114)),
+            Some(Control::Lower)
+        );
+        assert_eq!(
+            volume_key_action(&[], no_symbol, Some(115)),
+            Some(Control::Raise)
+        );
+        assert_eq!(
+            volume_key_action(&[], keysyms::KEY_F1.into(), Some(59)),
+            None
+        );
     }
 
     #[test]

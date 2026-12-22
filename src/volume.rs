@@ -1,14 +1,27 @@
-//! Read-only default audio output status. PulseAudio and PipeWire's Pulse
-//! compatibility server expose the same subscription interface.
-use std::{cell::Cell, ffi::OsStr, io, path::Path, rc::Rc, thread, time::Duration};
+//! Default output status and hardware key controls, using the same PulseAudio
+//! subscription interface on PulseAudio and PipeWire-Pulse.
+use std::{
+    cell::Cell,
+    ffi::OsStr,
+    io,
+    os::{fd::AsRawFd, unix::net::UnixDatagram},
+    path::Path,
+    rc::Rc,
+    thread,
+    time::Duration,
+};
 
 use inotify::{EventMask, Inotify, WatchMask};
 use libpulse_binding::{
     callbacks::ListResult,
     context::{subscribe::InterestMaskSet, Context, FlagSet, State},
-    mainloop::standard::{IterateResult, Mainloop},
+    mainloop::{
+        api::Mainloop as MainloopApi,
+        events::io::FlagSet as IoFlags,
+        standard::{IterateResult, Mainloop},
+    },
     operation::{Operation, State as OperationState},
-    volume::Volume as PulseVolume,
+    volume::{ChannelVolumes, Volume as PulseVolume},
 };
 use smithay::reexports::calloop::{
     channel::{channel, Event},
@@ -45,6 +58,70 @@ impl Volume {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Control {
+    Raise = 1,
+    Lower = 2,
+    ToggleMute = 3,
+}
+
+impl Control {
+    fn decode(byte: u8) -> Option<Self> {
+        match byte {
+            1 => Some(Self::Raise),
+            2 => Some(Self::Lower),
+            3 => Some(Self::ToggleMute),
+            _ => None,
+        }
+    }
+}
+
+/// Bounded, nonblocking transport. No synchronous audio IPC on the input path.
+pub(crate) struct ControlSender(UnixDatagram);
+
+impl ControlSender {
+    pub(crate) fn send(&self, control: Control) -> io::Result<()> {
+        self.0.send(&[control as u8]).map(|_| ())
+    }
+}
+
+fn controls() -> io::Result<(ControlSender, UnixDatagram)> {
+    let (tx, rx) = UnixDatagram::pair()?;
+    tx.set_nonblocking(true)?;
+    rx.set_nonblocking(true)?;
+    Ok((ControlSender(tx), rx))
+}
+
+#[derive(Clone, Copy)]
+struct Sink {
+    index: u32,
+    channels: ChannelVolumes,
+    muted: bool,
+}
+
+impl Sink {
+    fn status(self) -> Volume {
+        Volume::from_pulse(self.channels.avg().0, self.muted)
+    }
+}
+
+// Change the loudest channel by 5 percentage points, preserving the channel
+// proportions. Do not amplify beyond normal volume or lower an already
+// amplified output when the user presses Raise.
+fn adjusted(mut channels: ChannelVolumes, control: Control) -> Option<ChannelVolumes> {
+    let step = PulseVolume((PulseVolume::NORMAL.0 + 10) / 20);
+    match control {
+        Control::Raise if channels.max().0 < PulseVolume::NORMAL.0 => {
+            channels.inc_clamp(step, PulseVolume::NORMAL)?;
+        }
+        Control::Lower if channels.max().0 > 0 => {
+            channels.decrease(step)?;
+        }
+        _ => return None,
+    }
+    Some(channels)
+}
+
 fn iterate(mainloop: &mut Mainloop, context: &Context) -> bool {
     context.get_state().is_good()
         && matches!(mainloop.iterate(true), IterateResult::Success(_))
@@ -63,7 +140,11 @@ fn finish<F: ?Sized>(mainloop: &mut Mainloop, context: &Context, operation: Oper
 /// All Pulse operations are performed on this worker, never on the compositor
 /// event loop. Subscribe before reading the first snapshot so that changes
 /// arriving during a query trigger a fresh snapshot.
-fn connected(socket: &str, publish: &mut impl FnMut(Option<Volume>) -> bool) -> bool {
+fn connected(
+    socket: &str,
+    commands: &UnixDatagram,
+    publish: &mut impl FnMut(Option<Volume>) -> bool,
+) -> bool {
     let Some(mut mainloop) = Mainloop::new() else {
         return true;
     };
@@ -94,8 +175,45 @@ fn connected(socket: &str, publish: &mut impl FnMut(Option<Volume>) -> bool) -> 
         return true;
     }
 
+    // Discard requests left over from a previous audio server connection.
+    let mut byte = [0u8; 1];
+    while commands.recv(&mut byte).is_ok() {}
+    let ready = Rc::new(Cell::new(false));
+    let awakened = ready.clone();
+    let Some(mut command_event) = mainloop.new_io_event(
+        commands.as_raw_fd(),
+        IoFlags::INPUT,
+        Box::new(move |mut event, _, _| {
+            awakened.set(true);
+            // Keep this fd disabled during the in-flight audio query. Re-arm
+            // when all pending key presses have been consumed.
+            event.enable(IoFlags::empty());
+        }),
+    ) else {
+        return true;
+    };
+
     loop {
-        if !dirty.replace(false) {
+        let control = if ready.get() {
+            match commands.recv(&mut byte) {
+                Ok(1) => Control::decode(byte[0]),
+                Ok(_) => None,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    ready.set(false);
+                    command_event.enable(IoFlags::INPUT);
+                    None
+                }
+                Err(_) => return true,
+            }
+        } else {
+            None
+        };
+        if !dirty.replace(false) && control.is_none() {
             if !iterate(&mut mainloop, &context) {
                 return true;
             }
@@ -108,17 +226,41 @@ fn connected(socket: &str, publish: &mut impl FnMut(Option<Volume>) -> bool) -> 
         let operation = context
             .introspect()
             .get_sink_info_by_name("@DEFAULT_SINK@", move |info| match info {
-                ListResult::Item(info) => {
-                    result.set(Some(Volume::from_pulse(info.volume.avg().0, info.mute)))
-                }
+                ListResult::Item(info) => result.set(Some(Sink {
+                    index: info.index,
+                    channels: info.volume,
+                    muted: info.mute,
+                })),
                 ListResult::Error => result.set(None),
                 ListResult::End => {}
             });
         if !finish(&mut mainloop, &context, operation) {
             return true;
         }
-        if !publish(snapshot.get()) {
+        let sink = snapshot.get();
+        if !publish(sink.map(Sink::status)) {
             return false;
+        }
+        if let (Some(sink), Some(control)) = (sink, control) {
+            // Read the fresh default sink for every press. Apply by index to
+            // that sink, and wait for completion before the next press, so
+            // rapidly repeated presses do not overwrite one another.
+            let mut introspector = context.introspect();
+            let operation = match control {
+                Control::ToggleMute => {
+                    introspector.set_sink_mute_by_index(sink.index, !sink.muted, None)
+                }
+                _ => {
+                    let Some(channels) = adjusted(sink.channels, control) else {
+                        continue;
+                    };
+                    introspector.set_sink_volume_by_index(sink.index, &channels, None)
+                }
+            };
+            if !finish(&mut mainloop, &context, operation) {
+                return true;
+            }
+            dirty.set(true);
         }
     }
 }
@@ -127,7 +269,11 @@ fn connected(socket: &str, publish: &mut impl FnMut(Option<Volume>) -> bool) -> 
 /// by the session startup script, or restarted later, wait on directory
 /// notifications rather than periodically attempting to connect. No daemon is
 /// started by viwm. The worker lives for the native process's lifetime.
-fn monitor(runtime: &Path, mut publish: impl FnMut(Option<Volume>) -> bool) -> io::Result<()> {
+fn monitor(
+    runtime: &Path,
+    commands: &UnixDatagram,
+    mut publish: impl FnMut(Option<Volume>) -> bool,
+) -> io::Result<()> {
     let dir = runtime.join("pulse");
     let path = dir.join("native");
     let socket = format!(
@@ -168,13 +314,13 @@ fn monitor(runtime: &Path, mut publish: impl FnMut(Option<Volume>) -> bool) -> i
         }
 
         if path.exists() {
-            if !connected(&socket, &mut changed) || !changed(None) {
+            if !connected(&socket, commands, &mut changed) || !changed(None) {
                 return Ok(());
             }
             // A newly bound socket may not yet be listening. Allow one short
             // settle/reconnect attempt, not an idle retry timer.
             thread::sleep(Duration::from_millis(150));
-            if !connected(&socket, &mut changed) || !changed(None) {
+            if !connected(&socket, commands, &mut changed) || !changed(None) {
                 return Ok(());
             }
         }
@@ -196,20 +342,26 @@ fn monitor(runtime: &Path, mut publish: impl FnMut(Option<Volume>) -> bool) -> i
     }
 }
 
-pub(crate) fn watch(handle: &LoopHandle<'static, ViWm>) -> io::Result<()> {
+pub(crate) fn watch(handle: &LoopHandle<'static, ViWm>, state: &mut ViWm) -> io::Result<()> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .ok_or_else(|| io::Error::other("XDG_RUNTIME_DIR is unset"))?;
+    let (control, commands) = controls()?;
     let (tx, rx) = channel();
     let receiver = handle
         .insert_source(rx, |event, _, state| match event {
             Event::Msg(value) => state.volume = value,
-            Event::Closed => state.volume = None,
+            Event::Closed => {
+                state.volume = None;
+                state.audio_control = None;
+            }
         })
         .map_err(|error| io::Error::other(error.to_string()))?;
     if let Err(error) = thread::Builder::new()
         .name("viwm-volume".into())
         .spawn(move || {
-            if let Err(error) = monitor(Path::new(&runtime), |value| tx.send(value).is_ok()) {
+            if let Err(error) = monitor(Path::new(&runtime), &commands, |value| {
+                tx.send(value).is_ok()
+            }) {
                 eprintln!("Audio status unavailable: {error}");
             }
         })
@@ -217,6 +369,7 @@ pub(crate) fn watch(handle: &LoopHandle<'static, ViWm>) -> io::Result<()> {
         handle.remove(receiver);
         return Err(error);
     }
+    state.audio_control = Some(control);
     Ok(())
 }
 
@@ -233,6 +386,32 @@ mod tests {
         assert!(Volume::from_pulse(0, false).is_silent());
         assert!(!Volume::from_pulse(normal, false).is_silent());
         assert_eq!(Volume::from_pulse(u32::MAX, false).label(), "999+%");
+    }
+
+    #[test]
+    fn control_clamps_without_destroying_channel_balance_or_raising_amplified_output() {
+        let mut channels = ChannelVolumes::default();
+        channels.set(2, PulseVolume(PulseVolume::NORMAL.0 / 2));
+        channels.get_mut()[1] = PulseVolume(PulseVolume::NORMAL.0 / 4);
+        let raised = adjusted(channels, Control::Raise).unwrap();
+        assert_eq!(
+            raised.max().0,
+            PulseVolume::NORMAL.0 / 2 + (PulseVolume::NORMAL.0 + 10) / 20
+        );
+        assert!((raised.get()[0].0 as i64 - 2 * raised.get()[1].0 as i64).abs() <= 1);
+        channels.set(2, PulseVolume(PulseVolume::NORMAL.0 * 2));
+        assert!(adjusted(channels, Control::Raise).is_none());
+        assert!(adjusted(channels, Control::Lower).unwrap().max().0 < channels.max().0);
+        channels.set(2, PulseVolume(PulseVolume::NORMAL.0 - 1));
+        assert_eq!(
+            adjusted(channels, Control::Raise).unwrap().max(),
+            PulseVolume::NORMAL
+        );
+        channels.set(2, PulseVolume(1));
+        assert_eq!(
+            adjusted(channels, Control::Lower).unwrap().max(),
+            PulseVolume::MUTED
+        );
     }
 
     #[test]
@@ -315,12 +494,13 @@ mod tests {
         fs::create_dir(&runtime).unwrap();
         fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
         let (tx, rx) = channel();
+        let (control, commands) = controls().unwrap();
         let root = runtime.clone();
         // Start before the pulse directory exists, like an async startup script.
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let worker = thread::spawn(move || {
-            monitor(&root, |value| {
+            monitor(&root, &commands, |value| {
                 tx.send(value).is_ok() && !(value.is_none() && worker_stop.load(Ordering::Relaxed))
             })
             .unwrap();
@@ -354,12 +534,56 @@ mod tests {
                 muted: true,
             }),
         );
+        // The same transport used by media-key presses, including repeated
+        // commands, must affect the actual server and not only the label.
+        control.send(Control::ToggleMute).unwrap();
+        wait_for(
+            &rx,
+            Some(Volume {
+                percent: 35,
+                muted: false,
+            }),
+        );
+        control.send(Control::Raise).unwrap();
+        control.send(Control::Raise).unwrap();
+        wait_for(
+            &rx,
+            Some(Volume {
+                percent: 45,
+                muted: false,
+            }),
+        );
+        control.send(Control::Lower).unwrap();
+        wait_for(
+            &rx,
+            Some(Volume {
+                percent: 40,
+                muted: false,
+            }),
+        );
         pactl(&runtime, &["set-sink-volume", "viwm_second", "70%"]);
         pactl(&runtime, &["set-default-sink", "viwm_second"]);
         wait_for(
             &rx,
             Some(Volume {
                 percent: 70,
+                muted: false,
+            }),
+        );
+        control.send(Control::Lower).unwrap();
+        wait_for(
+            &rx,
+            Some(Volume {
+                percent: 65,
+                muted: false,
+            }),
+        );
+        // Commands target the new default, not the first sink.
+        pactl(&runtime, &["set-default-sink", "viwm_first"]);
+        wait_for(
+            &rx,
+            Some(Volume {
+                percent: 40,
                 muted: false,
             }),
         );

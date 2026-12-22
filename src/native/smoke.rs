@@ -306,7 +306,7 @@ fn run_session(
     let mut child = Some(spawn_client(command, &state)?);
     crate::startup::run(&state, startup);
     if mode == NativeMode::Session {
-        if let Err(error) = crate::volume::watch(&handle) {
+        if let Err(error) = crate::volume::watch(&handle, &mut state) {
             eprintln!("Audio status unavailable: {error}");
         }
     }
