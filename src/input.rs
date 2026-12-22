@@ -131,6 +131,7 @@ impl ModalSequence {
                         keysyms::KEY_Return | keysyms::KEY_KP_Enter => {
                             let action = match text.as_str() {
                                 "q" => KeyboardAction::CloseFocusedWindow,
+                                "exit" => KeyboardAction::Native(NativeKeyAction::Quit),
                                 "app" => KeyboardAction::LaunchFuzzel(None),
                                 "sp" => KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Split(
                                     SplitAxis::Y,
@@ -146,7 +147,9 @@ impl ModalSequence {
                             return Some(action);
                         }
                         keysyms::KEY_BackSpace => {
-                            text.pop();
+                            if text.pop().is_none() {
+                                *self = Self::Idle;
+                            }
                         }
                         _ => {
                             // Do not drop an unknown key from a command and
@@ -344,7 +347,7 @@ fn session_key_action(
     if !logo || ctrl || alt {
         return None;
     }
-    if shift && raw.contains(&keysyms::KEY_Escape.into()) {
+    if shift && (raw.contains(&keysyms::KEY_e.into()) || raw.contains(&keysyms::KEY_E.into())) {
         Some(NativeKeyAction::Quit)
     } else if !shift && raw.contains(&keysyms::KEY_Return.into()) {
         Some(NativeKeyAction::LaunchClient)
@@ -468,7 +471,15 @@ impl ViWm {
                     }
                     action.map(KeyboardAction::Native)
                 } else {
-                    None
+                    session_key_action(
+                        &key.raw_syms(),
+                        modifiers.logo,
+                        modifiers.shift,
+                        modifiers.ctrl,
+                        modifiers.alt,
+                    )
+                    .filter(|action| *action == NativeKeyAction::Quit)
+                    .map(KeyboardAction::Native)
                 };
                 let action = action.or_else(|| {
                     if state.audio_control.is_none() {
@@ -625,7 +636,9 @@ impl ViWm {
             KeyboardAction::Native(action) => {
                 self.focus_prefix_started = None;
                 self.modal_sequence = ModalSequence::Idle;
-                if action == NativeKeyAction::Quit || self.native_action.is_none() {
+                if action == NativeKeyAction::Quit && self.native_mode.is_none() {
+                    self.loop_signal.stop();
+                } else if action == NativeKeyAction::Quit || self.native_action.is_none() {
                     self.native_action = Some(action);
                 }
             }
@@ -1049,6 +1062,36 @@ mod tests {
     }
 
     #[test]
+    fn empty_backspace_cancels_and_only_confirmed_exit_quits() {
+        use super::{KeyboardAction, ModalSequence, NativeKeyAction};
+        let mut seq = ModalSequence::default();
+        let mut key = |sym: u32| seq.handle(sym.into(), sym.into(), true, false);
+        let colon = keysyms::KEY_colon;
+        let back = keysyms::KEY_BackSpace;
+        let enter = keysyms::KEY_Return;
+        assert_eq!(key(colon), Some(KeyboardAction::Swallow));
+        assert_eq!(key(back), Some(KeyboardAction::Swallow));
+        assert_eq!(key(enter), None);
+        for sym in [colon, keysyms::KEY_e, back, back] {
+            assert_eq!(key(sym), Some(KeyboardAction::Swallow));
+        }
+        assert_eq!(key(enter), None);
+        for sym in [
+            colon,
+            keysyms::KEY_e,
+            keysyms::KEY_x,
+            keysyms::KEY_i,
+            keysyms::KEY_t,
+        ] {
+            assert_eq!(key(sym), Some(KeyboardAction::Swallow));
+        }
+        assert_eq!(
+            key(enter),
+            Some(KeyboardAction::Native(NativeKeyAction::Quit))
+        );
+    }
+
+    #[test]
     fn only_an_unknown_confirmed_command_reports_an_error() {
         use super::{KeyboardAction, ModalSequence};
         let mut seq = ModalSequence::default();
@@ -1370,9 +1413,14 @@ mod tests {
         let escape = [keysyms::KEY_Escape.into()];
         let enter = [keysyms::KEY_Return.into()];
         assert_eq!(session_key_action(&escape, true, false, false, false), None);
+        assert_eq!(session_key_action(&escape, true, true, false, false), None);
         assert_eq!(
-            session_key_action(&escape, true, true, false, false),
+            session_key_action(&[keysyms::KEY_e.into()], true, true, false, false),
             Some(NativeKeyAction::Quit)
+        );
+        assert_eq!(
+            session_key_action(&[keysyms::KEY_e.into()], true, false, false, false),
+            None
         );
         assert_eq!(session_key_action(&enter, false, false, false, false), None);
         assert_eq!(

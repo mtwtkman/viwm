@@ -251,19 +251,16 @@ run_placement() {
     wait_for grep -Fq "utf8: 'y'" "$XDG_RUNTIME_DIR/placed.log"
     local placed_pid
     placed_pid=$(cat "$XDG_RUNTIME_DIR/placed.pid")
+    local before_close
+    before_close=$(grep -Ec 'wl_keyboard[^]]*\][[:space:]]+enter:' "$client")
     kill "$placed_pid"
     placed_gone() { ! kill -0 "$placed_pid" 2>/dev/null; }
     wait_for placed_gone
     rm -f -- "$XDG_RUNTIME_DIR/placed.pid"
     if [[ $command == tab ]]; then
-        # Close the now-empty launched tab and return to the original client.
-        local before_close
-        before_close=$(grep -Ec 'wl_keyboard[^]]*\][[:space:]]+enter:' "$client")
-        close_empty_placed_tab() {
-            xdotool key Super_L+Escape Shift_L+t
-            enters "$((before_close + 1))"
-        }
-        wait_for close_empty_placed_tab
+        # Closing the last window auto-removes the launched tab and returns
+        # to its left neighbor, without a separate Shift+t.
+        wait_for enters "$((before_close + 1))"
         xdotool key i t
         wait_for grep -Fq "utf8: 't'" "$client"
     else
@@ -280,7 +277,9 @@ printf ':app, :sp, :vsp, and :tab focused real fuzzel-launched windows in Insert
 # Canceling the command line, canceling fuzzel, and successful launch must
 # all allow immediate ordinary client input without pressing i.
 xdotool key Super_L+Shift_L+semicolon q Escape c
+xdotool key Super_L+Shift_L+semicolon BackSpace d
 wait_for grep -Fq "utf8: 'c'" "$client"
+wait_for grep -Fq "utf8: 'd'" "$client"
 if grep -Fq "utf8: 'q'" "$client"; then
     echo 'Direct command text leaked to the client.' >&2
     exit 1

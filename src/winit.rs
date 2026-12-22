@@ -95,8 +95,8 @@ pub fn init_winit(
                             lock_frame = frame;
                         } else {
                             let mut overlays = cursor.elements(renderer, state).unwrap();
-                            let bar = toolbar.element(renderer, size.w, size.h, state).unwrap();
-                            overlays.extend(bar.map(DesktopOverlay::Memory));
+                            let bar = toolbar.elements(renderer, size.w, size.h, state).unwrap();
+                            overlays.extend(bar.into_iter().flatten().map(DesktopOverlay::Memory));
                             smithay::desktop::space::render_output(
                                 &output,
                                 renderer,

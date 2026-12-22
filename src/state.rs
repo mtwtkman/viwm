@@ -102,10 +102,12 @@ pub struct ViWm {
 
 pub(crate) struct PendingToplevel {
     pub(crate) window: Window,
+    pub(crate) previous_tab: Option<u64>,
     pub(crate) fullscreen: bool,
 }
 
 pub(crate) struct TabPage {
+    pub(crate) id: u64,
     pub layout: Layout<Window>,
     pub next_split: Option<Axis>,
     pub fullscreen: Option<WlSurface>,
@@ -114,7 +116,10 @@ pub(crate) struct TabPage {
 
 impl TabPage {
     pub fn new() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             layout: Layout::Empty,
             next_split: None,
             fullscreen: None,

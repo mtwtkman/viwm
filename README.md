@@ -28,7 +28,8 @@ Insert without a separate mode switch. Plain **:** in Normal still returns
 to Normal after a canceled command.
 In Normal mode, type **:q** and press
 **Enter** to ask the focused app to close its window. The toolbar shows the
-command as you type; **Escape** cancels it and **Backspace** edits it. Plain
+command as you type; **Escape** cancels it and **Backspace** edits it or exits
+command entry when the input is already empty. Plain
 **q** does not close the window, and the command does not kill the app or exit viwm.
 An unknown command, an empty focus target for **:q**, or failure to start
 fuzzel from **:app** is shown in the toolbar until the next key or click.
@@ -42,7 +43,9 @@ The toolbar hides in fullscreen, except while entering a command.
 keeping focus on the moved window.
 **t** opens a new tab page, **gt / gT** cycle forward/back (also **Tab / Shift+Tab**), and
 **Shift+t** closes the current page only if it is empty. Each page keeps its
-own layout, next split direction and remembered focus. **Ctrl+Tab** and
+own layout, next split direction and remembered focus. Permanently closing
+the last window on any page except the first removes that page; if it was
+active, focus returns to the page on its left. Temporary unmaps do not close pages. **Ctrl+Tab** and
 **Ctrl+Shift+Tab** move the focused window to the next or previous page and
 follow it, without restarting the app. New windows open on the active page;
 switching does not close hidden clients.
@@ -76,15 +79,15 @@ that opening a second client divides the first tile, modal keys move focus
 or swap and resize tiles without leaking to either client, closing the client fills the output again,
 an explicit split direction only applies once, and tab pages keep separate
 layouts and focus even when a hidden client exits. The 24-pixel top bar
-shows **INSERT** or **NORMAL**, the active tab out of the total, and the
-focused window's title on both windowed and native sessions. Titles are
+shows the active tab out of the total and the focused window's title; its
+background color indicates Insert or Normal in both windowed and native sessions. Titles are
 clipped to the available width; the current bitmap font displays unsupported
-characters as question marks. Its texture is updated only if the mode, tab
-status, focused title, or output width changes. The nested test also uses Python 3 and
+characters as question marks. Its texture updates with mode, tab, title,
+output width or a changed status value. The nested test also uses Python 3 and
 libX11 to check the bar in the rendered window, not just the tiling geometry.
 It verifies that foot maps after negotiating server-side decoration even when
 requesting client-side decoration.
-It does not exercise native libinput/DRM, the native quit key, or display-state restoration.
+It does not exercise native libinput/DRM or display-state restoration.
 
 ## Application pop-up menus
 
@@ -144,13 +147,14 @@ inhibition itself. Manual lock and suspend commands remain independent.
 
 ## Toolbar hover details
 
-Hover a visible status icon to temporarily replace the focused-window title
-with its text details. RAM shows used/total MiB; load shows the one-, five-
-and fifteen-minute averages; temperature, volume, radio, network and battery
-show the meaning of their current status. Moving away restores the title.
-Commands and error messages take precedence, and clock hover still reveals
-the date in its usual position. Hover uses already collected data without
-extra polling, subprocesses, a separate popup or a layout change.
+Hover a visible status icon for a small noninteractive overlay below the
+toolbar. RAM shows used/total MiB; load shows the one-, five- and fifteen-minute
+averages; temperature, volume, radio, network and battery show their current
+status. The overlay disappears when the pointer leaves the icon; it does not
+replace the window title or reserve window space. Commands and errors take
+precedence. Hover uses already collected data, with no additional timer,
+process or polling. The background shows the current input mode, and the
+tab indicator is just the active number and count.
 
 ## Resource status
 
@@ -262,13 +266,12 @@ The X121e maintainer also confirmed that switching TTYs works with the
 physical function-row fallback. The atomic restore warning has not been
 confirmed resolved.
 
-The right side of the toolbar shows the local time (HH:MM) on displays at
-least 256 px wide. Native mode updates it on the minute without a polling
-process or a clock wake while the lock screen is showing.
-On displays at least 304 px wide, hover over the clock to show the local
-date (MM-DD) beside it. Moving away hides the date without moving the clock.
+The right side of the toolbar always shows local date and time as
+YYYY-mm-dd HH:MM on displays at least 256 px wide. Native mode updates
+only its clock strip on minute boundaries, without a polling process or
+a clock wake while the lock screen is showing.
 Native sessions show a Nerd Font battery icon and the numeric percentage on
-displays at least 376 px wide when Linux exposes battery capacity. The icon
+displays at least 328 px wide when Linux exposes battery capacity. The icon
 switches to a lightning bolt while Linux reports charging. The two symbols
 are built in: no font installation is needed. Battery changes follow Linux
 power-supply events. After an event, viwm reads battery status off the
@@ -434,7 +437,8 @@ RUST_LOG=info ./viwm --native -c foot 2> ~/viwm-native.log
 ```
 
 **Super+Enter** reopens the startup client if it is not running.
-**Super+Shift+Escape** intentionally ends the session and returns to the TTY.
+**Super+Shift+e** or confirmed **:exit** intentionally ends the session
+and returns to the TTY. This also exits nested mode.
 Plain **F12** remains available to applications in this mode; the smoke test
 still uses F12 to quit. The standard **Ctrl+Alt+F1–F12** VT shortcuts still
 work. Use only for supervised tests. Session locking is available in native mode;

@@ -68,7 +68,17 @@ env -u DISPLAY WAYLAND_DISPLAY="$(cat "$XDG_RUNTIME_DIR/socket")" GDK_BACKEND=wa
 other_pid=$!
 target=$XDG_RUNTIME_DIR/target.log
 wait_for grep -Eq 'wl_surface[@#][0-9]+\.attach\(wl_buffer[@#][0-9]+' "$target"
-xdotool mousemove --window "$host" 110 50 click 1 key ctrl+a
+# A client-side attach log can precede compositor mapping and focus. Wait
+# for the actual second-window focus before clicking back to the source;
+# otherwise the first-buffer handoff can steal Ctrl+A from that source.
+wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$target"
+source_enters=$(grep -Ec 'wl_keyboard[@#][0-9]+\.enter\(' "$log")
+source_refocused() {
+    (( $(grep -Ec 'wl_keyboard[@#][0-9]+\.enter\(' "$log") > source_enters ))
+}
+xdotool mousemove --window "$host" 110 50 click 1
+wait_for source_refocused
+xdotool key ctrl+a
 # The outgoing request only proves GTK queued a selection. Wait for the
 # compositor's actual offer on the source before moving keyboard focus.
 wait_for grep -Eq 'zwp_primary_selection_device_v1[@#][0-9]+\.selection\(zwp_primary_selection_offer_v1' "$log"

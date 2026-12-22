@@ -35,17 +35,16 @@ use crate::{
 
 const HEIGHT: i32 = 24;
 const CLOCK_MIN_WIDTH: i32 = 256;
-const CLOCK_STRIP: i32 = 48;
-const DATE_MIN_WIDTH: i32 = CLOCK_MIN_WIDTH + CLOCK_STRIP;
+const CLOCK_STRIP: i32 = 136;
 const BATTERY_STRIP: i32 = 72;
 const NETWORK_STRIP: i32 = 24;
 const BLUETOOTH_STRIP: i32 = 24;
 const VOLUME_STRIP: i32 = 72;
 const RESOURCE_STRIP: i32 = 72;
-const BATTERY_MIN_WIDTH: i32 = DATE_MIN_WIDTH + BATTERY_STRIP;
+const BATTERY_MIN_WIDTH: i32 = CLOCK_MIN_WIDTH + BATTERY_STRIP;
 
 pub(crate) fn resource_fits(width: i32, output_height: i32) -> bool {
-    width >= DATE_MIN_WIDTH + RESOURCE_STRIP && height(output_height) > 0
+    width >= CLOCK_MIN_WIDTH + RESOURCE_STRIP && height(output_height) > 0
 }
 
 fn resource_width(value: Resources) -> i32 {
@@ -138,31 +137,30 @@ impl HoverDetail {
     }
 }
 
-fn date_hovered(width: i32, x: f64, y: f64) -> bool {
-    width >= DATE_MIN_WIDTH
-        && ((width - CLOCK_STRIP) as f64..width as f64).contains(&x)
-        && (0.0..HEIGHT as f64).contains(&y)
-}
 const MINUTE: Duration = Duration::from_secs(60);
 
 fn minute_remainder(elapsed: Duration) -> Duration {
     Duration::new(elapsed.as_secs() % MINUTE.as_secs(), elapsed.subsec_nanos())
 }
 
-fn local_clock(seconds: u64) -> (String, String) {
+fn local_clock(seconds: u64) -> String {
     let Ok(seconds) = libc::time_t::try_from(seconds) else {
-        return (String::new(), String::new());
+        return String::new();
     };
     let mut time = std::mem::MaybeUninit::<libc::tm>::uninit();
     // localtime_r writes only to our own tm; it initializes it on success.
     unsafe {
         if libc::localtime_r(&seconds, time.as_mut_ptr()).is_null() {
-            return (String::new(), String::new());
+            return String::new();
         }
         let time = time.assume_init();
-        (
-            format!("{:02}:{:02}", time.tm_hour, time.tm_min),
-            format!("{:02}-{:02}", time.tm_mon + 1, time.tm_mday),
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}",
+            time.tm_year + 1900,
+            time.tm_mon + 1,
+            time.tm_mday,
+            time.tm_hour,
+            time.tm_min
         )
     }
 }
@@ -220,10 +218,8 @@ impl Status {
     fn right_rail(self) -> i32 {
         if self.width < CLOCK_MIN_WIDTH {
             0
-        } else if self.width < DATE_MIN_WIDTH {
-            CLOCK_STRIP
         } else {
-            CLOCK_STRIP * 2
+            CLOCK_STRIP
                 + if self.has_battery { BATTERY_STRIP } else { 0 }
                 + if self.has_network { NETWORK_STRIP } else { 0 }
                 + if self.has_volume { VOLUME_STRIP } else { 0 }
@@ -245,8 +241,8 @@ impl Status {
         bluetooth: Option<Bluetooth>,
         network: Option<Network>,
         battery: Option<Battery>,
-    ) -> Option<HoverDetail> {
-        if !(0.0..HEIGHT as f64).contains(&y) || self.width < DATE_MIN_WIDTH {
+    ) -> Option<(HoverDetail, i32)> {
+        if !(0.0..HEIGHT as f64).contains(&y) || self.width < CLOCK_MIN_WIDTH {
             return None;
         }
         let mut start = self.width - self.right_rail();
@@ -276,7 +272,7 @@ impl Status {
             if let Some(detail) = detail {
                 let end = start + width;
                 if (start as f64..end as f64).contains(&x) {
-                    return Some(detail);
+                    return Some((detail, start));
                 }
                 start = end;
             }
@@ -285,11 +281,7 @@ impl Status {
     }
 
     fn label(self, title: &str) -> String {
-        let mode = match self.mode {
-            InputMode::Insert => "INSERT",
-            InputMode::Normal => "NORMAL",
-        };
-        let mut label = format!("{mode}   TAB {}/{}", self.active_tab + 1, self.tabs);
+        let mut label = format!("{}/{}", self.active_tab + 1, self.tabs);
         let rail = self.right_rail();
         let right_reserve = if rail == 0 { 0 } else { rail + 8 };
         let columns = self.width.saturating_sub(8 + right_reserve).max(0) as usize / 8;
@@ -324,7 +316,6 @@ impl Status {
         self,
         pixels: &mut [u8],
         clock: &str,
-        date: &str,
         battery: Option<Battery>,
         network: Option<Network>,
         volume: Option<Volume>,
@@ -339,9 +330,6 @@ impl Status {
             }
         }
         self.paint_text(pixels, (self.width - CLOCK_STRIP) as usize, clock);
-        if strip > CLOCK_STRIP {
-            self.paint_text(pixels, (self.width - 2 * CLOCK_STRIP) as usize, date);
-        }
         let mut next = start;
         if let Some(percent) = resources.memory_percent {
             self.paint_icon(pixels, next as usize, &RESOURCE_MEMORY);
@@ -419,6 +407,17 @@ impl Status {
         Rectangle::new((start, 0).into(), (strip, HEIGHT).into())
     }
 
+    fn paint_clock(self, pixels: &mut [u8], clock: &str) -> Rectangle<i32, smithay::utils::Buffer> {
+        let start = self.width - CLOCK_STRIP;
+        for row in pixels.chunks_exact_mut(self.width as usize * 4) {
+            for pixel in row[start as usize * 4..].chunks_exact_mut(4) {
+                pixel.copy_from_slice(&self.background());
+            }
+        }
+        self.paint_text(pixels, start as usize, clock);
+        Rectangle::new((start, 0).into(), (CLOCK_STRIP, HEIGHT).into())
+    }
+
     fn paint_icon(self, pixels: &mut [u8], start: usize, rows: &[u32; BATTERY_ICON_SIZE]) {
         let y0 = (HEIGHT as usize - BATTERY_ICON_SIZE) / 2;
         for (y, row) in rows.iter().enumerate() {
@@ -456,6 +455,15 @@ impl Status {
     }
 }
 
+struct HoverPopup {
+    detail: HoverDetail,
+    width: i32,
+    output_width: i32,
+    buffer: MemoryRenderBuffer,
+}
+
+const POPUP_BG: [u8; 4] = [0x11, 0x18, 0x27, 0xff];
+
 #[derive(Default)]
 pub(crate) struct Toolbar {
     status: Option<Status>,
@@ -463,9 +471,8 @@ pub(crate) struct Toolbar {
     command: Option<String>,
     command_error: Option<&'static str>,
     buffer: Option<MemoryRenderBuffer>,
-    clock: Option<(u64, (String, String))>,
-    show_date: bool,
-    hover_detail: Option<HoverDetail>,
+    clock: Option<(u64, String)>,
+    popup: Option<HoverPopup>,
     battery: Option<Battery>,
     network: Option<Network>,
     volume: Option<Volume>,
@@ -503,16 +510,17 @@ impl Toolbar {
         true
     }
 
-    pub(crate) fn element(
+    pub(crate) fn elements(
         &mut self,
         renderer: &mut GlesRenderer,
         width: i32,
         output_height: i32,
         state: &ViWm,
-    ) -> Result<Option<MemoryRenderBufferRenderElement<GlesRenderer>>, GlesError> {
+    ) -> Result<[Option<MemoryRenderBufferRenderElement<GlesRenderer>>; 2], GlesError> {
         if !state.show_toolbar() || width <= 0 || height(output_height) == 0 {
             self.clock_deadline = None;
-            return Ok(None);
+            self.popup = None;
+            return Ok([None, None]);
         }
         let battery = if width >= BATTERY_MIN_WIDTH {
             state.battery
@@ -520,13 +528,13 @@ impl Toolbar {
             None
         };
         let network_min_width =
-            DATE_MIN_WIDTH + NETWORK_STRIP + if battery.is_some() { BATTERY_STRIP } else { 0 };
+            CLOCK_MIN_WIDTH + NETWORK_STRIP + if battery.is_some() { BATTERY_STRIP } else { 0 };
         let network = if width >= network_min_width {
             state.network
         } else {
             None
         };
-        let volume_min_width = DATE_MIN_WIDTH
+        let volume_min_width = CLOCK_MIN_WIDTH
             + VOLUME_STRIP
             + if battery.is_some() { BATTERY_STRIP } else { 0 }
             + if network.is_some() { NETWORK_STRIP } else { 0 };
@@ -571,8 +579,6 @@ impl Toolbar {
             .seat
             .get_pointer()
             .map(|pointer| pointer.current_location());
-        let show_date = pointer.is_some_and(|position| date_hovered(width, position.x, position.y));
-        let hover_changed = show_date != self.show_date;
         let command = state.modal_sequence.command();
         // Commands and errors always take precedence over contextual help.
         let hover_detail = if command.is_none() && state.command_error.is_none() {
@@ -597,11 +603,9 @@ impl Toolbar {
         let full_repaint = Some(status) != self.status
             || self.title != state.focused_title
             || self.command.as_deref() != command
-            || self.command_error != state.command_error
-            || self.hover_detail != hover_detail;
+            || self.command_error != state.command_error;
         if full_repaint
             || clock_changed
-            || hover_changed
             || battery_changed
             || network_changed
             || volume_changed
@@ -620,27 +624,26 @@ impl Toolbar {
                             status.paint(pixels, &format!(":{command}"), &TEXT);
                         } else if let Some(error) = state.command_error {
                             status.paint(pixels, error, &ERROR_TEXT);
-                        } else if let Some(detail) = hover_detail {
-                            status.paint(pixels, &detail.label(), &TEXT);
                         } else {
                             status.paint(pixels, &state.focused_title, &TEXT);
                         }
                     }
                     let clock_damage = (width >= CLOCK_MIN_WIDTH).then(|| {
-                        let (clock, date) =
-                            self.clock.as_ref().map_or(("", ""), |(_, (clock, date))| {
-                                (clock.as_str(), date.as_str())
-                            });
-                        status.paint_right_rail(
-                            pixels,
-                            clock,
-                            if show_date { date } else { "" },
-                            battery,
-                            network,
-                            volume,
-                            bluetooth,
-                            resources,
-                        )
+                        let clock = self.clock.as_ref().map_or("", |(_, clock)| clock.as_str());
+                        if full_repaint
+                            || battery_changed
+                            || network_changed
+                            || volume_changed
+                            || bluetooth_changed
+                            || resources_changed
+                        {
+                            status.paint_right_rail(
+                                pixels, clock, battery, network, volume, bluetooth, resources,
+                            )
+                        } else {
+                            // A minute tick need not repaint any other icon.
+                            status.paint_clock(pixels, clock)
+                        }
                     });
                     Ok(if full_repaint {
                         vec![area]
@@ -650,8 +653,6 @@ impl Toolbar {
                 })
                 .unwrap();
             self.status = Some(status);
-            self.show_date = show_date;
-            self.hover_detail = hover_detail;
             self.battery = battery;
             self.network = network;
             self.volume = volume;
@@ -661,7 +662,7 @@ impl Toolbar {
             self.command = command.map(str::to_owned);
             self.command_error = state.command_error;
         }
-        MemoryRenderBufferRenderElement::from_buffer(
+        let bar = MemoryRenderBufferRenderElement::from_buffer(
             renderer,
             (0.0, 0.0),
             buffer,
@@ -669,16 +670,70 @@ impl Toolbar {
             None,
             None,
             Kind::Unspecified,
-        )
-        .map(Some)
+        )?;
+        let mut tooltip = None;
+        if let Some((detail, anchor)) = hover_detail.filter(|_| output_height >= HEIGHT * 2) {
+            // Only allocate/repaint a tiny overlay while the pointer is over a
+            // widget. Its position is anchored to the widget, not the pointer.
+            // It never changes client geometry or steals pointer/keyboard focus.
+            if !self
+                .popup
+                .as_ref()
+                .is_some_and(|popup| popup.detail == detail && popup.output_width == width)
+            {
+                let label = detail.label();
+                let popup_width = (16 + label.len() as i32 * 8).min(width);
+                let area = Rectangle::from_size((popup_width, HEIGHT).into());
+                let mut buffer = MemoryRenderBuffer::new(
+                    Fourcc::Abgr8888,
+                    area.size,
+                    1,
+                    Transform::Normal,
+                    Some(vec![area]),
+                );
+                buffer
+                    .render()
+                    .draw::<_, std::convert::Infallible>(|pixels| {
+                        for pixel in pixels.chunks_exact_mut(4) {
+                            pixel.copy_from_slice(&POPUP_BG);
+                        }
+                        Status {
+                            width: popup_width,
+                            ..status
+                        }
+                        .paint_text(pixels, 8, &label);
+                        Ok(vec![area])
+                    })
+                    .unwrap();
+                self.popup = Some(HoverPopup {
+                    detail,
+                    width: popup_width,
+                    output_width: width,
+                    buffer,
+                });
+            }
+            let popup = self.popup.as_ref().unwrap();
+            let x = anchor.clamp(0, width - popup.width);
+            let element = MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                (x as f64, HEIGHT as f64),
+                &popup.buffer,
+                None,
+                None,
+                None,
+                Kind::Unspecified,
+            )?;
+            tooltip = Some(element);
+        } else {
+            self.popup = None;
+        }
+        Ok([Some(bar), tooltip])
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        date_hovered, display_title, height, minute_remainder, Status, HEIGHT, INSERT, TEXT,
-    };
+    use super::{display_title, height, minute_remainder, Status, HEIGHT, INSERT, TEXT};
     use crate::{input::InputMode, network::Network, power::Battery, resources::Resources};
     use std::time::Duration;
 
@@ -695,7 +750,7 @@ mod tests {
             resource_width: 0,
             has_volume: false,
         };
-        assert_eq!(status.label("not enough room"), "INSERT   TAB 3/5");
+        assert_eq!(status.label("not enough room"), "3/5");
         let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
         status.paint(&mut pixels, "", &TEXT);
         assert_eq!(pixels[..4], INSERT);
@@ -732,17 +787,16 @@ mod tests {
         let before = pixels.clone();
         let damage = status.paint_right_rail(
             &mut pixels,
-            "23:59",
-            "",
+            "2026-12-21 23:59",
             None,
             None,
             None,
             None,
             Resources::default(),
         );
-        assert_eq!(damage.loc.x, 208);
-        assert_eq!(damage.size.w, 48);
-        let rail = 208 * 4;
+        assert_eq!(damage.loc.x, 120);
+        assert_eq!(damage.size.w, 136);
+        let rail = 120 * 4;
         for (row, old) in pixels.chunks_exact(1024).zip(before.chunks_exact(1024)) {
             assert_eq!(row[..rail], old[..rail]);
         }
@@ -750,19 +804,46 @@ mod tests {
     }
 
     #[test]
-    fn date_hover_only_hits_the_clock_on_wider_outputs() {
-        assert!(!date_hovered(303, 300.0, 5.0));
-        assert!(!date_hovered(304, 255.99, 5.0));
-        assert!(date_hovered(304, 256.0, 0.0));
-        assert!(date_hovered(304, 303.9, 23.9));
-        assert!(!date_hovered(304, 304.0, 10.0));
-        assert!(!date_hovered(304, 303.0, 24.0));
+    fn minute_change_only_damages_combined_date_time_strip() {
+        let status = Status {
+            width: 440,
+            mode: InputMode::Normal,
+            active_tab: 0,
+            tabs: 2,
+            has_battery: true,
+            has_network: false,
+            has_bluetooth: false,
+            resource_width: 0,
+            has_volume: false,
+        };
+        let mut pixels = vec![0; 440 * 24 * 4];
+        status.paint(&mut pixels, "title", &TEXT);
+        status.paint_right_rail(
+            &mut pixels,
+            "2026-12-21 23:59",
+            Battery::parse("Battery", "System", "1", "90", "Charging"),
+            None,
+            None,
+            None,
+            Resources::default(),
+        );
+        let before = pixels.clone();
+        let damage = status.paint_clock(&mut pixels, "2026-12-22 00:00");
+        assert_eq!(damage.loc.x, 304);
+        assert_eq!(damage.size.w, 136);
+        for (row, old) in pixels
+            .chunks_exact(440 * 4)
+            .zip(before.chunks_exact(440 * 4))
+        {
+            assert_eq!(&row[..304 * 4], &old[..304 * 4]);
+        }
+        assert_ne!(pixels, before);
     }
 
     #[test]
     fn battery_is_drawn_left_of_date_and_clock() {
         let status = Status {
-            width: 400,
+            width: 440,
             mode: InputMode::Insert,
             active_tab: 0,
             tabs: 1,
@@ -778,8 +859,7 @@ mod tests {
         let discharging = Battery::parse("Battery", "System", "1", "100", "Discharging").unwrap();
         let damage = status.paint_right_rail(
             &mut pixels,
-            "23:59",
-            "12-21",
+            "2026-12-21 23:59",
             Some(charging),
             None,
             None,
@@ -789,8 +869,7 @@ mod tests {
         let charged_pixels = pixels.clone();
         status.paint_right_rail(
             &mut pixels,
-            "23:59",
-            "12-21",
+            "2026-12-21 23:59",
             Some(discharging),
             None,
             None,
@@ -798,11 +877,11 @@ mod tests {
             Resources::default(),
         );
         assert_eq!(damage.loc.x, 232);
-        assert_eq!(damage.size.w, 168);
+        assert_eq!(damage.size.w, 208);
         let mut changes = 0;
         for (row, charged) in pixels
-            .chunks_exact(1600)
-            .zip(charged_pixels.chunks_exact(1600))
+            .chunks_exact(1760)
+            .zip(charged_pixels.chunks_exact(1760))
         {
             assert_eq!(row[..232 * 4], charged[..232 * 4]);
             assert_eq!(row[252 * 4..], charged[252 * 4..]);
@@ -811,7 +890,7 @@ mod tests {
         assert!(changes > 0);
         for (start, end) in [(232, 252), (256, 288), (304, 344), (352, 392)] {
             assert!((8..16).any(|y| (start..end).any(|x| {
-                let offset = (400 * y + x) * 4;
+                let offset = (440 * y + x) * 4;
                 pixels[offset..offset + 4] == TEXT
             })));
         }
@@ -820,7 +899,7 @@ mod tests {
     #[test]
     fn network_icons_use_one_compact_strip_without_disturbing_battery_or_clock() {
         let status = Status {
-            width: 424,
+            width: 464,
             mode: InputMode::Insert,
             active_tab: 0,
             tabs: 1,
@@ -835,21 +914,19 @@ mod tests {
         status.paint(&mut pixels, "example", &TEXT);
         let damage = status.paint_right_rail(
             &mut pixels,
-            "23:59",
-            "12-21",
+            "2026-12-21 23:59",
             Some(battery),
             Some(Network::Wifi),
             None,
             None,
             Resources::default(),
         );
-        assert_eq!(damage.size.w, 192);
+        assert_eq!(damage.size.w, 232);
         assert_eq!(damage.loc.x, 232);
         let wifi = pixels.clone();
         status.paint_right_rail(
             &mut pixels,
-            "23:59",
-            "12-21",
+            "2026-12-21 23:59",
             Some(battery),
             Some(Network::Wired),
             None,
@@ -859,8 +936,7 @@ mod tests {
         let wired = pixels.clone();
         status.paint_right_rail(
             &mut pixels,
-            "23:59",
-            "12-21",
+            "2026-12-21 23:59",
             Some(battery),
             Some(Network::Offline),
             None,
@@ -871,9 +947,9 @@ mod tests {
         assert_ne!(wired, pixels);
         assert_ne!(wifi, pixels);
         for ((row, old), wired) in pixels
-            .chunks_exact(424 * 4)
-            .zip(wifi.chunks_exact(424 * 4))
-            .zip(wired.chunks_exact(424 * 4))
+            .chunks_exact(464 * 4)
+            .zip(wifi.chunks_exact(464 * 4))
+            .zip(wired.chunks_exact(464 * 4))
         {
             assert_eq!(&row[..232 * 4], &old[..232 * 4]);
             assert_eq!(&row[256 * 4..], &old[256 * 4..]);
@@ -886,14 +962,14 @@ mod tests {
             has_volume: false,
             ..status
         };
-        assert_eq!(no_network.right_rail(), 168);
+        assert_eq!(no_network.right_rail(), 208);
     }
 
     #[test]
     fn volume_mute_changes_only_its_strip_and_missing_audio_releases_space() {
         use crate::volume::Volume;
         let status = Status {
-            width: 496,
+            width: 536,
             mode: InputMode::Insert,
             active_tab: 0,
             tabs: 1,
@@ -908,8 +984,7 @@ mod tests {
         status.paint(&mut pixels, "example", &TEXT);
         let damage = status.paint_right_rail(
             &mut pixels,
-            "23:59",
-            "12-21",
+            "2026-12-21 23:59",
             Some(battery),
             Some(Network::Wifi),
             Some(Volume::from_pulse(32768, false)),
@@ -917,12 +992,11 @@ mod tests {
             Resources::default(),
         );
         assert_eq!(damage.loc.x, 232);
-        assert_eq!(damage.size.w, 264);
+        assert_eq!(damage.size.w, 304);
         let unmuted = pixels.clone();
         status.paint_right_rail(
             &mut pixels,
-            "23:59",
-            "12-21",
+            "2026-12-21 23:59",
             Some(battery),
             Some(Network::Wifi),
             Some(Volume::from_pulse(32768, true)),
@@ -931,8 +1005,8 @@ mod tests {
         );
         assert_ne!(pixels, unmuted);
         for (row, old) in pixels
-            .chunks_exact(496 * 4)
-            .zip(unmuted.chunks_exact(496 * 4))
+            .chunks_exact(536 * 4)
+            .zip(unmuted.chunks_exact(536 * 4))
         {
             assert_eq!(&row[..232 * 4], &old[..232 * 4]);
             assert_eq!(&row[252 * 4..], &old[252 * 4..]);
@@ -943,7 +1017,7 @@ mod tests {
                 ..status
             }
             .right_rail(),
-            192
+            232
         );
     }
 
@@ -951,7 +1025,7 @@ mod tests {
     fn bluetooth_radio_icons_change_only_their_pixels_and_absence_releases_space() {
         use crate::{bluetooth::Bluetooth, volume::Volume};
         let status = Status {
-            width: 520,
+            width: 560,
             mode: InputMode::Insert,
             active_tab: 0,
             tabs: 1,
@@ -966,8 +1040,7 @@ mod tests {
         status.paint(&mut pixels, "example", &TEXT);
         let damage = status.paint_right_rail(
             &mut pixels,
-            "23:59",
-            "12-21",
+            "2026-12-21 23:59",
             Some(battery),
             Some(Network::Wifi),
             Some(Volume::from_pulse(32768, false)),
@@ -975,12 +1048,11 @@ mod tests {
             Resources::default(),
         );
         assert_eq!(damage.loc.x, 232);
-        assert_eq!(damage.size.w, 288);
+        assert_eq!(damage.size.w, 328);
         let unblocked = pixels.clone();
         status.paint_right_rail(
             &mut pixels,
-            "23:59",
-            "12-21",
+            "2026-12-21 23:59",
             Some(battery),
             Some(Network::Wifi),
             Some(Volume::from_pulse(32768, false)),
@@ -989,8 +1061,8 @@ mod tests {
         );
         assert_ne!(pixels, unblocked);
         for (row, old) in pixels
-            .chunks_exact(520 * 4)
-            .zip(unblocked.chunks_exact(520 * 4))
+            .chunks_exact(560 * 4)
+            .zip(unblocked.chunks_exact(560 * 4))
         {
             assert_eq!(&row[..304 * 4], &old[..304 * 4]);
             assert_eq!(&row[328 * 4..], &old[328 * 4..]);
@@ -1002,7 +1074,7 @@ mod tests {
                 ..status
             }
             .right_rail(),
-            264
+            304
         );
     }
 
@@ -1021,7 +1093,7 @@ mod tests {
         assert_eq!(resource_width(partial), 144);
         assert_eq!(fit_resources(all, 0), Resources::default());
         let status = Status {
-            width: 664,
+            width: 704,
             mode: InputMode::Insert,
             active_tab: 0,
             tabs: 1,
@@ -1036,21 +1108,19 @@ mod tests {
         status.paint(&mut pixels, "example", &TEXT);
         let damage = status.paint_right_rail(
             &mut pixels,
-            "23:59",
-            "12-21",
+            "2026-12-21 23:59",
             Some(battery),
             None,
             None,
             None,
             all,
         );
-        assert_eq!(damage.size.w, 384);
+        assert_eq!(damage.size.w, 424);
         assert_eq!(damage.loc.x, 280);
         let old = pixels.clone();
         status.paint_right_rail(
             &mut pixels,
-            "23:59",
-            "12-21",
+            "2026-12-21 23:59",
             Some(battery),
             None,
             None,
@@ -1061,7 +1131,7 @@ mod tests {
             },
         );
         assert_ne!(old, pixels);
-        for (row, previous) in pixels.chunks_exact(664 * 4).zip(old.chunks_exact(664 * 4)) {
+        for (row, previous) in pixels.chunks_exact(704 * 4).zip(old.chunks_exact(704 * 4)) {
             assert_eq!(&row[..280 * 4], &previous[..280 * 4]);
             assert_eq!(&row[352 * 4..], &previous[352 * 4..]);
         }
@@ -1071,7 +1141,7 @@ mod tests {
                 ..status
             }
             .right_rail(),
-            168
+            208
         );
     }
 
@@ -1089,7 +1159,7 @@ mod tests {
         let volume = Some(Volume::from_pulse(32768, true));
         let battery = Battery::parse("Battery", "System", "1", "80", "Charging");
         let status = Status {
-            width: 736,
+            width: 776,
             mode: InputMode::Insert,
             active_tab: 0,
             tabs: 1,
@@ -1100,17 +1170,19 @@ mod tests {
             resource_width: 144,
         };
         let hit = |x, y| {
-            status.hovered(
-                x,
-                y,
-                resources,
-                volume,
-                Some(Bluetooth::Blocked),
-                Some(Network::Wifi),
-                battery,
-            )
+            status
+                .hovered(
+                    x,
+                    y,
+                    resources,
+                    volume,
+                    Some(Bluetooth::Blocked),
+                    Some(Network::Wifi),
+                    battery,
+                )
+                .map(|(detail, _)| detail)
         };
-        assert_eq!(status.right_rail(), 432);
+        assert_eq!(status.right_rail(), 472);
         assert_eq!(hit(303.9, 12.0), None);
         assert_eq!(hit(304.0, 12.0).unwrap().label(), "RAM 2048/8192 MiB (25%)");
         assert_eq!(
@@ -1127,7 +1199,7 @@ mod tests {
         );
         assert_eq!(hit(544.0, 12.0), Some(HoverDetail::Network(Network::Wifi)));
         assert_eq!(hit(568.0, 12.0).unwrap().label(), "Battery 80% (charging)");
-        assert_eq!(hit(640.0, 12.0), None); // date/clock has its own existing hover behavior
+        assert_eq!(hit(640.0, 12.0), None); // the date/time strip does not show a tooltip
         assert_eq!(hit(304.0, 24.0), None);
         let changed = Resources {
             memory_mib: Some((2049, 8192)),
@@ -1154,10 +1226,10 @@ mod tests {
             resource_width: 0,
             has_volume: false,
         };
-        assert_eq!(status.label("wev"), "NORMAL   TAB 1/1 | wev");
+        assert_eq!(status.label("wev"), "1/1 | wev");
         assert_eq!(
             status.label("Long title forever"),
-            "NORMAL   TAB 1/1 | Lon..."
+            "1/1 | Long title forever"
         );
         assert_eq!(display_title(&"x".repeat(520)).len(), 515);
     }

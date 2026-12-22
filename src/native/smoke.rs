@@ -307,7 +307,7 @@ fn run_session(
             SMOKE_DURATION.as_secs()
         ),
         NativeMode::Session => eprintln!(
-            "Experimental native session: tty{current_vt}; Super+Enter reopens the client; Super+Shift+Esc exits."
+            "Experimental native session: tty{current_vt}; Super+Enter reopens the client; Super+Shift+e or :exit exits."
         ),
     }
     if mode.enables_session_lock() {
@@ -531,8 +531,8 @@ fn run_session(
                     } else {
                         cursor.elements(&mut device.renderer, &state)?
                     };
-                    let bar = toolbar.element(&mut device.renderer, size.w, size.h, &state)?;
-                    overlays.extend(bar.map(DesktopOverlay::Memory));
+                    let bar = toolbar.elements(&mut device.renderer, size.w, size.h, &state)?;
+                    overlays.extend(bar.into_iter().flatten().map(DesktopOverlay::Memory));
                     smithay::desktop::space::render_output(
                         &output,
                         &mut device.renderer,

@@ -60,12 +60,11 @@ try:
     black = argv[2] == "black"
     corner = argv[2] in {"corner", "toolbar-hidden"}
     clock = argv[2] == "clock"
-    date = argv[2] in {"date", "no-date"}
     width, height = (
         (int(argv[3]), int(argv[4])) if black else
-        (1, 1) if corner else (48, 24) if clock or date else (200, 24)
+        (1, 1) if corner else (136, 24) if clock else (200, 24)
     )
-    x0 = int(argv[3]) - width * (2 if date else 1) if clock or date else 0
+    x0 = int(argv[3]) - width if clock else 0
     image = get_image(display, int(argv[1]), x0, 0, width, height, c_ulong(-1).value, 2)
     if not image:
         raise SystemExit("Could not read the test window")
@@ -78,16 +77,17 @@ try:
         if argv[2] == "notice":
             raise SystemExit(not any(
                 get_pixel(image, x, y) & 0xFFFFFF == 0xFFB49D
-                for x in range(160, width) for y in range(height)
+                for x in range(56, width) for y in range(height)
             ))
-        if clock or date:
-            # HH:MM and MM-DD each occupy five glyph cells.
+        if clock:
+            # YYYY-mm-dd HH:MM occupies sixteen glyph cells; the space at
+            # column ten is blank. All other cells must contain text.
             covered = [
                 any(get_pixel(image, x, y) & 0xFFFFFF == 0xEFF2F6
                     for x in range(column * 8, column * 8 + 8) for y in range(8, 16))
-                for column in range(5)
+                for column in range(16)
             ]
-            raise SystemExit(any(covered) if argv[2] == "no-date" else not all(covered))
+            raise SystemExit(covered[10] or not all(covered[:10] + covered[11:]))
         if black:
             raise SystemExit(any(
                 get_pixel(image, x, y) & 0xFFFFFF
@@ -97,8 +97,8 @@ try:
         if colors[0] != int(argv[2], 16) or 0xEFF2F6 not in colors:
             raise SystemExit(1)
         if len(argv) > 3:
-            # Single-digit tab counts put the window title at column 160.
-            drawn = any(colors[y * width + x] == 0xEFF2F6 for y in range(24) for x in range(160, width))
+            # Single-digit tab counts put the window title at column 56.
+            drawn = any(colors[y * width + x] == 0xEFF2F6 for y in range(24) for x in range(56, width))
             if drawn != (argv[3] == "title"):
                 raise SystemExit(1)
         print(sha256(b"".join(color.to_bytes(3, "big") for color in colors)).hexdigest())

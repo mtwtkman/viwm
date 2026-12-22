@@ -411,15 +411,13 @@ toolbar_restored() {
 wait_for toolbar_image 202b43 title
 clock_width=$(xdotool getwindowgeometry --shell "$window" | sed -n 's/^WIDTH=//p')
 wait_for python3 "$pixel_helper" "$window" clock "$clock_width"
-printf 'Clock painted five HH:MM glyphs in the toolbar right rail.\n'
+printf 'Clock painted the full date and time with minute precision.\n'
 xdotool mousemove --window "$window" 100 100
-wait_for python3 "$pixel_helper" "$window" no-date "$clock_width"
+wait_for python3 "$pixel_helper" "$window" clock "$clock_width"
 xdotool mousemove --window "$window" "$((clock_width - 24))" 12
-wait_for python3 "$pixel_helper" "$window" date "$clock_width"
 wait_for python3 "$pixel_helper" "$window" clock "$clock_width"
 xdotool mousemove --window "$window" 100 100
-wait_for python3 "$pixel_helper" "$window" no-date "$clock_width"
-printf 'Hovering the clock shows a date without replacing the time.\n'
+wait_for python3 "$pixel_helper" "$window" clock "$clock_width"
 insert_bar=$bar_hash
 xdotool key Super_L+Escape
 wait_for toolbar_changed 314533 "$insert_bar"
@@ -473,6 +471,11 @@ wait_for python3 "$pixel_helper" "$window" notice
 xdotool key Escape
 wait_for toolbar_restored 314533 "$foot_bar"
 printf 'The toolbar shows unknown commands and launch failures until dismissed.\n'
+xdotool key colon BackSpace
+wait_for toolbar_restored 314533 "$foot_bar"
+xdotool key colon q BackSpace BackSpace
+wait_for toolbar_restored 314533 "$foot_bar"
+
 xdotool key q colon q Escape colon q x Return colon q
 wait_for toolbar_changed 314533 "$foot_bar"
 kill -0 "$foot_pid"
