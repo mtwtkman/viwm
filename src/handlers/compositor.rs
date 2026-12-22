@@ -40,6 +40,11 @@ impl CompositorHandler for ViWm {
 
         self.commit_launcher(surface);
         xdg_shell::handle_popup_commit(&mut self.popups, surface);
+        if let Some(smithay::desktop::PopupKind::InputMethod(popup)) =
+            self.popups.find_popup(surface)
+        {
+            self.place_ime_popup(&popup);
+        }
     }
 }
 

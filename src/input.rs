@@ -673,6 +673,7 @@ impl ViWm {
         self.focus_prefix_started = None;
         self.modal_sequence = ModalSequence::Idle;
         self.dismiss_popup_grab(time);
+        self.isolate_ime_from_lock();
         if let Some(keyboard) = self.seat.get_keyboard() {
             for code in keyboard.pressed_keys() {
                 self.keyboard_event(code, KeyState::Released, SERIAL_COUNTER.next_serial(), time);

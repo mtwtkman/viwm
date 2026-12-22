@@ -287,7 +287,25 @@ XKB text-format keymap, including existing keymaps used by other compositors:
 The keymap applies both to application keyboard events and viwm's modal
 shortcuts. A missing or invalid file fails startup instead of silently falling
 back to the default. Without this option, viwm uses the normal libxkbcommon
-defaults. Input-method (IME) protocols are a separate compatibility item.
+defaults. ## Japanese input with Fcitx 5
+
+Install Fcitx 5 and a Japanese input engine such as Mozc separately, then
+start a normal session with an explicit input method:
+
+```sh
+dbus-run-session ./viwm --native --ime fcitx5 -c foot
+```
+
+If a session D-Bus is already set up, use `./viwm --native --ime fcitx5 -c foot`
+directly. Do not launch another Fcitx 5 instance in the startup script; the
+option supervises the selected foreground process on a private Wayland
+connection. viwm does not replace an already-running Fcitx 5 on another
+session bus. Use the existing Fcitx 5/Mozc configuration and hotkey. The
+explicit option exposes text-input-v3 to normal applications and
+input-method-v2/virtual-keyboard-v1 only to this designated client.
+No IME is started or advertised without the option. Session lock input
+bypasses the IME grab and synthetic IME keyboard events are blocked while
+locked or the native output is inactive.
 
 ## Session startup script
 

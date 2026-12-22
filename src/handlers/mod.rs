@@ -1,6 +1,7 @@
 pub(crate) mod activation;
 mod compositor;
 mod idle_inhibit;
+mod ime;
 pub(crate) mod launcher;
 pub(crate) mod session_lock;
 mod xdg_shell;

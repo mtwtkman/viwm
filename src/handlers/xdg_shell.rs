@@ -125,7 +125,9 @@ impl XdgShellHandler for ViWm {
                     .toplevel()
                     .is_some_and(|top| top.wl_surface() == &root)
             })
-            || (keyboard.is_grabbed() && !previous.is_some_and(|old| keyboard.has_grab(old)))
+            || (keyboard.is_grabbed()
+                && !self.ime_has_grab()
+                && !previous.is_some_and(|old| keyboard.has_grab(old)))
             || (pointer.is_grabbed()
                 && !pointer.has_grab(serial)
                 && !previous.is_some_and(|old| pointer.has_grab(old)))
@@ -540,7 +542,9 @@ impl ViWm {
             return;
         }
         let keyboard = self.seat.get_keyboard().unwrap();
-        if keyboard.is_grabbed() || self.seat.get_pointer().unwrap().is_grabbed() {
+        if (keyboard.is_grabbed() && !self.ime_has_grab())
+            || self.seat.get_pointer().unwrap().is_grabbed()
+        {
             return;
         }
         let Some(bounds) = self.tile_bounds() else {
@@ -676,7 +680,7 @@ impl ViWm {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return false;
         };
-        if self.desktop_hidden || keyboard.is_grabbed() {
+        if self.desktop_hidden || (keyboard.is_grabbed() && !self.ime_has_grab()) {
             return false;
         }
         let Some(focus) = keyboard.current_focus() else {

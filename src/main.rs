@@ -62,6 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 options.startup.as_deref(),
                 options.retain_clipboard,
                 options.load_keymap()?,
+                options.ime.as_deref(),
             );
         }
         _ => {}
@@ -91,6 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.enable_session_lock();
     }
 
+    startup::run_ime(&mut state, options.ime.as_deref())?;
     std::process::Command::new(options.command).spawn().ok();
     startup::run(&state, options.startup.as_deref());
 
@@ -108,6 +110,7 @@ struct SessionOptions {
     startup: Option<OsString>,
     retain_clipboard: bool,
     xkb_file: Option<OsString>,
+    ime: Option<OsString>,
 }
 
 impl SessionOptions {
@@ -142,13 +145,18 @@ fn session_options(
     } else {
         ""
     };
+    let ime_suffix = if allow_startup {
+        " [--ime PROGRAM]"
+    } else {
+        ""
+    };
     let usage = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("Usage: viwm{prefix}{mode} [-c PROGRAM] [--xkb-file PATH]{suffix}{clipboard_suffix}"),
+            format!("Usage: viwm{prefix}{mode} [-c PROGRAM] [--xkb-file PATH]{suffix}{clipboard_suffix}{ime_suffix}"),
         )
     };
-    let (mut command, mut startup, mut xkb_file) = (None, None, None);
+    let (mut command, mut startup, mut xkb_file, mut ime) = (None, None, None, None);
     let mut legacy_lock_flag = false;
     let mut retain_clipboard = false;
     while let Some(flag) = args.next() {
@@ -171,6 +179,7 @@ fn session_options(
             Some("-c" | "--command") if command.is_none() => &mut command,
             Some("--startup") if allow_startup && startup.is_none() => &mut startup,
             Some("--xkb-file") if xkb_file.is_none() => &mut xkb_file,
+            Some("--ime") if allow_startup && ime.is_none() => &mut ime,
             _ => return Err(usage()),
         };
         *option = Some(
@@ -184,6 +193,7 @@ fn session_options(
         startup,
         retain_clipboard,
         xkb_file,
+        ime,
     })
 }
 
@@ -191,6 +201,19 @@ fn session_options(
 mod tests {
     use super::session_options;
     use std::ffi::OsString;
+
+    #[test]
+    fn input_method_is_an_explicit_desktop_only_program() {
+        let parse = |mode, args: &[&str]| session_options(mode, args.iter().map(OsString::from));
+        assert!(parse("--native", &[]).unwrap().ime.is_none());
+        assert_eq!(
+            parse("--native", &["--ime", "fcitx5"]).unwrap().ime,
+            Some(OsString::from("fcitx5"))
+        );
+        assert!(parse("--native-smoke", &["--ime", "fcitx5"]).is_err());
+        assert!(parse("", &["--ime"]).is_err());
+        assert!(parse("", &["--ime", "fcitx5", "--ime", "other"]).is_err());
+    }
 
     #[test]
     fn all_compositor_modes_accept_one_optional_xkb_file() {

@@ -1,7 +1,12 @@
 use std::{
     ffi::OsStr,
     io,
+    os::{
+        fd::AsRawFd,
+        unix::{net::UnixStream, process::CommandExt},
+    },
     process::{Child, Command, ExitStatus, Stdio},
+    sync::Arc,
 };
 
 use smithay::reexports::{
@@ -33,6 +38,45 @@ pub(crate) fn run(state: &ViWm, path: Option<&OsStr>) {
     if let Err(error) = spawn(state, path) {
         eprintln!("Could not start session script {path:?}: {error}");
     }
+}
+
+/// Launch the explicitly chosen IME on one inherited socket, rather than
+/// exposing keyboard-grabbing/injection globals to the public display.
+pub(crate) fn run_ime(state: &mut ViWm, program: Option<&OsStr>) -> io::Result<()> {
+    let Some(program) = program else {
+        return Ok(());
+    };
+    let (server, child) = UnixStream::pair()?;
+    let fd = child.as_raw_fd();
+    if fd < 3 {
+        return Err(io::Error::other("Could not allocate a private IME socket"));
+    }
+    state.enable_ime();
+    let client = crate::state::ClientState {
+        input_method: true,
+        ..Default::default()
+    };
+    state
+        .display_handle
+        .insert_client(server, Arc::new(client))?;
+    let mut command = wayland_command(state, program);
+    command.env("WAYLAND_SOCKET", fd.to_string());
+    // Only the spawned child clears close-on-exec on this endpoint. The
+    // compositor and all subsequently launched regular apps keep it closed.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let result = watch(&state.loop_handle, command, |_, result| match result {
+        Ok(status) => eprintln!("Input method exited: {status}"),
+        Err(error) => eprintln!("Could not reap input method: {error}"),
+    });
+    drop(child);
+    result.map(|_| ())
 }
 
 pub(crate) fn launch_fuzzel(state: &mut ViWm, placement: Option<LaunchPlacement>) {
