@@ -34,11 +34,12 @@ Track implementation in issue #2 until native MVP; use separate issues for later
 - [x] X121e: see the actual swaylock screen and authenticate successfully in the supervised native experiment (maintainer report).
 - [x] X121e: verify that swayidle starts the locker after an idle timeout (maintainer report).
 - [x] X121e: lock, explicitly suspend, then authenticate and return to the same foot session (maintainer report).
-- [ ] ext-session-lock-v1; invoke swaylock, integrate with swayidle and elogind, and fail closed on locker crash. Required before daily use.
+- [x] ext-session-lock-v1 with external swaylock, swayidle and explicit elogind lock-and-suspend helper (X121e maintainer report); locker-loss fail-closed behavior verified in nested CI. Automatic suspend remains out of scope.
   - Do not advertise the lock global until a compositor can validate unlock authority against the active lock object and accept surfaces only from that locker.
   - Confirm lock only after the frame covering the output is presented, never on queue submission or completion of an earlier desktop frame. Recreate the protected output after a VT handoff.
   - While pending or locked, never draw regular windows, title text, or popups; route input and selection away from regular applications. If the locker disappears, remain opaque and block application input.
-  - Verify the lock lifecycle and input isolation in a nested test before testing swaylock on X121e. Do not enable automatic suspend until lock success can be verified.
+  - Lock lifecycle and input isolation are covered by nested CI. Do not enable automatic suspend based on a timeout alone.
+- [ ] X121e: verify the standard native entry point exposes the same lock support without the former opt-in flag.
 - [ ] Compare resource use with river+kwm+fuzzel; assess remaining compatibility scope.
 
 Update this checklist when milestones are verified, not merely implemented. Keep AGENTS.md as the development contract.

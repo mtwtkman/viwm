@@ -168,7 +168,6 @@ pub(crate) fn run_native(
     command: &OsStr,
     mode: NativeMode,
     startup: Option<&OsStr>,
-    experimental_lock: bool,
     retain_clipboard: bool,
 ) -> RunResult {
     let current_vt = std::fs::read_link("/proc/self/fd/0")
@@ -216,7 +215,6 @@ pub(crate) fn run_native(
         current_vt,
         mode,
         startup,
-        experimental_lock,
         retain_clipboard,
     );
     input.suspend();
@@ -232,7 +230,6 @@ fn run_session(
     current_vt: i32,
     mode: NativeMode,
     startup: Option<&OsStr>,
-    experimental_lock: bool,
     retain_clipboard: bool,
 ) -> RunResult {
     let mut event_loop = EventLoop::<ViWm>::try_new()?;
@@ -261,7 +258,7 @@ fn run_session(
     let mut scanout = Some(Scanout::open(&session, &handle)?);
     scanout.as_ref().unwrap().configure_output(&output);
     state.space.map_output(&output, (0, 0));
-    if experimental_lock {
+    if mode.enables_session_lock() {
         state.enable_session_lock();
     }
     let input_paused = paused.clone();
@@ -300,10 +297,8 @@ fn run_session(
             "Experimental native session: tty{current_vt}; Super+Enter reopens the client; Super+Shift+Esc exits."
         ),
     }
-    if experimental_lock {
-        eprintln!("Native experiment: session-lock enabled for supervised testing only.");
-    } else if mode == NativeMode::Session {
-        eprintln!("Screen lock is disabled.");
+    if mode.enables_session_lock() {
+        eprintln!("Native session: swaylock support enabled; no automatic lock or suspend is configured by viwm.");
     }
     let mut child = Some(spawn_client(command, &state)?);
     crate::startup::run(&state, startup);

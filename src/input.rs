@@ -29,6 +29,12 @@ pub(crate) enum NativeMode {
     Session,
 }
 
+impl NativeMode {
+    pub(crate) fn enables_session_lock(self) -> bool {
+        self == Self::Session
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum InputMode {
     #[default]
@@ -1207,6 +1213,13 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn only_the_persistent_native_session_exposes_lock_by_default() {
+        use super::NativeMode;
+        assert!(NativeMode::Session.enables_session_lock());
+        assert!(!NativeMode::Smoke.enables_session_lock());
     }
 
     #[test]
