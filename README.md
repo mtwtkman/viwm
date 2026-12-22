@@ -17,7 +17,9 @@ cargo run --release -- -c foot
 Check terminal rendering, typing, pointer clicks and scrolling. Close the host window to exit. This baseline is adapted from Smithay v0.7.0 Smallvil (MIT; see LICENSE-SMITHAY). It still uses continuous redraw in nested mode. A new toplevel splits the focused tile only when its first image arrives; closing or hiding a tile lets its sibling fill the space. The default Insert mode forwards keys to the client. Press **Super+[** or **Super+Escape** to
 enter Normal mode, use **h/j/k/l** to focus the window to the left/down/up/right,
 and press **i** to return to Insert mode. To focus a neighboring tile without
-changing modes, press **Super+w**, then **h/j/k/l** within 1.5 seconds. **Escape**
+changing modes, press **Super+w**, then **h/j/k/l** within 1.5 seconds. Focus wraps
+to the opposite edge of the current tab, preferring the same row or column;
+swaps and resizing do not wrap. **Escape**
 cancels the chord; an unrelated key is handled in the current mode as usual.
 In Normal mode, type **:q** and press
 **Enter** to ask the focused app to close its window. The toolbar shows the

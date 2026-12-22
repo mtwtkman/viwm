@@ -33,16 +33,55 @@ pub(crate) fn neighbor<'a, T: PartialEq>(
     placements
         .iter()
         .filter_map(|(tile, rect)| {
-            neighbor_rank(*origin, *rect, direction).map(|rank| (rank, tile))
+            neighbor_rank(*origin, *rect, direction, 0).map(|rank| (rank, tile))
         })
         .min_by_key(|(rank, _)| *rank)
         .map(|(_, tile)| tile)
+}
+
+/// Focus advances normally first. At a boundary, rank tiles as if the
+/// current page repeated immediately beyond that edge. Including the origin
+/// prevents a full-width/height tile from jumping sideways across its own axis.
+pub(crate) fn focus_neighbor<'a, T: PartialEq>(
+    placements: &'a [(T, TileRect)],
+    focused: Option<&T>,
+    direction: Direction,
+) -> Option<&'a T> {
+    if let Some(next) = neighbor(placements, focused, direction) {
+        return Some(next);
+    }
+    let (_, origin) = placements.iter().find(|(tile, _)| Some(tile) == focused)?;
+    let interval = |rect: TileRect| {
+        let (start, length) = match direction {
+            Direction::Left | Direction::Right => (rect.loc.x, rect.size.w),
+            Direction::Up | Direction::Down => (rect.loc.y, rect.size.h),
+        };
+        (i64::from(start), i64::from(start) + i64::from(length))
+    };
+    let (mut start, mut end) = interval(*origin);
+    for (_, rect) in placements {
+        let (lo, hi) = interval(*rect);
+        start = start.min(lo);
+        end = end.max(hi);
+    }
+    if end <= start {
+        return None;
+    }
+    placements
+        .iter()
+        .filter_map(|(tile, rect)| {
+            neighbor_rank(*origin, *rect, direction, end - start).map(|rank| (rank, tile))
+        })
+        .min_by_key(|(rank, tile)| (*rank, Some(*tile) != focused))
+        .map(|(_, tile)| tile)
+        .filter(|tile| Some(*tile) != focused)
 }
 
 fn neighbor_rank(
     origin: TileRect,
     target: TileRect,
     direction: Direction,
+    wrap_span: i64,
 ) -> Option<(bool, i64, i64)> {
     let intervals = |rect: TileRect| {
         let (x, y) = (i64::from(rect.loc.x), i64::from(rect.loc.y));
@@ -59,6 +98,7 @@ fn neighbor_rank(
         Direction::Up => (oy.0 - ty.1, ox, tx),
         Direction::Down => (ty.0 - oy.1, ox, tx),
     };
+    let distance = distance + wrap_span;
     if distance < 0 {
         return None;
     }
@@ -519,7 +559,7 @@ mod tests {
     }
 
     #[test]
-    fn focus_prefers_aligned_tiles_and_does_not_wrap() {
+    fn geometric_neighbor_prefers_aligned_tiles_and_does_not_wrap() {
         use super::{neighbor, Direction};
         let placed = [
             (1, rect(0, 0, 8, 8)),
@@ -531,6 +571,56 @@ mod tests {
         assert_eq!(neighbor(&placed, Some(&1), Direction::Down), Some(&2));
         assert_eq!(neighbor(&placed, Some(&3), Direction::Right), None);
         assert_eq!(neighbor(&placed, None, Direction::Up), Some(&1));
+    }
+
+    #[test]
+    fn focus_wraps_in_all_four_directions_staying_on_the_same_row_or_column() {
+        use super::{focus_neighbor, Direction::*};
+        let placed = [
+            (1, rect(10, 20, 8, 8)),
+            (2, rect(18, 20, 8, 8)),
+            (3, rect(10, 28, 8, 8)),
+            (4, rect(18, 28, 8, 8)),
+        ];
+        for (origin, direction, expected) in [
+            (1, Left, 2),
+            (2, Right, 1),
+            (3, Left, 4),
+            (4, Right, 3),
+            (1, Up, 3),
+            (3, Down, 1),
+            (2, Up, 4),
+            (4, Down, 2),
+            (1, Right, 2),
+            (2, Left, 1),
+            (1, Down, 3),
+            (3, Up, 1),
+        ] {
+            assert_eq!(
+                focus_neighbor(&placed, Some(&origin), direction),
+                Some(&expected)
+            );
+        }
+    }
+
+    #[test]
+    fn focus_wrap_prefers_the_aligned_boundary_and_respects_spanning_tiles() {
+        use super::{focus_neighbor, Direction::*};
+        let placed = [
+            (1, rect(0, 0, 10, 8)),
+            (2, rect(0, 8, 10, 8)),
+            (3, rect(10, 0, 10, 16)),
+        ];
+        assert_eq!(focus_neighbor(&placed, Some(&3), Right), Some(&1));
+        assert_eq!(focus_neighbor(&placed, Some(&2), Left), Some(&3));
+        assert_eq!(focus_neighbor(&placed, Some(&3), Down), None);
+        assert_eq!(focus_neighbor(&placed, Some(&1), Up), Some(&2));
+        assert_eq!(
+            focus_neighbor(&[(1, rect(0, 0, 8, 8))], Some(&1), Right),
+            None
+        );
+        assert_eq!(focus_neighbor::<u32>(&[], None, Right), None);
+        assert_eq!(focus_neighbor(&placed, None, Right), Some(&1));
     }
 
     #[test]
