@@ -22,11 +22,13 @@ use crate::{
     bluetooth::Bluetooth,
     icons::{
         BATTERY_CHARGING, BATTERY_ICON_SIZE, BATTERY_OUTLINE, BLUETOOTH_OFF, BLUETOOTH_ON,
-        NETWORK_OFFLINE, NETWORK_WIFI, NETWORK_WIRED, VOLUME_HIGH, VOLUME_OFF,
+        NETWORK_OFFLINE, NETWORK_WIFI, NETWORK_WIRED, RESOURCE_LOAD, RESOURCE_MEMORY,
+        RESOURCE_TEMPERATURE, VOLUME_HIGH, VOLUME_OFF,
     },
     input::InputMode,
     network::Network,
     power::Battery,
+    resources::Resources,
     volume::Volume,
     ViWm,
 };
@@ -39,7 +41,35 @@ const BATTERY_STRIP: i32 = 72;
 const NETWORK_STRIP: i32 = 24;
 const BLUETOOTH_STRIP: i32 = 24;
 const VOLUME_STRIP: i32 = 72;
+const RESOURCE_STRIP: i32 = 72;
 const BATTERY_MIN_WIDTH: i32 = DATE_MIN_WIDTH + BATTERY_STRIP;
+
+pub(crate) fn resource_fits(width: i32, output_height: i32) -> bool {
+    width >= DATE_MIN_WIDTH + RESOURCE_STRIP && height(output_height) > 0
+}
+
+fn resource_width(value: Resources) -> i32 {
+    RESOURCE_STRIP
+        * (i32::from(value.memory_percent.is_some())
+            + i32::from(value.load_hundredths.is_some())
+            + i32::from(value.temperature_c.is_some()))
+}
+
+fn fit_resources(value: Resources, mut available: i32) -> Resources {
+    let mut take = |present: bool| {
+        if present && available >= RESOURCE_STRIP {
+            available -= RESOURCE_STRIP;
+            true
+        } else {
+            false
+        }
+    };
+    Resources {
+        memory_percent: value.memory_percent.filter(|_| take(true)),
+        load_hundredths: value.load_hundredths.filter(|_| take(true)),
+        temperature_c: value.temperature_c.filter(|_| take(true)),
+    }
+}
 
 fn date_hovered(width: i32, x: f64, y: f64) -> bool {
     width >= DATE_MIN_WIDTH
@@ -115,6 +145,7 @@ struct Status {
     has_battery: bool,
     has_network: bool,
     has_bluetooth: bool,
+    resource_width: i32,
     has_volume: bool,
 }
 
@@ -134,6 +165,7 @@ impl Status {
                 } else {
                     0
                 }
+                + self.resource_width
         }
     }
 
@@ -182,6 +214,7 @@ impl Status {
         network: Option<Network>,
         volume: Option<Volume>,
         bluetooth: Option<Bluetooth>,
+        resources: Resources,
     ) -> Rectangle<i32, smithay::utils::Buffer> {
         let strip = self.right_rail();
         let start = self.width - strip;
@@ -194,20 +227,49 @@ impl Status {
         if strip > CLOCK_STRIP {
             self.paint_text(pixels, (self.width - 2 * CLOCK_STRIP) as usize, date);
         }
+        let mut next = start;
+        if let Some(percent) = resources.memory_percent {
+            self.paint_icon(pixels, next as usize, &RESOURCE_MEMORY);
+            self.paint_text(
+                pixels,
+                next as usize + BATTERY_ICON_SIZE + 4,
+                &format!("{percent}%"),
+            );
+            next += RESOURCE_STRIP;
+        }
+        if let Some(load) = resources.load_hundredths {
+            self.paint_icon(pixels, next as usize, &RESOURCE_LOAD);
+            let label = if load >= 100_000 {
+                "999+".into()
+            } else {
+                format!("{}.{:02}", load / 100, load % 100)
+            };
+            self.paint_text(pixels, next as usize + BATTERY_ICON_SIZE + 4, &label);
+            next += RESOURCE_STRIP;
+        }
+        if let Some(temp) = resources.temperature_c {
+            self.paint_icon(pixels, next as usize, &RESOURCE_TEMPERATURE);
+            self.paint_text(
+                pixels,
+                next as usize + BATTERY_ICON_SIZE + 4,
+                &format!("{temp}C"),
+            );
+            next += RESOURCE_STRIP;
+        }
         if let Some(volume) = volume {
             let mask = if volume.is_silent() {
                 &VOLUME_OFF
             } else {
                 &VOLUME_HIGH
             };
-            self.paint_icon(pixels, start as usize, mask);
+            self.paint_icon(pixels, next as usize, mask);
             self.paint_text(
                 pixels,
-                start as usize + BATTERY_ICON_SIZE + 4,
+                next as usize + BATTERY_ICON_SIZE + 4,
                 &volume.label(),
             );
         }
-        let bluetooth_start = start + if volume.is_some() { VOLUME_STRIP } else { 0 };
+        let bluetooth_start = next + if volume.is_some() { VOLUME_STRIP } else { 0 };
         if let Some(bluetooth) = bluetooth {
             let mask = match bluetooth {
                 Bluetooth::Unblocked => &BLUETOOTH_ON,
@@ -296,6 +358,7 @@ pub(crate) struct Toolbar {
     network: Option<Network>,
     volume: Option<Volume>,
     bluetooth: Option<Bluetooth>,
+    resources: Resources,
     clock_deadline: Option<Instant>,
 }
 
@@ -368,6 +431,14 @@ impl Toolbar {
         } else {
             None
         };
+        let fixed_minimum = bluetooth_min_width - BLUETOOTH_STRIP
+            + if bluetooth.is_some() {
+                BLUETOOTH_STRIP
+            } else {
+                0
+            };
+        let resources = fit_resources(state.resources, width - fixed_minimum);
+        let resources_changed = resources != self.resources;
         let bluetooth_changed = bluetooth != self.bluetooth;
         let volume_changed = volume != self.volume;
         let battery_changed = battery != self.battery;
@@ -380,6 +451,7 @@ impl Toolbar {
             has_battery: battery.is_some(),
             has_network: network.is_some(),
             has_bluetooth: bluetooth.is_some(),
+            resource_width: resource_width(resources),
             has_volume: volume.is_some(),
         };
         let clock_changed = self.refresh_clock(width);
@@ -410,6 +482,7 @@ impl Toolbar {
             || network_changed
             || volume_changed
             || bluetooth_changed
+            || resources_changed
         {
             let mut context = buffer.render();
             if self.status.is_some_and(|old| old.width != width) {
@@ -440,6 +513,7 @@ impl Toolbar {
                             network,
                             volume,
                             bluetooth,
+                            resources,
                         )
                     });
                     Ok(if full_repaint {
@@ -455,6 +529,7 @@ impl Toolbar {
             self.network = network;
             self.volume = volume;
             self.bluetooth = bluetooth;
+            self.resources = resources;
             self.title.clone_from(&state.focused_title);
             self.command = command.map(str::to_owned);
             self.command_error = state.command_error;
@@ -477,7 +552,7 @@ mod tests {
     use super::{
         date_hovered, display_title, height, minute_remainder, Status, HEIGHT, INSERT, TEXT,
     };
-    use crate::{input::InputMode, network::Network, power::Battery};
+    use crate::{input::InputMode, network::Network, power::Battery, resources::Resources};
     use std::time::Duration;
 
     #[test]
@@ -490,6 +565,7 @@ mod tests {
             has_battery: false,
             has_network: false,
             has_bluetooth: false,
+            resource_width: 0,
             has_volume: false,
         };
         assert_eq!(status.label("not enough room"), "INSERT   TAB 3/5");
@@ -520,13 +596,23 @@ mod tests {
             has_battery: false,
             has_network: false,
             has_bluetooth: false,
+            resource_width: 0,
             has_volume: false,
         };
         let title = "long title that should not overwrite the clock";
         let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
         status.paint(&mut pixels, title, &TEXT);
         let before = pixels.clone();
-        let damage = status.paint_right_rail(&mut pixels, "23:59", "", None, None, None, None);
+        let damage = status.paint_right_rail(
+            &mut pixels,
+            "23:59",
+            "",
+            None,
+            None,
+            None,
+            None,
+            Resources::default(),
+        );
         assert_eq!(damage.loc.x, 208);
         assert_eq!(damage.size.w, 48);
         let rail = 208 * 4;
@@ -556,6 +642,7 @@ mod tests {
             has_battery: true,
             has_network: false,
             has_bluetooth: false,
+            resource_width: 0,
             has_volume: false,
         };
         let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
@@ -570,6 +657,7 @@ mod tests {
             None,
             None,
             None,
+            Resources::default(),
         );
         let charged_pixels = pixels.clone();
         status.paint_right_rail(
@@ -580,6 +668,7 @@ mod tests {
             None,
             None,
             None,
+            Resources::default(),
         );
         assert_eq!(damage.loc.x, 232);
         assert_eq!(damage.size.w, 168);
@@ -611,6 +700,7 @@ mod tests {
             has_battery: true,
             has_network: true,
             has_bluetooth: false,
+            resource_width: 0,
             has_volume: false,
         };
         let battery = Battery::parse("Battery", "System", "1", "80", "Charging").unwrap();
@@ -624,6 +714,7 @@ mod tests {
             Some(Network::Wifi),
             None,
             None,
+            Resources::default(),
         );
         assert_eq!(damage.size.w, 192);
         assert_eq!(damage.loc.x, 232);
@@ -636,6 +727,7 @@ mod tests {
             Some(Network::Wired),
             None,
             None,
+            Resources::default(),
         );
         let wired = pixels.clone();
         status.paint_right_rail(
@@ -646,6 +738,7 @@ mod tests {
             Some(Network::Offline),
             None,
             None,
+            Resources::default(),
         );
         assert_ne!(wifi, wired);
         assert_ne!(wired, pixels);
@@ -662,6 +755,7 @@ mod tests {
         let no_network = Status {
             has_network: false,
             has_bluetooth: false,
+            resource_width: 0,
             has_volume: false,
             ..status
         };
@@ -679,6 +773,7 @@ mod tests {
             has_battery: true,
             has_network: true,
             has_bluetooth: false,
+            resource_width: 0,
             has_volume: true,
         };
         let battery = Battery::parse("Battery", "System", "1", "80", "Charging").unwrap();
@@ -692,6 +787,7 @@ mod tests {
             Some(Network::Wifi),
             Some(Volume::from_pulse(32768, false)),
             None,
+            Resources::default(),
         );
         assert_eq!(damage.loc.x, 232);
         assert_eq!(damage.size.w, 264);
@@ -704,6 +800,7 @@ mod tests {
             Some(Network::Wifi),
             Some(Volume::from_pulse(32768, true)),
             None,
+            Resources::default(),
         );
         assert_ne!(pixels, unmuted);
         for (row, old) in pixels
@@ -735,6 +832,7 @@ mod tests {
             has_network: true,
             has_volume: true,
             has_bluetooth: true,
+            resource_width: 0,
         };
         let battery = Battery::parse("Battery", "System", "1", "80", "Charging").unwrap();
         let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
@@ -747,6 +845,7 @@ mod tests {
             Some(Network::Wifi),
             Some(Volume::from_pulse(32768, false)),
             Some(Bluetooth::Unblocked),
+            Resources::default(),
         );
         assert_eq!(damage.loc.x, 232);
         assert_eq!(damage.size.w, 288);
@@ -759,6 +858,7 @@ mod tests {
             Some(Network::Wifi),
             Some(Volume::from_pulse(32768, false)),
             Some(Bluetooth::Blocked),
+            Resources::default(),
         );
         assert_ne!(pixels, unblocked);
         for (row, old) in pixels
@@ -771,10 +871,79 @@ mod tests {
         assert_eq!(
             Status {
                 has_bluetooth: false,
+                resource_width: 0,
                 ..status
             }
             .right_rail(),
             264
+        );
+    }
+
+    #[test]
+    fn resource_fields_fit_independently_and_updates_preserve_other_widgets() {
+        use super::{fit_resources, resource_width};
+        let all = Resources {
+            memory_percent: Some(25),
+            load_hundredths: Some(123),
+            temperature_c: Some(45),
+        };
+        assert_eq!(resource_width(all), 216);
+        let partial = fit_resources(all, 144);
+        assert_eq!(partial.temperature_c, None);
+        assert_eq!(resource_width(partial), 144);
+        assert_eq!(fit_resources(all, 0), Resources::default());
+        let status = Status {
+            width: 664,
+            mode: InputMode::Insert,
+            active_tab: 0,
+            tabs: 1,
+            has_battery: true,
+            has_network: false,
+            has_volume: false,
+            has_bluetooth: false,
+            resource_width: 216,
+        };
+        let battery = Battery::parse("Battery", "System", "1", "80", "Charging").unwrap();
+        let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
+        status.paint(&mut pixels, "example", &TEXT);
+        let damage = status.paint_right_rail(
+            &mut pixels,
+            "23:59",
+            "12-21",
+            Some(battery),
+            None,
+            None,
+            None,
+            all,
+        );
+        assert_eq!(damage.size.w, 384);
+        assert_eq!(damage.loc.x, 280);
+        let old = pixels.clone();
+        status.paint_right_rail(
+            &mut pixels,
+            "23:59",
+            "12-21",
+            Some(battery),
+            None,
+            None,
+            None,
+            Resources {
+                memory_percent: Some(26),
+                ..all
+            },
+        );
+        assert_ne!(old, pixels);
+        for (row, previous) in pixels.chunks_exact(664 * 4).zip(old.chunks_exact(664 * 4)) {
+            assert_eq!(&row[..280 * 4], &previous[..280 * 4]);
+            assert_eq!(&row[352 * 4..], &previous[352 * 4..]);
+        }
+        assert_eq!(
+            Status {
+                resource_width: 0,
+                ..status
+            }
+            .right_rail(),
+            168
         );
     }
 
@@ -789,6 +958,7 @@ mod tests {
             has_battery: false,
             has_network: false,
             has_bluetooth: false,
+            resource_width: 0,
             has_volume: false,
         };
         assert_eq!(status.label("wev"), "NORMAL   TAB 1/1 | wev");

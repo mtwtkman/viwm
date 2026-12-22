@@ -321,6 +321,17 @@ fn run_session(
             eprintln!("Audio status unavailable: {error}");
         }
     }
+    let mut sampler = if mode == NativeMode::Session {
+        match crate::resources::Sampler::new(&handle) {
+            Ok(sampler) => Some(sampler),
+            Err(error) => {
+                eprintln!("Resource status unavailable: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let mut damage = OutputDamageTracker::from_output(&output);
     let mut toolbar = Toolbar::default();
     let cursor_id = Id::new();
@@ -379,6 +390,9 @@ fn run_session(
         }
 
         if !active {
+            if let Some(sampler) = sampler.as_mut() {
+                sampler.tick(now, false, &mut state);
+            }
             state.display_handle.flush_clients()?;
             event_loop.dispatch(
                 timeout.map(|deadline| deadline.saturating_duration_since(Instant::now())),
@@ -477,6 +491,14 @@ fn run_session(
                 }
             }
         }
+        let size = output.current_mode().unwrap().size;
+        let sample_visible = !state.desktop_hidden
+            && state.show_toolbar()
+            && vt_handoff.is_none()
+            && crate::toolbar::resource_fits(size.w, size.h);
+        let resource_deadline = sampler
+            .as_mut()
+            .and_then(|sampler| sampler.tick(now, sample_visible, &mut state));
         state.space.refresh();
         state.popups.cleanup();
         if current.pending.is_none() && vt_handoff.is_none() {
@@ -565,6 +587,7 @@ fn run_session(
             current.pending.as_ref().map(|frame| frame.deadline),
             vt_handoff,
             clock_deadline,
+            resource_deadline,
         ]
         .into_iter()
         .flatten()

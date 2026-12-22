@@ -12,6 +12,7 @@ mod layout;
 mod native;
 mod network;
 mod power;
+mod resources;
 mod startup;
 mod state;
 mod toolbar;
