@@ -30,6 +30,7 @@ use smithay::{
         },
         shm::ShmState,
         socket::ListeningSocketSource,
+        xdg_activation::XdgActivationState,
     },
 };
 
@@ -72,6 +73,8 @@ pub struct ViWm {
     pub xdg_shell_state: XdgShellState,
     pub(crate) layer_shell_state: WlrLayerShellState,
     pub(crate) launcher_focus: Option<crate::handlers::launcher::LauncherFocus>,
+    pub(crate) activation_state: XdgActivationState,
+    pub(crate) activation_input: Option<crate::handlers::activation::ActivationInput>,
     pub shm_state: ShmState,
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<ViWm>,
@@ -120,6 +123,7 @@ impl ViWm {
 
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        let activation_state = XdgActivationState::new::<Self>(&dh);
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
         XdgDecorationState::new::<Self>(&dh);
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
@@ -186,6 +190,8 @@ impl ViWm {
             xdg_shell_state,
             layer_shell_state,
             launcher_focus: None,
+            activation_state,
+            activation_input: None,
             shm_state,
             output_manager_state,
             seat_state,

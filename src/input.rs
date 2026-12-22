@@ -326,6 +326,9 @@ fn physical_vt_modifiers(pressed: impl IntoIterator<Item = Keycode>) -> (bool, b
 
 impl ViWm {
     fn keyboard_event(&mut self, code: Keycode, key_state: KeyState, serial: Serial, time: u32) {
+        if key_state == KeyState::Pressed {
+            self.clear_activation();
+        }
         let keyboard = self.seat.get_keyboard().unwrap();
         let (result, modifiers_changed) =
             keyboard.input_intercept(self, code, key_state, |state, modifiers, key| {
@@ -461,6 +464,7 @@ impl ViWm {
             FilterResult::Forward => {
                 if let Some(focus) = keyboard.current_focus() {
                     self.record_popup_input(serial, &focus);
+                    self.record_activation_input(serial, &focus, key_state == KeyState::Pressed);
                 }
                 keyboard.input_forward(self, code, key_state, serial, time, modifiers_changed);
                 return;
@@ -543,6 +547,7 @@ impl ViWm {
     }
 
     pub(crate) fn release_pressed_keys(&mut self, time: u32) {
+        self.clear_activation();
         self.command_error = None;
         self.focus_prefix_started = None;
         self.modal_sequence = ModalSequence::Idle;
@@ -666,6 +671,7 @@ impl ViWm {
 
                 let button_state = event.state();
                 if button_state == ButtonState::Pressed {
+                    self.clear_activation();
                     self.command_error = None;
                     self.reconcile_pointer_target(event.time_msec());
                     self.focus_prefix_started = None;
@@ -706,6 +712,11 @@ impl ViWm {
 
                 if let Some(focus) = pointer.current_focus() {
                     self.record_popup_input(serial, &focus);
+                    self.record_activation_input(
+                        serial,
+                        &focus,
+                        button_state == ButtonState::Pressed,
+                    );
                 }
                 pointer.button(
                     self,

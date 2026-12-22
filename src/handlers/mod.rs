@@ -1,3 +1,4 @@
+pub(crate) mod activation;
 mod compositor;
 pub(crate) mod launcher;
 pub(crate) mod session_lock;

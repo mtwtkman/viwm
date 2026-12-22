@@ -588,7 +588,7 @@ impl ViWm {
         }
     }
 
-    fn select_tab(&mut self, index: usize, time: u32) {
+    pub(crate) fn select_tab(&mut self, index: usize, time: u32) {
         if index == self.active_tab {
             return;
         }
