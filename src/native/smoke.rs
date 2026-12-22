@@ -305,6 +305,11 @@ fn run_session(
     }
     let mut child = Some(spawn_client(command, &state)?);
     crate::startup::run(&state, startup);
+    if mode == NativeMode::Session {
+        if let Err(error) = crate::volume::watch(&handle) {
+            eprintln!("Audio status unavailable: {error}");
+        }
+    }
     let mut damage = OutputDamageTracker::from_output(&output);
     let mut toolbar = Toolbar::default();
     let cursor_id = Id::new();

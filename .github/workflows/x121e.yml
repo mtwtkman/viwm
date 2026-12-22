@@ -13,6 +13,7 @@ on:
       - 'src/toolbar.rs'
       - 'src/power.rs'
       - 'src/network.rs'
+      - 'src/volume.rs'
       - 'src/icons.rs'
       - 'src/handlers/xdg_shell.rs'
       - 'src/handlers/idle_inhibit.rs'
@@ -30,6 +31,7 @@ on:
       - 'src/toolbar.rs'
       - 'src/power.rs'
       - 'src/network.rs'
+      - 'src/volume.rs'
       - 'src/icons.rs'
       - 'src/handlers/xdg_shell.rs'
       - 'src/handlers/idle_inhibit.rs'
@@ -60,7 +62,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             ca-certificates curl build-essential pkg-config libwayland-dev libxkbcommon-dev \
-            libegl-dev libgles-dev libgbm-dev libudev-dev libinput-dev libseat-dev
+            libegl-dev libgles-dev libgbm-dev libudev-dev libinput-dev libseat-dev libpulse-dev
           curl --proto '=https' --tlsv1.2 -fsSLo /tmp/rustup-init.sh https://sh.rustup.rs
           sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain 1.100.1 --no-modify-path
           export PATH="/root/.cargo/bin:$PATH"
@@ -103,7 +105,7 @@ jobs:
           docker run --rm -i --platform linux/amd64 \
             -v "$PWD/dist:/dist:ro" -e ARCHIVE_NAME="$ARTIFACT_NAME" \
             ghcr.io/void-linux/void-glibc:latest /bin/sh -se <<'VERIFY'
-          xbps-install -Sy tar gzip libgbm libseat libinput wayland libxkbcommon libgcc eudev-libudev
+          xbps-install -Sy tar gzip libgbm libseat libinput wayland libxkbcommon libgcc eudev-libudev libpulseaudio
           mkdir /tmp/test
           tar -xzf "/dist/$ARCHIVE_NAME.tar.gz" -C /tmp/test
           cd "/tmp/test/$ARCHIVE_NAME"

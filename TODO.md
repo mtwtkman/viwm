@@ -26,6 +26,7 @@ Track implementation in issue #2 until native MVP; use separate issues for later
 - [x] X121e: verify the toolbar clock updates across a minute boundary without input (maintainer report).
 - [x] X121e: show the local date while hovering over the toolbar clock (maintainer report).
 - [x] X121e: verify battery capacity and the charging transition from power-supply events (maintainer report).
+- [x] X121e: Wi-Fi link status follows disconnect/reconnect (maintainer report).
 - [ ] Toolbar widgets, hover details and command palette.
 - [x] Session startup script (nested test and X121e maintainer report).
 - [x] ext-idle-notify-v1 for swayidle (nested test and X121e maintainer report).

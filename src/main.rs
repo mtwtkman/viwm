@@ -14,6 +14,7 @@ mod power;
 mod startup;
 mod state;
 mod toolbar;
+mod volume;
 mod winit;
 
 use std::{ffi::OsString, io};

@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev libegl1-mesa-dev libgles2-mesa-dev libgbm-dev libudev-dev libinput-dev libseat-dev pkg-config
+      - run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev libegl1-mesa-dev libgles2-mesa-dev libgbm-dev libudev-dev libinput-dev libseat-dev libpulse-dev pkg-config
       - run: rustup toolchain install stable --profile minimal --component rustfmt
       - uses: Swatinem/rust-cache@v2
       - run: cargo +stable fmt --check
@@ -53,6 +53,12 @@ jobs:
           bash tests/nested-primary.sh ./target/debug/viwm default
           VIWM_TEST_PRIVACY_SHIELD=1 bash tests/nested-launcher.sh ./target/debug/viwm
       - run: cargo +stable test
+      - name: Verify event-driven volume against an isolated PulseAudio server
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 2
+        run: |
+          sudo apt-get install -y pulseaudio pulseaudio-utils
+          cargo +stable test volume::tests::monitor_tracks_default_sink_and_server_restart -- --ignored --nocapture
       - name: Check the Linux idle sampler
         run: python3 tests/sample-idle.py -v
       - if: github.ref == 'refs/heads/main'

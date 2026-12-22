@@ -8,7 +8,7 @@ Status: early development; not yet usable.
 
 ## Nested smoke test
 
-Install Rust, Wayland, EGL/GLES and xkbcommon development libraries, and foot. From an existing Wayland session run:
+Install Rust, Wayland, EGL/GLES, xkbcommon and PulseAudio client development libraries, and foot. From an existing Wayland session run:
 
 ```sh
 cargo run --release -- -c foot
@@ -193,7 +193,7 @@ RUST_LOG=info ./viwm --native-smoke -c foot 2> ~/viwm-native-smoke.log
 
 To build locally instead, install Rust/Cargo, a C linker, `pkg-config`,
 `wayland-devel`, `libxkbcommon-devel`, `MesaLib-devel`,
-`eudev-libudev-devel`, `libinput-devel` and `libseat-devel`, then
+`eudev-libudev-devel`, `libinput-devel`, `libseat-devel` and `pulseaudio-devel`, then
 substitute `./target/debug/viwm` after `cargo build`.
 
 1. The interactive test opens `foot` on the laptop panel. Confirm text is
@@ -254,6 +254,20 @@ there is no known physical adapter or status is unavailable. This is local
 link state, not a default-route, IP-address or Internet-reachability indicator.
 Linux routing-netlink link events trigger coalesced sysfs reads off the
 compositor loop, with no idle timer or network probes.
+
+## Volume status
+
+Native sessions show the default output volume as an embedded Nerd Font icon
+and percentage, with a crossed-out speaker for mute or zero volume. The
+percentage is the rounded average across the output's channels; values above
+100% are not clamped to 100%. No space is reserved when audio status is
+unavailable. The client subscribes to output/server events via libpulse
+(PulseAudio or PipeWire's PulseAudio-compatible server), with no polling
+subprocess or audio streams. All audio I/O runs off the compositor loop; the
+standard local socket under `$XDG_RUNTIME_DIR/pulse/native` is monitored for
+late startup and restarts without starting a sound server. Custom PulseAudio
+server addresses are not monitored. The binary links the client library
+(`libpulseaudio` on Void); it does not require a running audio daemon.
 
 ## Session startup script
 
