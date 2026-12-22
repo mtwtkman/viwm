@@ -117,6 +117,11 @@ exclusive keyboard focus and either `top` or `overlay`. This is one transient
 launcher on one output, not support for panels, reserved space or desktop
 backgrounds. A desktop lock closes the launcher.
 
+A focused application can also request activation of an existing window via
+`xdg-activation-v1` using a recent keyboard or pointer event. viwm consumes
+the token once, invalidates it on a new press or lock/VT handoff, and respects
+active grabs. This can focus a window in another tab without moving it.
+
 ## Optional clipboard retention
 
 Start viwm with **--retain-clipboard** to keep the latest UTF-8 clipboard text
