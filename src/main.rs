@@ -58,7 +58,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &options.command,
                 mode,
                 options.startup.as_deref(),
-                options.experimental_lock,
                 options.retain_clipboard,
             );
         }
@@ -98,7 +97,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 struct SessionOptions {
     command: OsString,
     startup: Option<OsString>,
-    experimental_lock: bool,
     retain_clipboard: bool,
 }
 
@@ -113,11 +111,6 @@ fn session_options(
     } else {
         ""
     };
-    let lock_suffix = if mode == "--native" {
-        " [--experimental-lock]"
-    } else {
-        ""
-    };
     let clipboard_suffix = if allow_startup {
         " [--retain-clipboard]"
     } else {
@@ -126,20 +119,19 @@ fn session_options(
     let usage = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!(
-                "Usage: viwm{prefix}{mode} [-c PROGRAM]{suffix}{lock_suffix}{clipboard_suffix}"
-            ),
+            format!("Usage: viwm{prefix}{mode} [-c PROGRAM]{suffix}{clipboard_suffix}"),
         )
     };
     let (mut command, mut startup) = (None, None);
-    let mut experimental_lock = false;
+    let mut legacy_lock_flag = false;
     let mut retain_clipboard = false;
     while let Some(flag) = args.next() {
         if flag == "--experimental-lock" {
-            if mode != "--native" || experimental_lock {
+            if mode != "--native" || legacy_lock_flag {
                 return Err(usage());
             }
-            experimental_lock = true;
+            // Compatibility only: normal native sessions always support lock.
+            legacy_lock_flag = true;
             continue;
         }
         if flag == "--retain-clipboard" {
@@ -163,7 +155,6 @@ fn session_options(
     Ok(SessionOptions {
         command: command.unwrap_or_else(|| "foot".into()),
         startup,
-        experimental_lock,
         retain_clipboard,
     })
 }
@@ -231,15 +222,14 @@ mod tests {
     }
 
     #[test]
-    fn the_native_lock_is_explicitly_opted_in() {
-        let parse =
-            |mode: &str, args: &[&str]| session_options(mode, args.iter().map(OsString::from));
-        assert!(!parse("--native", &[]).unwrap().experimental_lock);
-        assert!(
-            parse("--native", &["--experimental-lock"])
-                .unwrap()
-                .experimental_lock
-        );
+    fn legacy_native_lock_switch_remains_accepted() {
+        let parse = |mode, args: &[&str]| session_options(mode, args.iter().map(OsString::from));
+        let default = parse("--native", &["-c", "foot"]).unwrap();
+        let legacy = parse("--native", &["--experimental-lock", "-c", "foot"]).unwrap();
+        assert_eq!(default.command, legacy.command);
+        assert_eq!(default.startup, legacy.startup);
+        assert_eq!(default.retain_clipboard, legacy.retain_clipboard);
+        assert!(parse("--native", &["--experimental-lock", "--experimental-lock"]).is_err());
         assert!(parse("", &["--experimental-lock"]).is_err());
         assert!(parse("--native-smoke", &["--experimental-lock"]).is_err());
     }

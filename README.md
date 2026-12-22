@@ -268,25 +268,31 @@ test uses swayidle with inert commands to check that both idle and resume
 notifications arrive. Idle notifications do not lock the screen.
 Do not configure automatic suspend on the assumption that viwm locks first.
 
-## Supervised native lock experiment
+## Native session lock
 
-The lock is disabled by default. Enable it only for a disposable local test
-session with `--native --experimental-lock`. Run the compositor as the login
-shell's final command using `exec`, so compositor failure ends the login
-instead of revealing an interactive shell. A time limit can end the entire
-test session if the locker fails; it does not unlock viwm:
+The persistent `--native` session supports swaylock through ext-session-lock-v1
+without any extra flag. The former `--experimental-lock` option remains accepted
+for compatibility. The smoke and ordinary nested modes do not expose the lock
+global. viwm does not start a locker automatically.
+
+Run the compositor as the login shell's final command using `exec`, so compositor
+failure ends the login instead of revealing an interactive shell. For an initial
+disposable test, a time limit can end the entire session if the locker fails;
+it does not unlock viwm:
 
 ```sh
-exec timeout --foreground --kill-after=5s 120s ./viwm --native --experimental-lock -c foot
+exec timeout --foreground --kill-after=5s 120s ./viwm --native -c foot
 ```
 
 Run `swaylock` in foot, wait for its screen, and unlock using the local
 swaylock/PAM configuration. Use a test session with no unsaved work;
 the timeout still ends the session after unlocking if it is not exited manually.
-The X121e showed the lock screen and accepted local authentication during
-this supervised test. That does not qualify this mode for daily use.
+The X121e showed the lock screen and accepted local authentication with the
+previous opt-in version of the same lock implementation. Nested CI also
+checks that losing a locker after it obtains the lock leaves the display black
+and blocks application input. This is not a general security audit.
 
-### Optional idle-lock experiment (no suspend)
+### Optional idle-lock test (no suspend)
 
 Inside a foot window in the same disposable session, run this command.
 Leave it idle for 15 seconds, authenticate in swaylock, then press **Ctrl+C**
@@ -304,7 +310,7 @@ it obtains the lock, the session may remain unlocked. Do not use this as a
 security guarantee for suspend: a logind/elogind delay inhibitor expires
 even if the lock command fails or never returns.
 
-### Manual lock-and-suspend experiment
+### Manual lock-and-suspend test
 
 With no unsaved work, run the bundled script from foot in the same
 supervised X121e session. Stop the idle-only test first so it cannot contend
@@ -322,7 +328,7 @@ authenticating. The script does not manage lid events or requests from
 other processes, and does not make lock and suspend an atomic operation.
 It is not a swayidle `before-sleep` hook. Automatic suspend stays off.
 
-## Experimental persistent native session
+## Persistent native session
 
 Use the same local TTY and seat setup as the smoke test. This mode does not
 have a 60-second timeout and stays alive after the startup client exits:
