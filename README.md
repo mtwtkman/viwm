@@ -19,7 +19,8 @@ enter Normal mode, use **h/j/k/l** to focus the window to the left/down/up/right
 and press **i** to return to Insert mode. To focus a neighboring tile without
 changing modes, press **Super+w**, then **h/j/k/l** within 1.5 seconds. Focus wraps
 to the opposite edge of the current tab, preferring the same row or column;
-swaps and resizing do not wrap. **Escape**
+swaps and resizing do not wrap. Reversing direction across a shared boundary
+prefers the window that had focus before the move, if it is equally near. **Escape**
 cancels the chord; an unrelated key is handled in the current mode as usual.
 In Normal mode, type **:q** and press
 **Enter** to ask the focused app to close its window. The toolbar shows the

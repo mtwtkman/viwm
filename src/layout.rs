@@ -22,6 +22,17 @@ pub(crate) enum Direction {
     Right,
 }
 
+impl Direction {
+    pub(crate) fn opposite(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+            Self::Up => Self::Down,
+            Self::Down => Self::Up,
+        }
+    }
+}
+
 pub(crate) fn neighbor<'a, T: PartialEq>(
     placements: &'a [(T, TileRect)],
     focused: Option<&T>,
@@ -30,12 +41,33 @@ pub(crate) fn neighbor<'a, T: PartialEq>(
     let Some((_, origin)) = placements.iter().find(|(tile, _)| Some(tile) == focused) else {
         return placements.first().map(|(tile, _)| tile);
     };
+    rank_neighbors(placements, *origin, direction, 0, None, focused)
+}
+
+fn rank_neighbors<'a, T: PartialEq>(
+    placements: &'a [(T, TileRect)],
+    origin: TileRect,
+    direction: Direction,
+    wrap_span: i64,
+    preferred: Option<&T>,
+    focused: Option<&T>,
+) -> Option<&'a T> {
     placements
         .iter()
         .filter_map(|(tile, rect)| {
-            neighbor_rank(*origin, *rect, direction, 0).map(|rank| (rank, tile))
+            neighbor_rank(origin, *rect, direction, wrap_span).map(|rank| (rank, tile))
         })
-        .min_by_key(|(rank, _)| *rank)
+        // History resolves an ambiguous boundary, but never beats alignment
+        // or the nearest edge. Without history, keep the geometric ranking.
+        .min_by_key(|((off_axis, distance, offset), tile)| {
+            (
+                *off_axis,
+                *distance,
+                Some(*tile) != preferred,
+                *offset,
+                Some(*tile) != focused,
+            )
+        })
         .map(|(_, tile)| tile)
 }
 
@@ -46,11 +78,14 @@ pub(crate) fn focus_neighbor<'a, T: PartialEq>(
     placements: &'a [(T, TileRect)],
     focused: Option<&T>,
     direction: Direction,
+    preferred: Option<&T>,
 ) -> Option<&'a T> {
-    if let Some(next) = neighbor(placements, focused, direction) {
+    let Some((_, origin)) = placements.iter().find(|(tile, _)| Some(tile) == focused) else {
+        return placements.first().map(|(tile, _)| tile);
+    };
+    if let Some(next) = rank_neighbors(placements, *origin, direction, 0, preferred, focused) {
         return Some(next);
     }
-    let (_, origin) = placements.iter().find(|(tile, _)| Some(tile) == focused)?;
     let interval = |rect: TileRect| {
         let (start, length) = match direction {
             Direction::Left | Direction::Right => (rect.loc.x, rect.size.w),
@@ -67,14 +102,15 @@ pub(crate) fn focus_neighbor<'a, T: PartialEq>(
     if end <= start {
         return None;
     }
-    placements
-        .iter()
-        .filter_map(|(tile, rect)| {
-            neighbor_rank(*origin, *rect, direction, end - start).map(|rank| (rank, tile))
-        })
-        .min_by_key(|(rank, tile)| (*rank, Some(*tile) != focused))
-        .map(|(_, tile)| tile)
-        .filter(|tile| Some(*tile) != focused)
+    rank_neighbors(
+        placements,
+        *origin,
+        direction,
+        end - start,
+        preferred,
+        focused,
+    )
+    .filter(|tile| Some(*tile) != focused)
 }
 
 fn neighbor_rank(
@@ -597,7 +633,7 @@ mod tests {
             (3, Up, 1),
         ] {
             assert_eq!(
-                focus_neighbor(&placed, Some(&origin), direction),
+                focus_neighbor(&placed, Some(&origin), direction, None),
                 Some(&expected)
             );
         }
@@ -611,16 +647,40 @@ mod tests {
             (2, rect(0, 8, 10, 8)),
             (3, rect(10, 0, 10, 16)),
         ];
-        assert_eq!(focus_neighbor(&placed, Some(&3), Right), Some(&1));
-        assert_eq!(focus_neighbor(&placed, Some(&2), Left), Some(&3));
-        assert_eq!(focus_neighbor(&placed, Some(&3), Down), None);
-        assert_eq!(focus_neighbor(&placed, Some(&1), Up), Some(&2));
+        assert_eq!(focus_neighbor(&placed, Some(&3), Right, None), Some(&1));
+        assert_eq!(focus_neighbor(&placed, Some(&2), Left, None), Some(&3));
+        assert_eq!(focus_neighbor(&placed, Some(&3), Down, None), None);
+        assert_eq!(focus_neighbor(&placed, Some(&1), Up, None), Some(&2));
         assert_eq!(
-            focus_neighbor(&[(1, rect(0, 0, 8, 8))], Some(&1), Right),
+            focus_neighbor(&[(1, rect(0, 0, 8, 8))], Some(&1), Right, None),
             None
         );
-        assert_eq!(focus_neighbor::<u32>(&[], None, Right), None);
-        assert_eq!(focus_neighbor(&placed, None, Right), Some(&1));
+        assert_eq!(focus_neighbor::<u32>(&[], None, Right, None), None);
+        assert_eq!(focus_neighbor(&placed, None, Right, None), Some(&1));
+    }
+
+    #[test]
+    fn reversing_an_ambiguous_focus_move_prefers_the_previous_tile() {
+        use super::{focus_neighbor, Direction::*};
+        let placed = [
+            (1, rect(0, 0, 12, 30)),
+            (2, rect(12, 0, 12, 10)),
+            (3, rect(12, 10, 12, 10)),
+            (4, rect(12, 20, 12, 10)),
+        ];
+        assert_eq!(focus_neighbor(&placed, Some(&1), Right, None), Some(&3));
+        assert_eq!(focus_neighbor(&placed, Some(&2), Left, None), Some(&1));
+        assert_eq!(focus_neighbor(&placed, Some(&1), Right, Some(&2)), Some(&2));
+        assert_eq!(focus_neighbor(&placed, Some(&1), Right, Some(&4)), Some(&4));
+        // Returning across a wrapped edge uses the same tie-break.
+        assert_eq!(focus_neighbor(&placed, Some(&1), Left, Some(&2)), Some(&2));
+        // History must not choose an off-axis, missing or more distant tile.
+        assert_eq!(focus_neighbor(&placed, Some(&2), Down, Some(&4)), Some(&3));
+        assert_eq!(focus_neighbor(&placed, Some(&2), Right, Some(&4)), Some(&1));
+        assert_eq!(
+            focus_neighbor(&placed, Some(&1), Right, Some(&99)),
+            Some(&3)
+        );
     }
 
     #[test]
