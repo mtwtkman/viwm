@@ -29,7 +29,12 @@ Track implementation in issue #2 until native MVP; use separate issues for later
 - [x] X121e: Wi-Fi link status follows disconnect/reconnect (maintainer report).
 - [x] X121e: volume and mute icons follow changes from wpctl (maintainer report).
 - [x] X121e: physical audio keys and existing keyd remap work (maintainer report).
-- [ ] Toolbar widgets, hover details and command palette.
+- [x] X121e: Bluetooth radio blocked/unblocked icon (maintainer report).
+- [x] X121e: memory usage, 1-minute load and CPU-temperature widgets display (maintainer report; sampling cadence and hidden-state scheduling covered by CI).
+- [x] X121e: toolbar hover details restore focused title on departure (maintainer report).
+- [x] X121e: fuzzel command palette with :app, :sp, :vsp and :tab placement; actual mapped application receives focus and Insert mode (maintainer report).
+- [x] X121e: Vim-like tab cycling, close commands, focus wrapping, direct command entry, resize and equalization (maintainer report).
+- [x] X121e: Fcitx5/Mozc Japanese text input and CapsLock-to-Ctrl with XKB options (maintainer report).
 - [x] Session startup script (nested test and X121e maintainer report).
 - [x] ext-idle-notify-v1 for swayidle (nested test and X121e maintainer report).
 - [x] Validate native presentation tracking and input gating on the first frame after VT resume (X121e maintainer report).
@@ -43,6 +48,8 @@ Track implementation in issue #2 until native MVP; use separate issues for later
   - While pending or locked, never draw regular windows, title text, or popups; route input and selection away from regular applications. If the locker disappears, remain opaque and block application input.
   - Lock lifecycle and input isolation are covered by nested CI. Do not enable automatic suspend based on a timeout alone.
 - [x] X121e: standard native entry point exposes the same lock support without the former opt-in flag (maintainer report).
-- [ ] Compare resource use with river+kwm+fuzzel; assess remaining compatibility scope.
+- [x] Compare core-only idle CPU/PSS with river+kwm on X121e (maintainer samples on December 21 and 22; README records scope and limitations).
+- [ ] Optional follow-up: repeated feature-equivalent whole-session comparison, including persistent helpers, and launcher latency.
+- [ ] Assess remaining compatibility scope separately; XWayland, multi-output and hotplug are not part of the validated single-output MVP.
 
 Update this checklist when milestones are verified, not merely implemented. Keep AGENTS.md as the development contract.

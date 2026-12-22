@@ -4,7 +4,7 @@ A minimal, modal Wayland compositor inspired by Vim, written in Rust using Smith
 
 Customize by editing source and rebuilding. No plugin system or runtime configuration framework.
 
-Status: early development; not yet usable.
+Status: native single-output MVP validated on ThinkPad X121e / Void Linux. Additional compatibility work remains.
 
 ## Nested smoke test
 
@@ -437,8 +437,8 @@ RUST_LOG=info ./viwm --native -c foot 2> ~/viwm-native.log
 **Super+Shift+Escape** intentionally ends the session and returns to the TTY.
 Plain **F12** remains available to applications in this mode; the smoke test
 still uses F12 to quit. The standard **Ctrl+Alt+F1–F12** VT shortcuts still
-work. Use only for supervised tests. Screen locking is off by default, and
-display hotplug is not supported yet.
+work. Use only for supervised tests. Session locking is available in native mode;
+automatic lock/suspend requires external policy. Display hotplug is not supported yet.
 
 
 ## Measuring idle CPU on X121e
@@ -498,3 +498,23 @@ for 90.000531 s at 100 ticks/s and recorded 2 own ticks (0.0222% of one core),
 SHA. This is 7,051 KiB more PSS than the initial viwm capture. Two isolated
 samples cannot separate ordinary run-to-run variation from a regression or
 attribute the increase to a particular mapping category.
+
+### Native MVP idle sample (2026-12-22)
+
+Maintainer-reported after the PR #89 package was provided and its widget hover
+behavior was confirmed on the X121e. The report itself did not include
+`--version`; the requested artifact was `5d4923d` (tree identical to main
+`36d450c`). In the 90.000591 s capture at 100 ticks/s, the observed viwm
+process used four own CPU ticks and zero reaped-child ticks.
+
+| Processes sampled | Own CPU ticks | CPU (% of one core) | PSS at end (KiB) |
+| --- | ---: | ---: | ---: |
+| river + kwm (2026-12-21 reference) | 52 | 0.5778 | 46,838 |
+| viwm (2026-12-22, after widget and IME work) | 4 | 0.0444 | 37,205 |
+
+viwm's PSS breakdown: 17,496 KiB anonymous, 17,439 KiB file-backed and
+2,270 KiB shared memory. Relative to the earlier core-only river+kwm
+capture, the observed CPU time was about 92% lower and PSS about 21% lower.
+These are single measurements taken on different days, not repeated paired
+trials or a feature-equivalent whole-session comparison. No separate status
+helper, IME, launcher, apps, power, GPU or wakeup data are included.
