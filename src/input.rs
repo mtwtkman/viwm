@@ -43,7 +43,6 @@ enum KeyboardAction {
     Mode(InputMode),
     Focus(Direction),
     Move(Direction),
-    Resize(Direction),
     ResizeSize {
         axis: SplitAxis,
         grow: bool,
@@ -201,6 +200,26 @@ fn focus_prefix_action(
     }
     match modified.raw() {
         keysyms::KEY_equal => Some(KeyboardAction::Equalize),
+        _ if !shift => window_direction(raw).map(KeyboardAction::Focus),
+        _ => None,
+    }
+}
+
+fn direct_command_shortcut(modified: Keysym, logo: bool, ctrl: bool, alt: bool) -> bool {
+    logo && !ctrl && !alt && modified.raw() == keysyms::KEY_colon
+}
+
+fn normal_resize_action(
+    mode: InputMode,
+    modified: Keysym,
+    logo: bool,
+    ctrl: bool,
+    alt: bool,
+) -> Option<KeyboardAction> {
+    if mode != InputMode::Normal || logo || ctrl || alt {
+        return None;
+    }
+    match modified.raw() {
         keysyms::KEY_plus => Some(KeyboardAction::ResizeSize {
             axis: SplitAxis::Y,
             grow: true,
@@ -217,13 +236,8 @@ fn focus_prefix_action(
             axis: SplitAxis::X,
             grow: false,
         }),
-        _ if !shift => window_direction(raw).map(KeyboardAction::Focus),
         _ => None,
     }
-}
-
-fn direct_command_shortcut(modified: Keysym, logo: bool, ctrl: bool, alt: bool) -> bool {
-    logo && !ctrl && !alt && modified.raw() == keysyms::KEY_colon
 }
 
 fn modal_action(
@@ -250,8 +264,7 @@ fn modal_action(
             return Some(match (ctrl, shift) {
                 (false, false) => KeyboardAction::Focus(direction),
                 (false, true) => KeyboardAction::Move(direction),
-                (true, false) => KeyboardAction::Resize(direction),
-                (true, true) => KeyboardAction::Swallow,
+                (true, _) => KeyboardAction::Swallow,
             });
         }
     }
@@ -494,14 +507,23 @@ impl ViWm {
                             return Some(action);
                         }
                     }
-                    modal_action(
+                    normal_resize_action(
                         state.input_mode,
-                        symbol,
+                        key.modified_sym(),
                         modifiers.logo,
                         modifiers.ctrl,
                         modifiers.alt,
-                        modifiers.shift,
                     )
+                    .or_else(|| {
+                        modal_action(
+                            state.input_mode,
+                            symbol,
+                            modifiers.logo,
+                            modifiers.ctrl,
+                            modifiers.alt,
+                            modifiers.shift,
+                        )
+                    })
                 });
                 if let Some(action) = action {
                     state.intercepted_keys.insert(code);
@@ -536,7 +558,6 @@ impl ViWm {
             }
             KeyboardAction::Focus(direction) => self.select_neighbor(direction, false, time),
             KeyboardAction::Move(direction) => self.select_neighbor(direction, true, time),
-            KeyboardAction::Resize(direction) => self.resize_focused_tile(direction, time),
             KeyboardAction::ResizeSize { axis, grow } => self.resize_focused_size(axis, grow, time),
             KeyboardAction::Equalize => self.equalize_tiles(time),
             KeyboardAction::Split(axis) => self.tab_mut().next_split = axis,
@@ -1067,65 +1088,64 @@ mod tests {
     }
 
     #[test]
-    fn resize_prefix_uses_modified_symbols_and_is_one_shot() {
-        use super::{focus_prefix_action, KeyboardAction, SplitAxis};
-        for (raw, modified, shift, expected) in [
-            (
-                keysyms::KEY_equal,
-                keysyms::KEY_equal,
-                false,
-                KeyboardAction::Equalize,
-            ),
-            (
-                keysyms::KEY_equal,
-                keysyms::KEY_plus,
-                true,
-                KeyboardAction::ResizeSize {
-                    axis: SplitAxis::Y,
-                    grow: true,
-                },
-            ),
-            (
-                keysyms::KEY_minus,
-                keysyms::KEY_minus,
-                false,
-                KeyboardAction::ResizeSize {
-                    axis: SplitAxis::Y,
-                    grow: false,
-                },
-            ),
-            (
-                keysyms::KEY_period,
-                keysyms::KEY_greater,
-                true,
-                KeyboardAction::ResizeSize {
-                    axis: SplitAxis::X,
-                    grow: true,
-                },
-            ),
-            (
-                keysyms::KEY_comma,
-                keysyms::KEY_less,
-                true,
-                KeyboardAction::ResizeSize {
-                    axis: SplitAxis::X,
-                    grow: false,
-                },
-            ),
+    fn normal_resize_uses_modified_symbols_without_a_prefix() {
+        use super::{normal_resize_action, InputMode, KeyboardAction, SplitAxis};
+        for (symbol, axis, grow) in [
+            (keysyms::KEY_plus, SplitAxis::Y, true),
+            (keysyms::KEY_minus, SplitAxis::Y, false),
+            (keysyms::KEY_greater, SplitAxis::X, true),
+            (keysyms::KEY_less, SplitAxis::X, false),
         ] {
-            let mut started = None;
+            let symbol = symbol.into();
+            let expected = Some(KeyboardAction::ResizeSize { axis, grow });
+            for _ in 0..3 {
+                assert_eq!(
+                    normal_resize_action(InputMode::Normal, symbol, false, false, false),
+                    expected
+                );
+            }
             assert_eq!(
-                focus_prefix_action(
-                    &mut started,
-                    keysyms::KEY_w.into(),
-                    keysyms::KEY_w.into(),
-                    true,
-                    true,
-                    false,
-                    1
-                ),
-                Some(KeyboardAction::Swallow)
+                normal_resize_action(InputMode::Insert, symbol, false, false, false),
+                None
             );
+            assert_eq!(
+                normal_resize_action(InputMode::Normal, symbol, true, false, false),
+                None
+            );
+            assert_eq!(
+                normal_resize_action(InputMode::Normal, symbol, false, true, false),
+                None
+            );
+            assert_eq!(
+                normal_resize_action(InputMode::Normal, symbol, false, false, true),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn window_prefix_still_equalizes_but_does_not_resize() {
+        use super::{focus_prefix_action, KeyboardAction};
+        let mut started = Some(1);
+        assert_eq!(
+            focus_prefix_action(
+                &mut started,
+                keysyms::KEY_equal.into(),
+                keysyms::KEY_equal.into(),
+                false,
+                true,
+                false,
+                2
+            ),
+            Some(KeyboardAction::Equalize)
+        );
+        for (raw, modified, shift) in [
+            (keysyms::KEY_equal, keysyms::KEY_plus, true),
+            (keysyms::KEY_minus, keysyms::KEY_minus, false),
+            (keysyms::KEY_period, keysyms::KEY_greater, true),
+            (keysyms::KEY_comma, keysyms::KEY_less, true),
+        ] {
+            let mut started = Some(1);
             assert_eq!(
                 focus_prefix_action(
                     &mut started,
@@ -1135,18 +1155,6 @@ mod tests {
                     true,
                     shift,
                     2
-                ),
-                Some(expected)
-            );
-            assert_eq!(
-                focus_prefix_action(
-                    &mut started,
-                    raw.into(),
-                    modified.into(),
-                    false,
-                    true,
-                    shift,
-                    3
                 ),
                 None
             );
@@ -1173,7 +1181,7 @@ mod tests {
     }
 
     #[test]
-    fn modified_directions_move_or_resize_only_in_normal_mode() {
+    fn modified_directions_move_only_in_normal_mode() {
         use super::{modal_action, Direction, InputMode, KeyboardAction};
         for (raw, direction) in [
             (keysyms::KEY_h, Direction::Left),
@@ -1191,7 +1199,7 @@ mod tests {
             );
             assert_eq!(
                 modal_action(InputMode::Normal, raw.into(), false, true, false, false),
-                Some(KeyboardAction::Resize(direction))
+                Some(KeyboardAction::Swallow)
             );
             assert_eq!(
                 modal_action(InputMode::Insert, raw.into(), false, true, false, false),
