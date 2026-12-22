@@ -21,11 +21,12 @@ use smithay::{
 use crate::{
     icons::{
         BATTERY_CHARGING, BATTERY_ICON_SIZE, BATTERY_OUTLINE, NETWORK_OFFLINE, NETWORK_WIFI,
-        NETWORK_WIRED,
+        NETWORK_WIRED, VOLUME_HIGH, VOLUME_OFF,
     },
     input::InputMode,
     network::Network,
     power::Battery,
+    volume::Volume,
     ViWm,
 };
 
@@ -35,6 +36,7 @@ const CLOCK_STRIP: i32 = 48;
 const DATE_MIN_WIDTH: i32 = CLOCK_MIN_WIDTH + CLOCK_STRIP;
 const BATTERY_STRIP: i32 = 72;
 const NETWORK_STRIP: i32 = 24;
+const VOLUME_STRIP: i32 = 72;
 const BATTERY_MIN_WIDTH: i32 = DATE_MIN_WIDTH + BATTERY_STRIP;
 
 fn date_hovered(width: i32, x: f64, y: f64) -> bool {
@@ -110,6 +112,7 @@ struct Status {
     tabs: usize,
     has_battery: bool,
     has_network: bool,
+    has_volume: bool,
 }
 
 impl Status {
@@ -122,6 +125,7 @@ impl Status {
             CLOCK_STRIP * 2
                 + if self.has_battery { BATTERY_STRIP } else { 0 }
                 + if self.has_network { NETWORK_STRIP } else { 0 }
+                + if self.has_volume { VOLUME_STRIP } else { 0 }
         }
     }
 
@@ -168,6 +172,7 @@ impl Status {
         date: &str,
         battery: Option<Battery>,
         network: Option<Network>,
+        volume: Option<Volume>,
     ) -> Rectangle<i32, smithay::utils::Buffer> {
         let strip = self.right_rail();
         let start = self.width - strip;
@@ -180,14 +185,28 @@ impl Status {
         if strip > CLOCK_STRIP {
             self.paint_text(pixels, (self.width - 2 * CLOCK_STRIP) as usize, date);
         }
-        let battery_start = start + if network.is_some() { NETWORK_STRIP } else { 0 };
+        if let Some(volume) = volume {
+            let mask = if volume.is_silent() {
+                &VOLUME_OFF
+            } else {
+                &VOLUME_HIGH
+            };
+            self.paint_icon(pixels, start as usize, mask);
+            self.paint_text(
+                pixels,
+                start as usize + BATTERY_ICON_SIZE + 4,
+                &volume.label(),
+            );
+        }
+        let network_start = start + if volume.is_some() { VOLUME_STRIP } else { 0 };
+        let battery_start = network_start + if network.is_some() { NETWORK_STRIP } else { 0 };
         if let Some(network) = network {
             let mask = match network {
                 Network::Wifi => &NETWORK_WIFI,
                 Network::Wired => &NETWORK_WIRED,
                 Network::Offline => &NETWORK_OFFLINE,
             };
-            self.paint_icon(pixels, start as usize + 2, mask);
+            self.paint_icon(pixels, network_start as usize + 2, mask);
         }
         if let Some(battery) = battery {
             let mask = if battery.is_charging() {
@@ -253,6 +272,7 @@ pub(crate) struct Toolbar {
     show_date: bool,
     battery: Option<Battery>,
     network: Option<Network>,
+    volume: Option<Volume>,
     clock_deadline: Option<Instant>,
 }
 
@@ -308,6 +328,16 @@ impl Toolbar {
         } else {
             None
         };
+        let volume_min_width = DATE_MIN_WIDTH
+            + VOLUME_STRIP
+            + if battery.is_some() { BATTERY_STRIP } else { 0 }
+            + if network.is_some() { NETWORK_STRIP } else { 0 };
+        let volume = if width >= volume_min_width {
+            state.volume
+        } else {
+            None
+        };
+        let volume_changed = volume != self.volume;
         let battery_changed = battery != self.battery;
         let network_changed = network != self.network;
         let status = Status {
@@ -317,6 +347,7 @@ impl Toolbar {
             tabs: state.tabs.len(),
             has_battery: battery.is_some(),
             has_network: network.is_some(),
+            has_volume: volume.is_some(),
         };
         let clock_changed = self.refresh_clock(width);
         let show_date = state.seat.get_pointer().is_some_and(|pointer| {
@@ -339,7 +370,13 @@ impl Toolbar {
             || self.title != state.focused_title
             || self.command.as_deref() != command
             || self.command_error != state.command_error;
-        if full_repaint || clock_changed || hover_changed || battery_changed || network_changed {
+        if full_repaint
+            || clock_changed
+            || hover_changed
+            || battery_changed
+            || network_changed
+            || volume_changed
+        {
             let mut context = buffer.render();
             if self.status.is_some_and(|old| old.width != width) {
                 context.resize(area.size);
@@ -367,6 +404,7 @@ impl Toolbar {
                             if show_date { date } else { "" },
                             battery,
                             network,
+                            volume,
                         )
                     });
                     Ok(if full_repaint {
@@ -380,6 +418,7 @@ impl Toolbar {
             self.show_date = show_date;
             self.battery = battery;
             self.network = network;
+            self.volume = volume;
             self.title.clone_from(&state.focused_title);
             self.command = command.map(str::to_owned);
             self.command_error = state.command_error;
@@ -414,6 +453,7 @@ mod tests {
             tabs: 5,
             has_battery: false,
             has_network: false,
+            has_volume: false,
         };
         assert_eq!(status.label("not enough room"), "INSERT   TAB 3/5");
         let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
@@ -442,12 +482,13 @@ mod tests {
             tabs: 1,
             has_battery: false,
             has_network: false,
+            has_volume: false,
         };
         let title = "long title that should not overwrite the clock";
         let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
         status.paint(&mut pixels, title, &TEXT);
         let before = pixels.clone();
-        let damage = status.paint_right_rail(&mut pixels, "23:59", "", None, None);
+        let damage = status.paint_right_rail(&mut pixels, "23:59", "", None, None, None);
         assert_eq!(damage.loc.x, 208);
         assert_eq!(damage.size.w, 48);
         let rail = 208 * 4;
@@ -476,14 +517,16 @@ mod tests {
             tabs: 1,
             has_battery: true,
             has_network: false,
+            has_volume: false,
         };
         let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
         status.paint(&mut pixels, "example", &TEXT);
         let charging = Battery::parse("Battery", "System", "1", "100", "Charging").unwrap();
         let discharging = Battery::parse("Battery", "System", "1", "100", "Discharging").unwrap();
-        let damage = status.paint_right_rail(&mut pixels, "23:59", "12-21", Some(charging), None);
+        let damage =
+            status.paint_right_rail(&mut pixels, "23:59", "12-21", Some(charging), None, None);
         let charged_pixels = pixels.clone();
-        status.paint_right_rail(&mut pixels, "23:59", "12-21", Some(discharging), None);
+        status.paint_right_rail(&mut pixels, "23:59", "12-21", Some(discharging), None, None);
         assert_eq!(damage.loc.x, 232);
         assert_eq!(damage.size.w, 168);
         let mut changes = 0;
@@ -513,6 +556,7 @@ mod tests {
             tabs: 1,
             has_battery: true,
             has_network: true,
+            has_volume: false,
         };
         let battery = Battery::parse("Battery", "System", "1", "80", "Charging").unwrap();
         let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
@@ -523,6 +567,7 @@ mod tests {
             "12-21",
             Some(battery),
             Some(Network::Wifi),
+            None,
         );
         assert_eq!(damage.size.w, 192);
         assert_eq!(damage.loc.x, 232);
@@ -533,6 +578,7 @@ mod tests {
             "12-21",
             Some(battery),
             Some(Network::Wired),
+            None,
         );
         let wired = pixels.clone();
         status.paint_right_rail(
@@ -541,6 +587,7 @@ mod tests {
             "12-21",
             Some(battery),
             Some(Network::Offline),
+            None,
         );
         assert_ne!(wifi, wired);
         assert_ne!(wired, pixels);
@@ -556,9 +603,62 @@ mod tests {
         }
         let no_network = Status {
             has_network: false,
+            has_volume: false,
             ..status
         };
         assert_eq!(no_network.right_rail(), 168);
+    }
+
+    #[test]
+    fn volume_mute_changes_only_its_strip_and_missing_audio_releases_space() {
+        use crate::volume::Volume;
+        let status = Status {
+            width: 496,
+            mode: InputMode::Insert,
+            active_tab: 0,
+            tabs: 1,
+            has_battery: true,
+            has_network: true,
+            has_volume: true,
+        };
+        let battery = Battery::parse("Battery", "System", "1", "80", "Charging").unwrap();
+        let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
+        status.paint(&mut pixels, "example", &TEXT);
+        let damage = status.paint_right_rail(
+            &mut pixels,
+            "23:59",
+            "12-21",
+            Some(battery),
+            Some(Network::Wifi),
+            Some(Volume::from_pulse(32768, false)),
+        );
+        assert_eq!(damage.loc.x, 232);
+        assert_eq!(damage.size.w, 264);
+        let unmuted = pixels.clone();
+        status.paint_right_rail(
+            &mut pixels,
+            "23:59",
+            "12-21",
+            Some(battery),
+            Some(Network::Wifi),
+            Some(Volume::from_pulse(32768, true)),
+        );
+        assert_ne!(pixels, unmuted);
+        for (row, old) in pixels
+            .chunks_exact(496 * 4)
+            .zip(unmuted.chunks_exact(496 * 4))
+        {
+            assert_eq!(&row[..232 * 4], &old[..232 * 4]);
+            assert_eq!(&row[252 * 4..], &old[252 * 4..]);
+        }
+        assert_eq!(
+            Status {
+                has_volume: false,
+                ..status
+            }
+            .right_rail(),
+            192
+        );
     }
 
     #[test]
@@ -571,6 +671,7 @@ mod tests {
             tabs: 1,
             has_battery: false,
             has_network: false,
+            has_volume: false,
         };
         assert_eq!(status.label("wev"), "NORMAL   TAB 1/1 | wev");
         assert_eq!(
