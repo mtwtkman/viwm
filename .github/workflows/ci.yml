@@ -62,6 +62,13 @@ jobs:
           cargo +stable test volume::tests::monitor_tracks_default_sink_and_server_restart -- --ignored --nocapture
           cargo +stable build --features test-privacy-shield
           bash tests/nested-volume.sh ./target/debug/viwm
+      - name: Verify real Fcitx5 and Mozc Japanese input
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 3
+        run: |
+          sudo apt-get install -y fcitx5 fcitx5-mozc dbus-x11 wayland-utils
+          cargo +stable build --features test-privacy-shield
+          bash tests/nested-ime.sh ./target/debug/viwm
       - name: Check the Linux idle sampler
         run: python3 tests/sample-idle.py -v
       - if: github.ref == 'refs/heads/main'

@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+set -euo pipefail
+binary=$(realpath "${1:-target/debug/viwm}")
+tests=$(realpath "$(dirname "$0")")
+dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' bash -s -- "$binary" "$tests" <<'INNER'
+set -euo pipefail
+unset WAYLAND_DISPLAY WAYLAND_SOCKET GTK_IM_MODULE QT_IM_MODULE XMODIFIERS
+export LC_ALL=C.UTF-8 LIBGL_ALWAYS_SOFTWARE=1 VIWM_TEST_SESSION_LOCK=1
+export XDG_RUNTIME_DIR
+XDG_RUNTIME_DIR=$(mktemp -d)
+d=$XDG_RUNTIME_DIR
+export XDG_CONFIG_HOME=$d/config XDG_DATA_HOME=$d/data XDG_CACHE_HOME=$d/cache XDG_STATE_HOME=$d/state
+mkdir -p "$XDG_CONFIG_HOME/fcitx5"
+cat >"$XDG_CONFIG_HOME/fcitx5/profile" <<'PROFILE'
+[Groups/0]
+Name=Default
+Default Layout=us
+DefaultIM=mozc
+
+[Groups/0/Items/0]
+Name=keyboard-us
+Layout=
+
+[Groups/0/Items/1]
+Name=mozc
+Layout=
+
+[GroupOrder]
+0=Default
+PROFILE
+pid= locker=
+cleanup() {
+    local result=$?
+    for child in "$locker" "$pid"; do
+        [[ -z $child ]] || kill "$child" 2>/dev/null || :
+        [[ -z $child ]] || wait "$child" 2>/dev/null || :
+    done
+    if [[ -r $d/client.pid ]]; then kill "$(cat "$d/client.pid")" 2>/dev/null || :; fi
+    if (( result != 0 )); then
+        for output in "$d/first" "$d/second"; do
+            [[ ! -f $output ]] || { printf 'Terminal output %s (bytes):\n' "$output" >&2; od -An -tx1 "$output" >&2; }
+        done
+        tail -n 150 "$d/"*.log >&2 || :
+    fi
+    rm -rf -- "$d"
+}
+trap cleanup EXIT
+cat >"$d/ime" <<'IME'
+#!/bin/sh
+export WAYLAND_DEBUG=client
+exec fcitx5 >"$XDG_RUNTIME_DIR/ime.log" 2>&1
+IME
+cat >"$d/client" <<'CLIENT'
+#!/bin/sh
+printf '%s\n' "$WAYLAND_DISPLAY" >"$XDG_RUNTIME_DIR/socket"
+echo "$$" >"$XDG_RUNTIME_DIR/client.pid"
+export WAYLAND_DEBUG=client
+exec foot -c /dev/null -e sh -c '
+    IFS= read -r first
+    printf "%s\n" "$first" >"$XDG_RUNTIME_DIR/first"
+    IFS= read -r second
+    printf "%s\n" "$second" >"$XDG_RUNTIME_DIR/second"
+    exec sleep 300
+' >"$XDG_RUNTIME_DIR/foot.log" 2>&1
+CLIENT
+chmod +x "$d/ime" "$d/client"
+"$1" --ime "$d/ime" -c "$d/client" >"$d/wm.log" 2>&1 &
+pid=$!
+wait_for() {
+    local attempt
+    for ((attempt=0; attempt<160; ++attempt)); do
+        if "$@"; then return 0; fi
+        kill -0 "$pid" 2>/dev/null || break
+        sleep .1
+    done
+    printf 'Timed out waiting for: %s\n' "$*" >&2
+    return 1
+}
+host_ready() {
+    local ids
+    ids=$(xdotool search --onlyvisible --pid "$pid" 2>/dev/null) || return 1
+    host=${ids%%$'\n'*}
+    [[ -n $host ]]
+}
+wait_for host_ready
+xdotool windowfocus --sync "$host"
+wait_for test -s "$d/socket"
+export WAYLAND_DISPLAY
+WAYLAND_DISPLAY=$(cat "$d/socket")
+wait_for grep -Eq 'zwp_input_method_keyboard_grab_v2#[0-9]+\.keymap' "$d/ime.log"
+# The public display must expose only the normal text-input global.
+wayland-info >"$d/globals.log" 2>&1
+grep -Fq 'zwp_text_input_manager_v3' "$d/globals.log"
+if grep -Eq 'zwp_input_method_manager_v2|zwp_virtual_keyboard_manager_v1' "$d/globals.log"; then
+    echo 'Ordinary client saw a privileged IME global.' >&2
+    exit 1
+fi
+# Test ASCII passthrough via the virtual keyboard, then actual Mozc conversion.
+fcitx5-remote -c
+xdotool type --delay 80 ascii
+xdotool key Return
+wait_for grep -qx ascii "$d/first"
+fcitx5-remote -s mozc
+fcitx5-remote -o
+xdotool type --delay 100 nihon
+xdotool key space
+wait_for grep -Eq 'zwp_input_method_v2#[0-9]+\.set_preedit_string' "$d/ime.log"
+xdotool key Return
+wait_for grep -Eq 'zwp_input_method_v2#[0-9]+\.commit_string.*日本' "$d/ime.log"
+xdotool key Return
+wait_for grep -qx 日本 "$d/second"
+grep -Fq 'get_input_popup_surface' "$d/ime.log"
+printf 'Real Fcitx5/Mozc converted Japanese in foot, passed ordinary keys, and used the private IME globals.\n'
+# A real lock surface must receive the physical probe without the IME seeing
+# it. Do not send a password or attempt PAM authentication.
+WAYLAND_DEBUG=client swaylock --config /dev/null --color 224466 >"$d/lock.log" 2>&1 &
+locker=$!
+wait_for python3 "$2/toolbar-pixels.py" "$host" corner 224466
+count() { grep -Ec 'zwp_input_method_keyboard_grab_v2#[0-9]+\.key\(' "$d/ime.log" || :; }
+before=$(count)
+xdotool key z
+wait_for grep -Eq 'wl_keyboard#[0-9]+\.key\([^,]+, [^,]+, 44, 1\)' "$d/lock.log"
+sleep .2
+if [[ $(count) != "$before" ]]; then
+    echo 'IME received a key from the locked session.' >&2
+    exit 1
+fi
+printf 'A real lock surface received the key while the IME received no key event.\n'
+INNER

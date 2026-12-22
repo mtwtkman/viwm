@@ -134,6 +134,7 @@ impl ViWm {
         if keyboard.current_focus() != focus {
             keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
         }
+        self.isolate_ime_from_lock();
     }
 
     pub(crate) fn lock_key(
@@ -151,11 +152,17 @@ impl ViWm {
         else {
             return;
         };
-        let Some(surface) = lock.surface.as_ref().filter(|s| s.alive()) else {
+        let Some(surface) = lock
+            .surface
+            .as_ref()
+            .filter(|s| s.alive())
+            .map(|s| s.wl_surface().clone())
+        else {
             return;
         };
+        self.isolate_ime_from_lock();
         let keyboard = self.seat.get_keyboard().unwrap();
-        if keyboard.current_focus().as_ref() == Some(surface.wl_surface()) {
+        if keyboard.current_focus().as_ref() == Some(&surface) {
             keyboard.input::<(), _>(self, code, key_state, serial, time, |_, _, _| {
                 FilterResult::Forward
             });

@@ -170,6 +170,7 @@ pub(crate) fn run_native(
     startup: Option<&OsStr>,
     retain_clipboard: bool,
     keymap: Option<String>,
+    ime: Option<&OsStr>,
 ) -> RunResult {
     let current_vt = std::fs::read_link("/proc/self/fd/0")
         .ok()
@@ -218,6 +219,7 @@ pub(crate) fn run_native(
         startup,
         retain_clipboard,
         keymap,
+        ime,
     );
     input.suspend();
     result
@@ -234,6 +236,7 @@ fn run_session(
     startup: Option<&OsStr>,
     retain_clipboard: bool,
     keymap: Option<String>,
+    ime: Option<&OsStr>,
 ) -> RunResult {
     let mut event_loop = EventLoop::<ViWm>::try_new()?;
     let display = Display::new()?;
@@ -307,6 +310,7 @@ fn run_session(
     if mode.enables_session_lock() {
         eprintln!("Native session: swaylock support enabled; no automatic lock or suspend is configured by viwm.");
     }
+    crate::startup::run_ime(&mut state, ime)?;
     let mut child = Some(spawn_client(command, &state)?);
     crate::startup::run(&state, startup);
     if mode == NativeMode::Session {
