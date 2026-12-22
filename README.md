@@ -22,6 +22,10 @@ to the opposite edge of the current tab, preferring the same row or column;
 swaps and resizing do not wrap. Reversing direction across a shared boundary
 prefers the window that had focus before the move, if it is equally near. **Escape**
 cancels the chord; an unrelated key is handled in the current mode as usual.
+Press **Super+:** from Insert (on US keyboards, Super+Shift+;) to open the
+command line directly; Escape cancels it and Enter executes it, returning to
+Insert without a separate mode switch. Plain **:** in Normal still returns
+to Normal after a canceled command.
 In Normal mode, type **:q** and press
 **Enter** to ask the focused app to close its window. The toolbar shows the
 command as you type; **Escape** cancels it and **Backspace** edits it. Plain

@@ -144,7 +144,7 @@ command_log=$XDG_RUNTIME_DIR/command.log
 command_calls=$XDG_RUNTIME_DIR/fuzzel.calls
 start_command() {
     : >"$command_log"
-    xdotool key colon
+    xdotool key "${2:-colon}"
     xdotool type "${1:-app}"
     xdotool key Return
     wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$command_log"
@@ -234,8 +234,12 @@ place_size() {
 run_placement() {
     local command=$1 w=$2 h=$3
     rm -f -- "$XDG_RUNTIME_DIR/placed.pid" "$XDG_RUNTIME_DIR/placed.log" "$XDG_RUNTIME_DIR/placed.socket"
-    xdotool key Super_L+Escape
-    start_command "$command"
+    if [[ ${4:-normal} == direct ]]; then
+        start_command "$command" Super_L+Shift_L+semicolon
+    else
+        xdotool key Super_L+Escape
+        start_command "$command"
+    fi
     xdotool type canvas
     xdotool key Return
     wait_for test -s "$XDG_RUNTIME_DIR/placed.socket"
@@ -271,6 +275,27 @@ run_placement sp "$host_width" "$((tile_height - tile_height / 2))"
 run_placement vsp "$((host_width - host_width / 2))" "$tile_height"
 run_placement tab "$host_width" "$tile_height"
 printf ':app, :sp, :vsp, and :tab focused real fuzzel-launched windows in Insert mode; cancel left the layout unchanged.\n'
+
+# From Insert, the command shortcut captures text without a mode switch.
+# Canceling the command line, canceling fuzzel, and successful launch must
+# all allow immediate ordinary client input without pressing i.
+xdotool key Super_L+Shift_L+semicolon q Escape c
+wait_for grep -Fq "utf8: 'c'" "$client"
+if grep -Fq "utf8: 'q'" "$client"; then
+    echo 'Direct command text leaked to the client.' >&2
+    exit 1
+fi
+before_cancel=$(grep -Ec 'wl_keyboard[^]]*\][[:space:]]+enter:' "$client")
+start_command sp Super_L+Shift_L+semicolon
+xdotool key Escape
+wait_for command_reaped
+wait_for enters "$((before_cancel + 1))"
+xdotool key b
+wait_for grep -Fq "utf8: 'b'" "$client"
+wait_for client_is_full
+run_placement sp "$host_width" "$((tile_height - tile_height / 2))" direct
+run_placement vsp "$((host_width - host_width / 2))" "$tile_height" direct
+printf 'Super+: directly opened commands; Escape returned to Insert and explicit splits launched correctly.\n'
 
 if [[ ${VIWM_TEST_PRIVACY_SHIELD:-} == 1 ]]; then
     start_fuzzel

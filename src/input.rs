@@ -196,6 +196,10 @@ fn focus_prefix_action(
     window_direction(raw).map(KeyboardAction::Focus)
 }
 
+fn direct_command_shortcut(modified: Keysym, logo: bool, ctrl: bool, alt: bool) -> bool {
+    logo && !ctrl && !alt && modified.raw() == keysyms::KEY_colon
+}
+
 fn modal_action(
     mode: InputMode,
     symbol: Keysym,
@@ -411,9 +415,23 @@ impl ViWm {
                         state.focus_prefix_started = None;
                         return None;
                     }
+                    if direct_command_shortcut(
+                        key.modified_sym(),
+                        modifiers.logo,
+                        modifiers.ctrl,
+                        modifiers.alt,
+                    ) {
+                        // Command text is an overlay on Insert, so both Escape
+                        // and execution return directly to the client.
+                        state.input_mode = InputMode::Insert;
+                        state.focus_prefix_started = None;
+                        state.modal_sequence = ModalSequence::Command(String::new());
+                        return Some(KeyboardAction::Swallow);
+                    }
                     if state.input_mode == InputMode::Insert
                         && !modifiers.logo
                         && state.focus_prefix_started.is_none()
+                        && state.modal_sequence.command().is_none()
                     {
                         return None;
                     }
@@ -431,10 +449,15 @@ impl ViWm {
                         state.modal_sequence = ModalSequence::Idle;
                         return Some(action);
                     }
-                    if state.input_mode == InputMode::Insert && !modifiers.logo {
+                    if state.input_mode == InputMode::Insert
+                        && !modifiers.logo
+                        && state.modal_sequence.command().is_none()
+                    {
                         return None;
                     }
-                    if state.input_mode == InputMode::Normal {
+                    if state.input_mode == InputMode::Normal
+                        || state.modal_sequence.command().is_some()
+                    {
                         if let Some(action) = state.modal_sequence.handle(
                             symbol,
                             key.modified_sym(),
@@ -933,6 +956,22 @@ mod tests {
             Some(KeyboardAction::LaunchFuzzel(None))
         );
         assert_eq!(key(keysyms::KEY_Return), None);
+    }
+
+    #[test]
+    fn direct_command_requires_super_and_the_modified_colon_symbol() {
+        use super::direct_command_shortcut;
+        let colon = keysyms::KEY_colon.into();
+        assert!(direct_command_shortcut(colon, true, false, false));
+        assert!(!direct_command_shortcut(colon, false, false, false));
+        assert!(!direct_command_shortcut(colon, true, true, false));
+        assert!(!direct_command_shortcut(colon, true, false, true));
+        assert!(!direct_command_shortcut(
+            keysyms::KEY_semicolon.into(),
+            true,
+            false,
+            false
+        ));
     }
 
     #[test]
