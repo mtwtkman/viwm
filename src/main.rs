@@ -1,5 +1,6 @@
 #![allow(irrefutable_let_patterns)]
 
+mod bluetooth;
 mod clipboard;
 mod cursor;
 mod handlers;

@@ -19,9 +19,10 @@ use smithay::{
 };
 
 use crate::{
+    bluetooth::Bluetooth,
     icons::{
-        BATTERY_CHARGING, BATTERY_ICON_SIZE, BATTERY_OUTLINE, NETWORK_OFFLINE, NETWORK_WIFI,
-        NETWORK_WIRED, VOLUME_HIGH, VOLUME_OFF,
+        BATTERY_CHARGING, BATTERY_ICON_SIZE, BATTERY_OUTLINE, BLUETOOTH_OFF, BLUETOOTH_ON,
+        NETWORK_OFFLINE, NETWORK_WIFI, NETWORK_WIRED, VOLUME_HIGH, VOLUME_OFF,
     },
     input::InputMode,
     network::Network,
@@ -36,6 +37,7 @@ const CLOCK_STRIP: i32 = 48;
 const DATE_MIN_WIDTH: i32 = CLOCK_MIN_WIDTH + CLOCK_STRIP;
 const BATTERY_STRIP: i32 = 72;
 const NETWORK_STRIP: i32 = 24;
+const BLUETOOTH_STRIP: i32 = 24;
 const VOLUME_STRIP: i32 = 72;
 const BATTERY_MIN_WIDTH: i32 = DATE_MIN_WIDTH + BATTERY_STRIP;
 
@@ -112,6 +114,7 @@ struct Status {
     tabs: usize,
     has_battery: bool,
     has_network: bool,
+    has_bluetooth: bool,
     has_volume: bool,
 }
 
@@ -126,6 +129,11 @@ impl Status {
                 + if self.has_battery { BATTERY_STRIP } else { 0 }
                 + if self.has_network { NETWORK_STRIP } else { 0 }
                 + if self.has_volume { VOLUME_STRIP } else { 0 }
+                + if self.has_bluetooth {
+                    BLUETOOTH_STRIP
+                } else {
+                    0
+                }
         }
     }
 
@@ -173,6 +181,7 @@ impl Status {
         battery: Option<Battery>,
         network: Option<Network>,
         volume: Option<Volume>,
+        bluetooth: Option<Bluetooth>,
     ) -> Rectangle<i32, smithay::utils::Buffer> {
         let strip = self.right_rail();
         let start = self.width - strip;
@@ -198,7 +207,20 @@ impl Status {
                 &volume.label(),
             );
         }
-        let network_start = start + if volume.is_some() { VOLUME_STRIP } else { 0 };
+        let bluetooth_start = start + if volume.is_some() { VOLUME_STRIP } else { 0 };
+        if let Some(bluetooth) = bluetooth {
+            let mask = match bluetooth {
+                Bluetooth::Unblocked => &BLUETOOTH_ON,
+                Bluetooth::Blocked => &BLUETOOTH_OFF,
+            };
+            self.paint_icon(pixels, bluetooth_start as usize + 2, mask);
+        }
+        let network_start = bluetooth_start
+            + if bluetooth.is_some() {
+                BLUETOOTH_STRIP
+            } else {
+                0
+            };
         let battery_start = network_start + if network.is_some() { NETWORK_STRIP } else { 0 };
         if let Some(network) = network {
             let mask = match network {
@@ -273,6 +295,7 @@ pub(crate) struct Toolbar {
     battery: Option<Battery>,
     network: Option<Network>,
     volume: Option<Volume>,
+    bluetooth: Option<Bluetooth>,
     clock_deadline: Option<Instant>,
 }
 
@@ -337,6 +360,15 @@ impl Toolbar {
         } else {
             None
         };
+        let bluetooth_min_width = volume_min_width - VOLUME_STRIP
+            + BLUETOOTH_STRIP
+            + if volume.is_some() { VOLUME_STRIP } else { 0 };
+        let bluetooth = if width >= bluetooth_min_width {
+            state.bluetooth
+        } else {
+            None
+        };
+        let bluetooth_changed = bluetooth != self.bluetooth;
         let volume_changed = volume != self.volume;
         let battery_changed = battery != self.battery;
         let network_changed = network != self.network;
@@ -347,6 +379,7 @@ impl Toolbar {
             tabs: state.tabs.len(),
             has_battery: battery.is_some(),
             has_network: network.is_some(),
+            has_bluetooth: bluetooth.is_some(),
             has_volume: volume.is_some(),
         };
         let clock_changed = self.refresh_clock(width);
@@ -376,6 +409,7 @@ impl Toolbar {
             || battery_changed
             || network_changed
             || volume_changed
+            || bluetooth_changed
         {
             let mut context = buffer.render();
             if self.status.is_some_and(|old| old.width != width) {
@@ -405,6 +439,7 @@ impl Toolbar {
                             battery,
                             network,
                             volume,
+                            bluetooth,
                         )
                     });
                     Ok(if full_repaint {
@@ -419,6 +454,7 @@ impl Toolbar {
             self.battery = battery;
             self.network = network;
             self.volume = volume;
+            self.bluetooth = bluetooth;
             self.title.clone_from(&state.focused_title);
             self.command = command.map(str::to_owned);
             self.command_error = state.command_error;
@@ -453,6 +489,7 @@ mod tests {
             tabs: 5,
             has_battery: false,
             has_network: false,
+            has_bluetooth: false,
             has_volume: false,
         };
         assert_eq!(status.label("not enough room"), "INSERT   TAB 3/5");
@@ -482,13 +519,14 @@ mod tests {
             tabs: 1,
             has_battery: false,
             has_network: false,
+            has_bluetooth: false,
             has_volume: false,
         };
         let title = "long title that should not overwrite the clock";
         let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
         status.paint(&mut pixels, title, &TEXT);
         let before = pixels.clone();
-        let damage = status.paint_right_rail(&mut pixels, "23:59", "", None, None, None);
+        let damage = status.paint_right_rail(&mut pixels, "23:59", "", None, None, None, None);
         assert_eq!(damage.loc.x, 208);
         assert_eq!(damage.size.w, 48);
         let rail = 208 * 4;
@@ -517,16 +555,32 @@ mod tests {
             tabs: 1,
             has_battery: true,
             has_network: false,
+            has_bluetooth: false,
             has_volume: false,
         };
         let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
         status.paint(&mut pixels, "example", &TEXT);
         let charging = Battery::parse("Battery", "System", "1", "100", "Charging").unwrap();
         let discharging = Battery::parse("Battery", "System", "1", "100", "Discharging").unwrap();
-        let damage =
-            status.paint_right_rail(&mut pixels, "23:59", "12-21", Some(charging), None, None);
+        let damage = status.paint_right_rail(
+            &mut pixels,
+            "23:59",
+            "12-21",
+            Some(charging),
+            None,
+            None,
+            None,
+        );
         let charged_pixels = pixels.clone();
-        status.paint_right_rail(&mut pixels, "23:59", "12-21", Some(discharging), None, None);
+        status.paint_right_rail(
+            &mut pixels,
+            "23:59",
+            "12-21",
+            Some(discharging),
+            None,
+            None,
+            None,
+        );
         assert_eq!(damage.loc.x, 232);
         assert_eq!(damage.size.w, 168);
         let mut changes = 0;
@@ -556,6 +610,7 @@ mod tests {
             tabs: 1,
             has_battery: true,
             has_network: true,
+            has_bluetooth: false,
             has_volume: false,
         };
         let battery = Battery::parse("Battery", "System", "1", "80", "Charging").unwrap();
@@ -568,6 +623,7 @@ mod tests {
             Some(battery),
             Some(Network::Wifi),
             None,
+            None,
         );
         assert_eq!(damage.size.w, 192);
         assert_eq!(damage.loc.x, 232);
@@ -579,6 +635,7 @@ mod tests {
             Some(battery),
             Some(Network::Wired),
             None,
+            None,
         );
         let wired = pixels.clone();
         status.paint_right_rail(
@@ -587,6 +644,7 @@ mod tests {
             "12-21",
             Some(battery),
             Some(Network::Offline),
+            None,
             None,
         );
         assert_ne!(wifi, wired);
@@ -603,6 +661,7 @@ mod tests {
         }
         let no_network = Status {
             has_network: false,
+            has_bluetooth: false,
             has_volume: false,
             ..status
         };
@@ -619,6 +678,7 @@ mod tests {
             tabs: 1,
             has_battery: true,
             has_network: true,
+            has_bluetooth: false,
             has_volume: true,
         };
         let battery = Battery::parse("Battery", "System", "1", "80", "Charging").unwrap();
@@ -631,6 +691,7 @@ mod tests {
             Some(battery),
             Some(Network::Wifi),
             Some(Volume::from_pulse(32768, false)),
+            None,
         );
         assert_eq!(damage.loc.x, 232);
         assert_eq!(damage.size.w, 264);
@@ -642,6 +703,7 @@ mod tests {
             Some(battery),
             Some(Network::Wifi),
             Some(Volume::from_pulse(32768, true)),
+            None,
         );
         assert_ne!(pixels, unmuted);
         for (row, old) in pixels
@@ -662,6 +724,61 @@ mod tests {
     }
 
     #[test]
+    fn bluetooth_radio_icons_change_only_their_pixels_and_absence_releases_space() {
+        use crate::{bluetooth::Bluetooth, volume::Volume};
+        let status = Status {
+            width: 520,
+            mode: InputMode::Insert,
+            active_tab: 0,
+            tabs: 1,
+            has_battery: true,
+            has_network: true,
+            has_volume: true,
+            has_bluetooth: true,
+        };
+        let battery = Battery::parse("Battery", "System", "1", "80", "Charging").unwrap();
+        let mut pixels = vec![0; status.width as usize * HEIGHT as usize * 4];
+        status.paint(&mut pixels, "example", &TEXT);
+        let damage = status.paint_right_rail(
+            &mut pixels,
+            "23:59",
+            "12-21",
+            Some(battery),
+            Some(Network::Wifi),
+            Some(Volume::from_pulse(32768, false)),
+            Some(Bluetooth::Unblocked),
+        );
+        assert_eq!(damage.loc.x, 232);
+        assert_eq!(damage.size.w, 288);
+        let unblocked = pixels.clone();
+        status.paint_right_rail(
+            &mut pixels,
+            "23:59",
+            "12-21",
+            Some(battery),
+            Some(Network::Wifi),
+            Some(Volume::from_pulse(32768, false)),
+            Some(Bluetooth::Blocked),
+        );
+        assert_ne!(pixels, unblocked);
+        for (row, old) in pixels
+            .chunks_exact(520 * 4)
+            .zip(unblocked.chunks_exact(520 * 4))
+        {
+            assert_eq!(&row[..304 * 4], &old[..304 * 4]);
+            assert_eq!(&row[328 * 4..], &old[328 * 4..]);
+        }
+        assert_eq!(
+            Status {
+                has_bluetooth: false,
+                ..status
+            }
+            .right_rail(),
+            264
+        );
+    }
+
+    #[test]
     fn titles_are_single_line_and_truncated_after_the_tab_status() {
         assert_eq!(display_title("  shell\n\t日\u{001b}a  "), "shell  ? a");
         let status = Status {
@@ -671,6 +788,7 @@ mod tests {
             tabs: 1,
             has_battery: false,
             has_network: false,
+            has_bluetooth: false,
             has_volume: false,
         };
         assert_eq!(status.label("wev"), "NORMAL   TAB 1/1 | wev");
