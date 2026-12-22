@@ -78,6 +78,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::env::var_os("VIWM_TEST_PRIVACY_SHIELD").is_some_and(|value| value == "1");
     }
 
+    #[cfg(feature = "test-privacy-shield")]
+    if std::env::var_os("VIWM_TEST_AUDIO_KEYS").is_some_and(|value| value == "1") {
+        volume::watch(&event_loop.handle(), &mut state)?;
+    }
     crate::winit::init_winit(&mut event_loop, &mut state)?;
     #[cfg(feature = "test-privacy-shield")]
     if std::env::var_os("VIWM_TEST_SESSION_LOCK").is_some_and(|value| value == "1") {

@@ -59,6 +59,8 @@ jobs:
         run: |
           sudo apt-get install -y pulseaudio pulseaudio-utils
           cargo +stable test volume::tests::monitor_tracks_default_sink_and_server_restart -- --ignored --nocapture
+          cargo +stable build --features test-privacy-shield
+          bash tests/nested-volume.sh ./target/debug/viwm
       - name: Check the Linux idle sampler
         run: python3 tests/sample-idle.py -v
       - if: github.ref == 'refs/heads/main'
