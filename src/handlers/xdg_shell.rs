@@ -694,23 +694,6 @@ impl ViWm {
         false
     }
 
-    pub(crate) fn resize_focused_tile(&mut self, direction: Direction, time: u32) {
-        if self.tab().fullscreen.is_some() {
-            return;
-        }
-        let Some(bounds) = self.tile_bounds() else {
-            return;
-        };
-        let placed = self.tab().layout.placements(bounds);
-        let Some(focused) = self.focused_tile(&placed) else {
-            return;
-        };
-        if self.tab_mut().layout.resize(focused, direction) {
-            self.retile();
-            self.refresh_pointer(time);
-        }
-    }
-
     pub(crate) fn resize_focused_size(&mut self, axis: Axis, grow: bool, time: u32) {
         if self.tab().fullscreen.is_some() {
             return;

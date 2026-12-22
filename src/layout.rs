@@ -318,38 +318,12 @@ impl<T: Clone + PartialEq> Layout<T> {
         *self = std::mem::replace(self, Self::Empty).without(item);
     }
 
-    pub(crate) fn resize(&mut self, item: &T, direction: Direction) -> bool {
-        let (axis, positive) = match direction {
-            Direction::Left => (Axis::X, false),
-            Direction::Right => (Axis::X, true),
-            Direction::Up => (Axis::Y, false),
-            Direction::Down => (Axis::Y, true),
-        };
-        // Prefer the tile's boundary in the requested direction. At an
-        // output edge, move the opposite boundary in the same direction.
-        let delta = if positive { 5 } else { -5 };
-        self.resize_boundary(item, axis, positive, delta)
-            .or_else(|| self.resize_boundary(item, axis, !positive, delta))
-            .unwrap_or(false)
-    }
-
     /// Grow/shrink the focused tile using the nearest divider on this axis.
     pub(crate) fn resize_size(&mut self, item: &T, axis: Axis, grow: bool) -> bool {
-        let Some(Some((ratio, in_first))) = self.boundary_on_path(item, axis, None) else {
+        let Some(Some((ratio, in_first))) = self.boundary_on_path(item, axis) else {
             return false;
         };
         ratio.nudge(if grow == in_first { 5 } else { -5 })
-    }
-
-    fn resize_boundary(
-        &mut self,
-        item: &T,
-        axis: Axis,
-        first_side: bool,
-        delta: i32,
-    ) -> Option<bool> {
-        let (ratio, _) = self.boundary_on_path(item, axis, Some(first_side))??;
-        Some(ratio.nudge(delta))
     }
 
     // Outer Option: the tile is in this subtree. Inner Option: its nearest
@@ -358,7 +332,6 @@ impl<T: Clone + PartialEq> Layout<T> {
         &mut self,
         item: &T,
         wanted_axis: Axis,
-        first_side: Option<bool>,
     ) -> Option<Option<(&mut SplitRatio, bool)>> {
         match self {
             Self::Leaf(tile) if tile == item => Some(None),
@@ -369,18 +342,12 @@ impl<T: Clone + PartialEq> Layout<T> {
                 second,
             } => {
                 let (divider, in_first) =
-                    if let Some(found) = first.boundary_on_path(item, wanted_axis, first_side) {
+                    if let Some(found) = first.boundary_on_path(item, wanted_axis) {
                         (found, true)
                     } else {
-                        (
-                            second.boundary_on_path(item, wanted_axis, first_side)?,
-                            false,
-                        )
+                        (second.boundary_on_path(item, wanted_axis)?, false)
                     };
-                Some(divider.or_else(|| {
-                    (*axis == wanted_axis && first_side.is_none_or(|side| side == in_first))
-                        .then_some((first_ratio, in_first))
-                }))
+                Some(divider.or_else(|| (*axis == wanted_axis).then_some((first_ratio, in_first))))
             }
             _ => None,
         }
@@ -486,7 +453,7 @@ impl<T: Clone + PartialEq> Layout<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Layout, TileRect};
+    use super::{Axis, Layout, TileRect};
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> TileRect {
         TileRect::new((x, y).into(), (w, h).into())
@@ -542,53 +509,49 @@ mod tests {
     }
 
     #[test]
-    fn resize_prefers_the_boundary_in_that_direction_and_keeps_ratios_on_reflow() {
-        use super::{Axis, Direction};
+    fn size_resize_uses_the_nearest_divider_and_preserves_ratios_on_reflow() {
         let mut layout = Layout::Empty;
         let bounds = rect(0, 0, 200, 80);
         layout.insert(1, None, bounds, None);
         layout.insert(2, Some(&1), bounds, Some(Axis::X));
         layout.insert(3, Some(&1), bounds, Some(Axis::X));
-        // Tile 3's right boundary is the root, not its immediate split.
-        assert!(layout.resize(&3, Direction::Right));
+        assert!(layout.resize_size(&3, Axis::X, true));
         assert_eq!(
             layout.placements(bounds),
             vec![
-                (1, rect(0, 0, 55, 80)),
-                (3, rect(55, 0, 55, 80)),
-                (2, rect(110, 0, 90, 80)),
+                (1, rect(0, 0, 45, 80)),
+                (3, rect(45, 0, 55, 80)),
+                (2, rect(100, 0, 100, 80))
             ]
         );
-        assert!(layout.resize(&3, Direction::Left));
         assert_eq!(
             layout.placements(rect(0, 0, 400, 80)),
             vec![
-                (1, rect(0, 0, 99, 80)),
-                (3, rect(99, 0, 121, 80)),
-                (2, rect(220, 0, 180, 80)),
+                (1, rect(0, 0, 90, 80)),
+                (3, rect(90, 0, 110, 80)),
+                (2, rect(200, 0, 200, 80))
             ]
         );
-        assert!(!layout.resize(&3, Direction::Up));
-        assert!(!layout.resize(&99, Direction::Right));
+        assert!(!layout.resize_size(&3, Axis::Y, true));
+        assert!(!layout.resize_size(&99, Axis::X, true));
     }
 
     #[test]
-    fn resize_clamps_the_divider_and_uses_the_opposite_edge_when_needed() {
-        use super::{Axis, Direction};
+    fn shrinking_clamps_the_focused_tile_at_the_manual_limit() {
         let mut layout = Layout::Empty;
         let bounds = rect(0, 0, 100, 100);
         layout.insert(1, None, bounds, None);
-        assert!(!layout.resize(&1, Direction::Down));
+        assert!(!layout.resize_size(&1, Axis::Y, false));
         layout.insert(2, Some(&1), bounds, Some(Axis::Y));
         for _ in 0..6 {
-            assert!(layout.resize(&2, Direction::Down));
+            assert!(layout.resize_size(&2, Axis::Y, false));
         }
-        assert!(!layout.resize(&2, Direction::Down));
+        assert!(!layout.resize_size(&2, Axis::Y, false));
         assert_eq!(
             layout.placements(bounds),
-            vec![(1, rect(0, 0, 100, 80)), (2, rect(0, 80, 100, 20)),]
+            vec![(1, rect(0, 0, 100, 80)), (2, rect(0, 80, 100, 20))]
         );
-        assert!(layout.resize(&2, Direction::Up));
+        assert!(layout.resize_size(&2, Axis::Y, true));
         assert_eq!(layout.placements(bounds)[1], (2, rect(0, 75, 100, 25)));
     }
 

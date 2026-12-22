@@ -40,9 +40,6 @@ the active tab restores tiling. The focused app may also request fullscreen.
 The toolbar hides in fullscreen, except while entering a command.
 **Shift+h/j/k/l** swaps the focused window with the neighbor in that direction,
 keeping focus on the moved window.
-**Ctrl+h/j/k/l** moves the focused tile's divider left/down/up/right by five
-percentage points. It uses the opposite divider if there is none on that side.
-Each side retains at least 20% of that split; focus stays on the same window.
 **t** opens a new tab page, **gt / gT** cycle forward/back (also **Tab / Shift+Tab**), and
 **Shift+t** closes the current page only if it is empty. Each page keeps its
 own layout, next split direction and remembered focus. **Ctrl+Tab** and
@@ -57,12 +54,13 @@ side-by-side split and **s** a top/bottom split for the next window opened.
 The override is consumed by the next actual split; press **Escape** in Normal
 mode to cancel it. Without an override, the longer axis is used. Normal-mode
 keys are not typed into the client. This nested test does not exercise native DRM.
-Use **Super+w**, then **+/-** to grow/shrink the focused tile's height, or
-**> / <** for width. Each step moves the nearest divider on that axis by five
-percentage points of its parent region. **Super+w**, then **=**, equalizes the
+In Normal, use **+/-** to grow/shrink the focused tile's height, or
+**> / <** for width. Repeat the key without reentering a prefix. Each press
+moves the nearest divider on that axis by five percentage points of its parent
+region, with the existing manual resize limits and unchanged focus.
+**Super+w**, then **=**, equalizes the
 active tab's parallel rows/columns while preserving split topology and focus.
 Equalization is explicit; adding/removing a tile still splits/reflows locally.
-
 
 For an automated nested input check without a physical desktop, install
 `Xvfb`, `xauth`, `xdotool`, `wev`, `foot`, `swayidle` plus the X11 xkbcommon runtime and Mesa software GL, then run:

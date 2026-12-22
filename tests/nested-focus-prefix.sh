@@ -94,7 +94,7 @@ xdotool key Super_L+Escape h i f
 wait_for grep -Fq "utf8: 'f'" "$right"
 printf 'Both Normal and Super+w focus wrap across the tab edge without moving tiles.\n'
 
-# Resize the right tile from Insert, then restore the equal-width pair.
+# Resize the right tile in Normal, then restore the equal-width pair.
 tile_width() {
     sed -nE 's/.*xdg_toplevel[^]]*\] configure: width: ([0-9]+);.*/\1/p' "$1" | tail -n1
 }
@@ -104,15 +104,15 @@ tile_height() {
 base_width=$(tile_width "$right")
 width_grew() { [[ $(tile_width "$right") -gt $base_width ]]; }
 width_restored() { [[ $(tile_width "$right") -eq $base_width ]]; }
-xdotool key Super_L+w Shift_L+period
+xdotool key Super_L+Escape Shift_L+period
 wait_for width_grew
-xdotool key Super_L+w Shift_L+comma
+xdotool key Shift_L+comma
 wait_for width_restored
-xdotool key Super_L+w Shift_L+period
+xdotool key Shift_L+period
 wait_for width_grew
 xdotool key Super_L+w equal
 wait_for width_restored
-xdotool key o
+xdotool key i o
 wait_for grep -Fq "utf8: 'o'" "$right"
 
 # Reproduce one full-height tile at left and three stacked tiles at right.
@@ -146,9 +146,9 @@ printf 'Asymmetric layout: returning across a shared edge restored the previous 
 base_height=$(tile_height "$fourth_log")
 height_grew() { [[ $(tile_height "$fourth_log") -gt $base_height ]]; }
 height_restored() { [[ $(tile_height "$fourth_log") -eq $base_height ]]; }
-xdotool key Super_L+w Shift_L+equal
+xdotool key Super_L+Escape Shift_L+equal
 wait_for height_grew
-xdotool key Super_L+w minus
+xdotool key minus
 wait_for height_restored
 xdotool key Super_L+w equal
 equal_right_heights() {
@@ -161,8 +161,12 @@ equal_right_heights() {
         [[ $(tile_width "$right") -eq $base_width ]]
 }
 wait_for equal_right_heights
-xdotool key z
+xdotool key i z
 wait_for grep -Fq "utf8: 'z'" "$fourth_log"
-printf 'Super+w resized width and height and equalized the three parallel tiles while preserving focus.\n'
+xdotool key Super_L+w Shift_L+period minus
+wait_for grep -Fq "utf8: '>'" "$fourth_log"
+wait_for grep -Fq "utf8: '-'" "$fourth_log"
+equal_right_heights
+printf 'Normal resized width and height; Super+w equalized the three parallel tiles while preserving focus.\n'
 
 INNER
