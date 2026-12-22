@@ -21,6 +21,7 @@ use smithay::{
     utils::{Logical, Point, Serial},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
+        idle_inhibit::IdleInhibitManagerState,
         idle_notify::IdleNotifierState,
         output::OutputManagerState,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
@@ -81,6 +82,8 @@ pub struct ViWm {
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<ViWm>,
     pub(crate) idle_notifier: IdleNotifierState<Self>,
+    pub(crate) idle_inhibitors: HashMap<WlSurface, usize>,
+    pub(crate) idle_output_active: bool,
     pub data_device_state: DataDeviceState,
     pub(crate) primary_selection_state: PrimarySelectionState,
     pub popups: PopupManager,
@@ -132,6 +135,7 @@ impl ViWm {
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
         let mut seat_state = SeatState::new();
         let idle_notifier = IdleNotifierState::new(&dh, event_loop.handle());
+        IdleInhibitManagerState::new::<Self>(&dh);
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
         let popups = PopupManager::default();
@@ -199,6 +203,8 @@ impl ViWm {
             output_manager_state,
             seat_state,
             idle_notifier,
+            idle_inhibitors: HashMap::new(),
+            idle_output_active: true,
             data_device_state,
             primary_selection_state,
             popups,
@@ -261,6 +267,7 @@ impl ViWm {
                     }
                     state.prune_launch_routes();
                     state.advance_clipboard();
+                    state.refresh_idle_inhibition();
                     Ok(PostAction::Continue)
                 },
             )

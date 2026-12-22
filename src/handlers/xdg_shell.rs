@@ -884,6 +884,7 @@ impl ViWm {
                 top.send_pending_configure();
             }
         }
+        self.refresh_idle_inhibition();
     }
 
     fn unconstrain_popup(&self, popup: &PopupSurface) {

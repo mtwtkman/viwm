@@ -45,6 +45,7 @@ jobs:
           bash tests/nested-lock.sh ./target/debug/viwm
           bash tests/nested-lock.sh ./target/debug/viwm idle
           bash tests/nested-lock.sh ./target/debug/viwm suspend
+          bash tests/nested-idle-inhibit.sh ./target/debug/viwm
           bash tests/nested-popup.sh ./target/debug/viwm
           bash tests/nested-cursor.sh ./target/debug/viwm
           bash tests/nested-primary.sh ./target/debug/viwm
