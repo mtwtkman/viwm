@@ -142,6 +142,16 @@ with fullscreen, unmapping it, or switching away from the native VT releases
 the inhibition; it can become active again when visible. The app must request
 inhibition itself. Manual lock and suspend commands remain independent.
 
+## Toolbar hover details
+
+Hover a visible status icon to temporarily replace the focused-window title
+with its text details. RAM shows used/total MiB; load shows the one-, five-
+and fifteen-minute averages; temperature, volume, radio, network and battery
+show the meaning of their current status. Moving away restores the title.
+Commands and error messages take precedence, and clock hover still reveals
+the date in its usual position. Hover uses already collected data without
+extra polling, subprocesses, a separate popup or a layout change.
+
 ## Resource status
 
 The native toolbar shows used RAM (MemTotal minus MemAvailable, as a

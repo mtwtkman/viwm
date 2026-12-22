@@ -62,6 +62,20 @@ wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+enter:' "$XDG_RUNTIME_DIR/clien
 audio_client_ready() { pactl list clients | grep -Fq 'application.name = "viwm-volume"'; }
 wait_for audio_client_ready
 sleep .2
+# Actual nested pointer motion over the volume strip must temporarily replace
+# the window title and leaving it must restore exactly the original pixels.
+width=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^WIDTH=//p')
+title_hash() { python3 tests/toolbar-pixels.py "$host" 202B43 title; }
+xdotool mousemove --window "$host" 400 100
+wait_for title_hash >/dev/null
+baseline=$(title_hash)
+hover_changed() { local observed; observed=$(title_hash) && [[ $observed != "$baseline" ]]; }
+hover_restored() { local observed; observed=$(title_hash) && [[ $observed == "$baseline" ]]; }
+# In the nested audio fixture only the volume strip precedes date and time.
+xdotool mousemove --window "$host" "$((width - 168 + 8))" 10
+wait_for hover_changed
+xdotool mousemove --window "$host" 400 100
+wait_for hover_restored
 volume_is() { pactl get-sink-volume viwm_test | grep -Eq "/[[:space:]]+$1%[[:space:]]+/"; }
 mute_is() { pactl get-sink-mute viwm_test | grep -Fq "Mute: $1"; }
 # Input mode, Normal mode, and repeated presses through the real input path.

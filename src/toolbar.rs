@@ -64,10 +64,77 @@ fn fit_resources(value: Resources, mut available: i32) -> Resources {
             false
         }
     };
+    let memory_percent = value.memory_percent.filter(|_| take(true));
+    let load_hundredths = value.load_hundredths.filter(|_| take(true));
     Resources {
-        memory_percent: value.memory_percent.filter(|_| take(true)),
-        load_hundredths: value.load_hundredths.filter(|_| take(true)),
+        memory_percent,
+        memory_mib: memory_percent.and(value.memory_mib),
+        load_hundredths,
+        load_5_15: load_hundredths.and(value.load_5_15),
         temperature_c: value.temperature_c.filter(|_| take(true)),
+    }
+}
+
+fn resource_display_changed(value: Resources, previous: Resources) -> bool {
+    value.memory_percent != previous.memory_percent
+        || value.load_hundredths != previous.load_hundredths
+        || value.temperature_c != previous.temperature_c
+}
+
+fn load_label(load: u32) -> String {
+    if load >= 100_000 {
+        "999+".into()
+    } else {
+        format!("{}.{:02}", load / 100, load % 100)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HoverDetail {
+    Memory(u8, Option<(u64, u64)>),
+    Load(u32, Option<(u32, u32)>),
+    Temperature(i16),
+    Volume(Volume),
+    Bluetooth(Bluetooth),
+    Network(Network),
+    Battery(Battery),
+}
+
+impl HoverDetail {
+    fn label(self) -> String {
+        match self {
+            Self::Memory(percent, Some((used, total))) => {
+                format!("RAM {used}/{total} MiB ({percent}%)")
+            }
+            Self::Memory(percent, None) => format!("RAM used {percent}%"),
+            Self::Load(one, Some((five, fifteen))) => format!(
+                "Load 1/5/15m: {} / {} / {}",
+                load_label(one),
+                load_label(five),
+                load_label(fifteen)
+            ),
+            Self::Load(one, None) => format!("Load 1m: {}", load_label(one)),
+            Self::Temperature(temp) => format!("CPU sensor: {temp} C"),
+            Self::Volume(volume) => format!(
+                "Output volume {}{}",
+                volume.label(),
+                if volume.is_muted() { " (muted)" } else { "" }
+            ),
+            Self::Bluetooth(Bluetooth::Unblocked) => "Bluetooth radio unblocked".into(),
+            Self::Bluetooth(Bluetooth::Blocked) => "Bluetooth radio blocked".into(),
+            Self::Network(Network::Wifi) => "Wi-Fi link active".into(),
+            Self::Network(Network::Wired) => "Wired link active".into(),
+            Self::Network(Network::Offline) => "Network link disconnected".into(),
+            Self::Battery(battery) => format!(
+                "Battery {}% ({})",
+                battery.percent(),
+                if battery.is_charging() {
+                    "charging"
+                } else {
+                    "not charging"
+                }
+            ),
+        }
     }
 }
 
@@ -169,6 +236,54 @@ impl Status {
         }
     }
 
+    fn hovered(
+        self,
+        x: f64,
+        y: f64,
+        resources: Resources,
+        volume: Option<Volume>,
+        bluetooth: Option<Bluetooth>,
+        network: Option<Network>,
+        battery: Option<Battery>,
+    ) -> Option<HoverDetail> {
+        if !(0.0..HEIGHT as f64).contains(&y) || self.width < DATE_MIN_WIDTH {
+            return None;
+        }
+        let mut start = self.width - self.right_rail();
+        let slots = [
+            (
+                resources
+                    .memory_percent
+                    .map(|v| HoverDetail::Memory(v, resources.memory_mib)),
+                RESOURCE_STRIP,
+            ),
+            (
+                resources
+                    .load_hundredths
+                    .map(|v| HoverDetail::Load(v, resources.load_5_15)),
+                RESOURCE_STRIP,
+            ),
+            (
+                resources.temperature_c.map(HoverDetail::Temperature),
+                RESOURCE_STRIP,
+            ),
+            (volume.map(HoverDetail::Volume), VOLUME_STRIP),
+            (bluetooth.map(HoverDetail::Bluetooth), BLUETOOTH_STRIP),
+            (network.map(HoverDetail::Network), NETWORK_STRIP),
+            (battery.map(HoverDetail::Battery), BATTERY_STRIP),
+        ];
+        for (detail, width) in slots {
+            if let Some(detail) = detail {
+                let end = start + width;
+                if (start as f64..end as f64).contains(&x) {
+                    return Some(detail);
+                }
+                start = end;
+            }
+        }
+        None
+    }
+
     fn label(self, title: &str) -> String {
         let mode = match self.mode {
             InputMode::Insert => "INSERT",
@@ -239,11 +354,7 @@ impl Status {
         }
         if let Some(load) = resources.load_hundredths {
             self.paint_icon(pixels, next as usize, &RESOURCE_LOAD);
-            let label = if load >= 100_000 {
-                "999+".into()
-            } else {
-                format!("{}.{:02}", load / 100, load % 100)
-            };
+            let label = load_label(load);
             self.paint_text(pixels, next as usize + BATTERY_ICON_SIZE + 4, &label);
             next += RESOURCE_STRIP;
         }
@@ -354,6 +465,7 @@ pub(crate) struct Toolbar {
     buffer: Option<MemoryRenderBuffer>,
     clock: Option<(u64, (String, String))>,
     show_date: bool,
+    hover_detail: Option<HoverDetail>,
     battery: Option<Battery>,
     network: Option<Network>,
     volume: Option<Volume>,
@@ -438,7 +550,7 @@ impl Toolbar {
                 0
             };
         let resources = fit_resources(state.resources, width - fixed_minimum);
-        let resources_changed = resources != self.resources;
+        let resources_changed = resource_display_changed(resources, self.resources);
         let bluetooth_changed = bluetooth != self.bluetooth;
         let volume_changed = volume != self.volume;
         let battery_changed = battery != self.battery;
@@ -455,11 +567,23 @@ impl Toolbar {
             has_volume: volume.is_some(),
         };
         let clock_changed = self.refresh_clock(width);
-        let show_date = state.seat.get_pointer().is_some_and(|pointer| {
-            let position = pointer.current_location();
-            date_hovered(width, position.x, position.y)
-        });
+        let pointer = state
+            .seat
+            .get_pointer()
+            .map(|pointer| pointer.current_location());
+        let show_date = pointer.is_some_and(|position| date_hovered(width, position.x, position.y));
         let hover_changed = show_date != self.show_date;
+        let command = state.modal_sequence.command();
+        // Commands and errors always take precedence over contextual help.
+        let hover_detail = if command.is_none() && state.command_error.is_none() {
+            pointer.and_then(|position| {
+                status.hovered(
+                    position.x, position.y, resources, volume, bluetooth, network, battery,
+                )
+            })
+        } else {
+            None
+        };
         let area = Rectangle::from_size((width, HEIGHT).into());
         let buffer = self.buffer.get_or_insert_with(|| {
             MemoryRenderBuffer::new(
@@ -470,11 +594,11 @@ impl Toolbar {
                 Some(vec![area]),
             )
         });
-        let command = state.modal_sequence.command();
         let full_repaint = Some(status) != self.status
             || self.title != state.focused_title
             || self.command.as_deref() != command
-            || self.command_error != state.command_error;
+            || self.command_error != state.command_error
+            || self.hover_detail != hover_detail;
         if full_repaint
             || clock_changed
             || hover_changed
@@ -496,6 +620,8 @@ impl Toolbar {
                             status.paint(pixels, &format!(":{command}"), &TEXT);
                         } else if let Some(error) = state.command_error {
                             status.paint(pixels, error, &ERROR_TEXT);
+                        } else if let Some(detail) = hover_detail {
+                            status.paint(pixels, &detail.label(), &TEXT);
                         } else {
                             status.paint(pixels, &state.focused_title, &TEXT);
                         }
@@ -525,6 +651,7 @@ impl Toolbar {
                 .unwrap();
             self.status = Some(status);
             self.show_date = show_date;
+            self.hover_detail = hover_detail;
             self.battery = battery;
             self.network = network;
             self.volume = volume;
@@ -886,6 +1013,7 @@ mod tests {
             memory_percent: Some(25),
             load_hundredths: Some(123),
             temperature_c: Some(45),
+            ..Resources::default()
         };
         assert_eq!(resource_width(all), 216);
         let partial = fit_resources(all, 144);
@@ -944,6 +1072,71 @@ mod tests {
             }
             .right_rail(),
             168
+        );
+    }
+
+    #[test]
+    fn hover_uses_actual_visible_rail_and_existing_sample_details() {
+        use super::{resource_display_changed, HoverDetail};
+        use crate::{bluetooth::Bluetooth, volume::Volume};
+        let resources = Resources {
+            memory_percent: Some(25),
+            memory_mib: Some((2048, 8192)),
+            load_hundredths: Some(123),
+            load_5_15: Some((234, 345)),
+            temperature_c: None,
+        };
+        let volume = Some(Volume::from_pulse(32768, true));
+        let battery = Battery::parse("Battery", "System", "1", "80", "Charging");
+        let status = Status {
+            width: 736,
+            mode: InputMode::Insert,
+            active_tab: 0,
+            tabs: 1,
+            has_battery: true,
+            has_network: true,
+            has_volume: true,
+            has_bluetooth: true,
+            resource_width: 144,
+        };
+        let hit = |x, y| {
+            status.hovered(
+                x,
+                y,
+                resources,
+                volume,
+                Some(Bluetooth::Blocked),
+                Some(Network::Wifi),
+                battery,
+            )
+        };
+        assert_eq!(status.right_rail(), 432);
+        assert_eq!(hit(303.9, 12.0), None);
+        assert_eq!(hit(304.0, 12.0).unwrap().label(), "RAM 2048/8192 MiB (25%)");
+        assert_eq!(
+            hit(376.0, 12.0).unwrap().label(),
+            "Load 1/5/15m: 1.23 / 2.34 / 3.45"
+        );
+        assert_eq!(
+            hit(448.0, 12.0).unwrap().label(),
+            "Output volume 50% (muted)"
+        );
+        assert_eq!(
+            hit(520.0, 12.0),
+            Some(HoverDetail::Bluetooth(Bluetooth::Blocked))
+        );
+        assert_eq!(hit(544.0, 12.0), Some(HoverDetail::Network(Network::Wifi)));
+        assert_eq!(hit(568.0, 12.0).unwrap().label(), "Battery 80% (charging)");
+        assert_eq!(hit(640.0, 12.0), None); // date/clock has its own existing hover behavior
+        assert_eq!(hit(304.0, 24.0), None);
+        let changed = Resources {
+            memory_mib: Some((2049, 8192)),
+            ..resources
+        };
+        assert!(!resource_display_changed(changed, resources)); // detail-only change should not redraw idle bar
+        assert_ne!(
+            HoverDetail::Memory(25, changed.memory_mib),
+            HoverDetail::Memory(25, resources.memory_mib)
         );
     }
 
