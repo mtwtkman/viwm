@@ -142,6 +142,16 @@ with fullscreen, unmapping it, or switching away from the native VT releases
 the inhibition; it can become active again when visible. The app must request
 inhibition itself. Manual lock and suspend commands remain independent.
 
+## Bluetooth radio status
+
+The native toolbar shows a Bluetooth or Bluetooth-off icon when Linux rfkill
+reports an available Bluetooth radio ([kernel rfkill interface](https://www.kernel.org/doc/html/latest/driver-api/rfkill.html)). An unblocked radio does not imply a
+powered BlueZ controller or a connected device; the icon represents rfkill
+only. If all radios are soft- or hard-blocked, the off icon appears. If no
+Bluetooth radio is available, the widget takes no space. Changes follow
+rfkill uevents, without periodic polling, external programs or new runtime
+dependencies. To check the state on a test machine, use `rfkill list bluetooth`.
+
 ## Optional clipboard retention
 
 Start viwm with **--retain-clipboard** to keep the latest UTF-8 clipboard text

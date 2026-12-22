@@ -261,6 +261,9 @@ fn run_session(
         if let Err(error) = crate::power::watch(&handle, &mut state) {
             eprintln!("Battery status unavailable: {error}");
         }
+        if let Err(error) = crate::bluetooth::watch(&handle, &mut state) {
+            eprintln!("Bluetooth radio status unavailable: {error}");
+        }
         if let Err(error) = crate::network::watch(&handle, &mut state) {
             eprintln!("Network status unavailable: {error}");
         }
