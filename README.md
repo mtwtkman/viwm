@@ -245,6 +245,16 @@ On the ThinkPad X121e running Void Linux, the maintainer confirmed that
 plugging in AC after starting `viwm --native` on battery switches the icon to
 charging without restarting the compositor.
 
+## Network status
+
+Native sessions display embedded Nerd Font icons for an active wired or
+Wi-Fi link, or a disconnected physical adapter. Wired is preferred if both
+are up. Virtual interfaces are ignored and no icon space is reserved when
+there is no known physical adapter or status is unavailable. This is local
+link state, not a default-route, IP-address or Internet-reachability indicator.
+Linux routing-netlink link events trigger coalesced sysfs reads off the
+compositor loop, with no idle timer or network probes.
+
 ## Session startup script
 
 Pass `--startup /path/to/executable-script` in nested mode or with `--native`.

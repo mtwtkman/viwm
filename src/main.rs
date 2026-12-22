@@ -9,6 +9,7 @@ mod input;
 mod launch_route;
 mod layout;
 mod native;
+mod network;
 mod power;
 mod startup;
 mod state;

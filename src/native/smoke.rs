@@ -254,6 +254,9 @@ fn run_session(
         if let Err(error) = crate::power::watch(&handle, &mut state) {
             eprintln!("Battery status unavailable: {error}");
         }
+        if let Err(error) = crate::network::watch(&handle, &mut state) {
+            eprintln!("Network status unavailable: {error}");
+        }
     }
     let mut scanout = Some(Scanout::open(&session, &handle)?);
     scanout.as_ref().unwrap().configure_output(&output);
