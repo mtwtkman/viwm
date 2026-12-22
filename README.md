@@ -57,6 +57,12 @@ side-by-side split and **s** a top/bottom split for the next window opened.
 The override is consumed by the next actual split; press **Escape** in Normal
 mode to cancel it. Without an override, the longer axis is used. Normal-mode
 keys are not typed into the client. This nested test does not exercise native DRM.
+Use **Super+w**, then **+/-** to grow/shrink the focused tile's height, or
+**> / <** for width. Each step moves the nearest divider on that axis by five
+percentage points of its parent region. **Super+w**, then **=**, equalizes the
+active tab's parallel rows/columns while preserving split topology and focus.
+Equalization is explicit; adding/removing a tile still splits/reflows locally.
+
 
 For an automated nested input check without a physical desktop, install
 `Xvfb`, `xauth`, `xdotool`, `wev`, `foot`, `swayidle` plus the X11 xkbcommon runtime and Mesa software GL, then run:

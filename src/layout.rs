@@ -149,10 +149,50 @@ pub(crate) enum Layout<T> {
     Leaf(T),
     Split {
         axis: Axis,
-        first_percent: i32,
+        first_ratio: SplitRatio,
         first: Box<Self>,
         second: Box<Self>,
     },
+}
+
+/// Exact fractions allow three or more parallel tiles to be equalized
+/// without quantizing a third to 33 percent. Manual resizing still steps
+/// by five percentage points of the affected parent split.
+#[derive(Clone, Copy)]
+pub(crate) struct SplitRatio {
+    first: u32,
+    total: u32,
+}
+
+impl SplitRatio {
+    const HALF: Self = Self { first: 1, total: 2 };
+
+    fn cut(self, length: i32) -> i32 {
+        if length > 1 {
+            ((i64::from(length) * i64::from(self.first) / i64::from(self.total)) as i32)
+                .clamp(1, length - 1)
+        } else {
+            0
+        }
+    }
+
+    fn nudge(&mut self, percentage_points: i32) -> bool {
+        const SCALE: i64 = 10_000;
+        let current = ((i64::from(self.first) * SCALE + i64::from(self.total) / 2)
+            / i64::from(self.total)) as i32;
+        // Equalizing a long row can legitimately produce a ratio below 20%.
+        // Preserve it, allowing motion towards (not further away from) the
+        // existing manual resize limits without a sudden snap.
+        let next = (current + percentage_points * 100).clamp(current.min(2000), current.max(8000));
+        if next == current {
+            return false;
+        }
+        *self = Self {
+            first: next as u32,
+            total: SCALE as u32,
+        };
+        true
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,25 +202,18 @@ pub(crate) enum Axis {
 }
 
 impl Axis {
-    fn split(&self, rect: TileRect, first_percent: i32) -> (TileRect, TileRect) {
-        let cut = |length: i32| {
-            if length > 1 {
-                ((i64::from(length) * i64::from(first_percent) / 100) as i32).clamp(1, length - 1)
-            } else {
-                0
-            }
-        };
+    fn split(&self, rect: TileRect, first_ratio: SplitRatio) -> (TileRect, TileRect) {
         let mut first = rect;
         let mut second = rect;
         match self {
             Self::X => {
-                let cut = cut(rect.size.w);
+                let cut = first_ratio.cut(rect.size.w);
                 first.size.w = cut.max(1);
                 second.loc.x += cut;
                 second.size.w -= cut;
             }
             Self::Y => {
-                let cut = cut(rect.size.h);
+                let cut = first_ratio.cut(rect.size.h);
                 first.size.h = cut.max(1);
                 second.loc.y += cut;
                 second.size.h -= cut;
@@ -262,7 +295,7 @@ impl<T: Clone + PartialEq> Layout<T> {
                 });
                 *self = Self::Split {
                     axis,
-                    first_percent: 50,
+                    first_ratio: SplitRatio::HALF,
                     first: Box::new(Self::Leaf(current.clone())),
                     second: Box::new(Self::Leaf(item.clone())),
                 };
@@ -270,11 +303,11 @@ impl<T: Clone + PartialEq> Layout<T> {
             }
             Self::Split {
                 axis: branch_axis,
-                first_percent,
+                first_ratio,
                 first,
                 second,
             } => {
-                let (a, b) = branch_axis.split(bounds, *first_percent);
+                let (a, b) = branch_axis.split(bounds, *first_ratio);
                 first.split_leaf(target, item, a, axis) || second.split_leaf(target, item, b, axis)
             }
             _ => false,
@@ -300,6 +333,14 @@ impl<T: Clone + PartialEq> Layout<T> {
             .unwrap_or(false)
     }
 
+    /// Grow/shrink the focused tile using the nearest divider on this axis.
+    pub(crate) fn resize_size(&mut self, item: &T, axis: Axis, grow: bool) -> bool {
+        let Some(Some((ratio, in_first))) = self.boundary_on_path(item, axis, None) else {
+            return false;
+        };
+        ratio.nudge(if grow == in_first { 5 } else { -5 })
+    }
+
     fn resize_boundary(
         &mut self,
         item: &T,
@@ -307,11 +348,8 @@ impl<T: Clone + PartialEq> Layout<T> {
         first_side: bool,
         delta: i32,
     ) -> Option<bool> {
-        let percent = self.boundary_on_path(item, axis, first_side)??;
-        let next = (*percent + delta).clamp(20, 80);
-        let changed = next != *percent;
-        *percent = next;
-        Some(changed)
+        let (ratio, _) = self.boundary_on_path(item, axis, Some(first_side))??;
+        Some(ratio.nudge(delta))
     }
 
     // Outer Option: the tile is in this subtree. Inner Option: its nearest
@@ -320,13 +358,13 @@ impl<T: Clone + PartialEq> Layout<T> {
         &mut self,
         item: &T,
         wanted_axis: Axis,
-        first_side: bool,
-    ) -> Option<Option<&mut i32>> {
+        first_side: Option<bool>,
+    ) -> Option<Option<(&mut SplitRatio, bool)>> {
         match self {
             Self::Leaf(tile) if tile == item => Some(None),
             Self::Split {
                 axis,
-                first_percent,
+                first_ratio,
                 first,
                 second,
             } => {
@@ -340,10 +378,49 @@ impl<T: Clone + PartialEq> Layout<T> {
                         )
                     };
                 Some(divider.or_else(|| {
-                    (*axis == wanted_axis && in_first == first_side).then_some(first_percent)
+                    (*axis == wanted_axis && first_side.is_none_or(|side| side == in_first))
+                        .then_some((first_ratio, in_first))
                 }))
             }
             _ => None,
+        }
+    }
+
+    /// Equalize every contiguous run of parallel splits in this page.
+    /// Perpendicular branches count as one row/column, preserving T-junctions.
+    pub(crate) fn equalize(&mut self) {
+        self.equalize_counts();
+    }
+
+    fn equalize_counts(&mut self) -> (u32, u32) {
+        match self {
+            Self::Empty => (0, 0),
+            Self::Leaf(_) => (1, 1),
+            Self::Split {
+                axis,
+                first_ratio,
+                first,
+                second,
+            } => {
+                let (ax, ay) = first.equalize_counts();
+                let (bx, by) = second.equalize_counts();
+                match axis {
+                    Axis::X => {
+                        *first_ratio = SplitRatio {
+                            first: ax,
+                            total: (ax + bx).max(1),
+                        };
+                        (ax + bx, 1)
+                    }
+                    Axis::Y => {
+                        *first_ratio = SplitRatio {
+                            first: ay,
+                            total: (ay + by).max(1),
+                        };
+                        (1, ay + by)
+                    }
+                }
+            }
         }
     }
 
@@ -365,14 +442,14 @@ impl<T: Clone + PartialEq> Layout<T> {
             Self::Leaf(leaf) if &leaf == item => Self::Empty,
             Self::Split {
                 axis,
-                first_percent,
+                first_ratio,
                 first,
                 second,
             } => match (first.without(item), second.without(item)) {
                 (Self::Empty, branch) | (branch, Self::Empty) => branch,
                 (a, b) => Self::Split {
                     axis,
-                    first_percent,
+                    first_ratio,
                     first: Box::new(a),
                     second: Box::new(b),
                 },
@@ -395,11 +472,11 @@ impl<T: Clone + PartialEq> Layout<T> {
             Self::Leaf(item) => placed.push((item.clone(), bounds)),
             Self::Split {
                 axis,
-                first_percent,
+                first_ratio,
                 first,
                 second,
             } => {
-                let (a, b) = axis.split(bounds, *first_percent);
+                let (a, b) = axis.split(bounds, *first_ratio);
                 first.place(a, placed);
                 second.place(b, placed);
             }
@@ -513,6 +590,68 @@ mod tests {
         );
         assert!(layout.resize(&2, Direction::Up));
         assert_eq!(layout.placements(bounds)[1], (2, rect(0, 75, 100, 25)));
+    }
+
+    #[test]
+    fn equalization_balances_parallel_runs_preserving_a_t_junction() {
+        use super::Axis;
+        let mut layout = Layout::Empty;
+        let bounds = rect(0, 0, 1200, 900);
+        layout.insert(1, None, bounds, None);
+        layout.insert(2, Some(&1), bounds, Some(Axis::X));
+        layout.insert(3, Some(&2), bounds, Some(Axis::Y));
+        layout.insert(4, Some(&3), bounds, Some(Axis::Y));
+        assert!(layout.resize_size(&1, Axis::X, true));
+        assert!(layout.resize_size(&4, Axis::Y, true));
+        layout.equalize();
+        assert_eq!(
+            layout.placements(bounds),
+            vec![
+                (1, rect(0, 0, 600, 900)),
+                (2, rect(600, 0, 600, 300)),
+                (3, rect(600, 300, 600, 300)),
+                (4, rect(600, 600, 600, 300)),
+            ]
+        );
+        // Closing a sibling reflows locally; equality is not automatic.
+        layout.remove(&4);
+        assert_eq!(layout.placements(bounds)[2], (3, rect(600, 300, 600, 600)));
+    }
+
+    #[test]
+    fn equalization_handles_six_parallel_tiles_and_manual_limits() {
+        use super::Axis;
+        let mut layout = Layout::Empty;
+        let bounds = rect(0, 0, 1200, 100);
+        layout.insert(1, None, bounds, None);
+        for item in 2..=6 {
+            layout.insert(item, Some(&(item - 1)), bounds, Some(Axis::X));
+        }
+        layout.equalize();
+        for (i, (_, geometry)) in layout.placements(bounds).iter().enumerate() {
+            assert_eq!(*geometry, rect(i as i32 * 200, 0, 200, 100));
+        }
+        assert!(!layout.resize_size(&1, Axis::X, false));
+        assert!(layout.resize_size(&1, Axis::X, true));
+        assert!(layout.placements(bounds)[0].1.size.w >= 259);
+    }
+
+    #[test]
+    fn resize_size_adjusts_the_focused_side_and_nearest_axis() {
+        use super::Axis;
+        let mut layout = Layout::Empty;
+        let bounds = rect(0, 0, 200, 200);
+        layout.insert(1, None, bounds, None);
+        layout.insert(2, Some(&1), bounds, Some(Axis::X));
+        layout.insert(3, Some(&2), bounds, Some(Axis::Y));
+        assert!(layout.resize_size(&3, Axis::Y, true));
+        assert_eq!(layout.placements(bounds)[2], (3, rect(100, 90, 100, 110)));
+        assert!(layout.resize_size(&3, Axis::X, true));
+        assert_eq!(layout.placements(bounds)[2], (3, rect(90, 90, 110, 110)));
+        assert!(layout.resize_size(&3, Axis::X, false));
+        assert!(layout.resize_size(&2, Axis::Y, true));
+        assert_eq!(layout.placements(bounds)[1], (2, rect(100, 0, 100, 100)));
+        assert!(!layout.resize_size(&1, Axis::Y, true));
     }
 
     #[test]

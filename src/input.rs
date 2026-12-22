@@ -44,6 +44,11 @@ enum KeyboardAction {
     Focus(Direction),
     Move(Direction),
     Resize(Direction),
+    ResizeSize {
+        axis: SplitAxis,
+        grow: bool,
+    },
+    Equalize,
     Split(Option<SplitAxis>),
     NewTab,
     CycleTab {
@@ -176,10 +181,11 @@ fn focus_prefix_action(
     raw: Keysym,
     modified: Keysym,
     logo: bool,
-    unmodified: bool,
+    no_ctrl_alt: bool,
+    shift: bool,
     time: u32,
 ) -> Option<KeyboardAction> {
-    if logo && unmodified && raw.raw() == keysyms::KEY_w {
+    if logo && no_ctrl_alt && !shift && raw.raw() == keysyms::KEY_w {
         *started = Some(time);
         return Some(KeyboardAction::Swallow);
     }
@@ -187,13 +193,33 @@ fn focus_prefix_action(
         return None;
     }
     let start = started.take()?;
-    if time.wrapping_sub(start) >= FOCUS_PREFIX_MS || !unmodified {
+    if time.wrapping_sub(start) >= FOCUS_PREFIX_MS || !no_ctrl_alt {
         return None;
     }
     if !logo && modified.raw() == keysyms::KEY_Escape {
         return Some(KeyboardAction::Swallow);
     }
-    window_direction(raw).map(KeyboardAction::Focus)
+    match modified.raw() {
+        keysyms::KEY_equal => Some(KeyboardAction::Equalize),
+        keysyms::KEY_plus => Some(KeyboardAction::ResizeSize {
+            axis: SplitAxis::Y,
+            grow: true,
+        }),
+        keysyms::KEY_minus => Some(KeyboardAction::ResizeSize {
+            axis: SplitAxis::Y,
+            grow: false,
+        }),
+        keysyms::KEY_greater => Some(KeyboardAction::ResizeSize {
+            axis: SplitAxis::X,
+            grow: true,
+        }),
+        keysyms::KEY_less => Some(KeyboardAction::ResizeSize {
+            axis: SplitAxis::X,
+            grow: false,
+        }),
+        _ if !shift => window_direction(raw).map(KeyboardAction::Focus),
+        _ => None,
+    }
 }
 
 fn direct_command_shortcut(modified: Keysym, logo: bool, ctrl: bool, alt: bool) -> bool {
@@ -443,7 +469,8 @@ impl ViWm {
                         symbol,
                         key.modified_sym(),
                         modifiers.logo,
-                        !(modifiers.ctrl || modifiers.alt || modifiers.shift),
+                        !(modifiers.ctrl || modifiers.alt),
+                        modifiers.shift,
                         time,
                     ) {
                         state.modal_sequence = ModalSequence::Idle;
@@ -510,6 +537,8 @@ impl ViWm {
             KeyboardAction::Focus(direction) => self.select_neighbor(direction, false, time),
             KeyboardAction::Move(direction) => self.select_neighbor(direction, true, time),
             KeyboardAction::Resize(direction) => self.resize_focused_tile(direction, time),
+            KeyboardAction::ResizeSize { axis, grow } => self.resize_focused_size(axis, grow, time),
+            KeyboardAction::Equalize => self.equalize_tiles(time),
             KeyboardAction::Split(axis) => self.tab_mut().next_split = axis,
             KeyboardAction::NewTab => self.new_tab(time),
             KeyboardAction::CycleTab { backwards } => self.cycle_tab(backwards, time),
@@ -999,7 +1028,15 @@ mod tests {
         use super::{focus_prefix_action, Direction, KeyboardAction, FOCUS_PREFIX_MS};
         let mut started = None;
         let mut key = |sym: u32, logo, unmodified, time| {
-            focus_prefix_action(&mut started, sym.into(), sym.into(), logo, unmodified, time)
+            focus_prefix_action(
+                &mut started,
+                sym.into(),
+                sym.into(),
+                logo,
+                unmodified,
+                false,
+                time,
+            )
         };
         assert_eq!(key(keysyms::KEY_w, false, true, 0), None);
         assert_eq!(
@@ -1027,6 +1064,93 @@ mod tests {
             key(keysyms::KEY_h, true, true, 2),
             Some(KeyboardAction::Focus(Direction::Left))
         );
+    }
+
+    #[test]
+    fn resize_prefix_uses_modified_symbols_and_is_one_shot() {
+        use super::{focus_prefix_action, KeyboardAction, SplitAxis};
+        for (raw, modified, shift, expected) in [
+            (
+                keysyms::KEY_equal,
+                keysyms::KEY_equal,
+                false,
+                KeyboardAction::Equalize,
+            ),
+            (
+                keysyms::KEY_equal,
+                keysyms::KEY_plus,
+                true,
+                KeyboardAction::ResizeSize {
+                    axis: SplitAxis::Y,
+                    grow: true,
+                },
+            ),
+            (
+                keysyms::KEY_minus,
+                keysyms::KEY_minus,
+                false,
+                KeyboardAction::ResizeSize {
+                    axis: SplitAxis::Y,
+                    grow: false,
+                },
+            ),
+            (
+                keysyms::KEY_period,
+                keysyms::KEY_greater,
+                true,
+                KeyboardAction::ResizeSize {
+                    axis: SplitAxis::X,
+                    grow: true,
+                },
+            ),
+            (
+                keysyms::KEY_comma,
+                keysyms::KEY_less,
+                true,
+                KeyboardAction::ResizeSize {
+                    axis: SplitAxis::X,
+                    grow: false,
+                },
+            ),
+        ] {
+            let mut started = None;
+            assert_eq!(
+                focus_prefix_action(
+                    &mut started,
+                    keysyms::KEY_w.into(),
+                    keysyms::KEY_w.into(),
+                    true,
+                    true,
+                    false,
+                    1
+                ),
+                Some(KeyboardAction::Swallow)
+            );
+            assert_eq!(
+                focus_prefix_action(
+                    &mut started,
+                    raw.into(),
+                    modified.into(),
+                    false,
+                    true,
+                    shift,
+                    2
+                ),
+                Some(expected)
+            );
+            assert_eq!(
+                focus_prefix_action(
+                    &mut started,
+                    raw.into(),
+                    modified.into(),
+                    false,
+                    true,
+                    shift,
+                    3
+                ),
+                None
+            );
+        }
     }
 
     #[test]

@@ -94,6 +94,27 @@ xdotool key Super_L+Escape h i f
 wait_for grep -Fq "utf8: 'f'" "$right"
 printf 'Both Normal and Super+w focus wrap across the tab edge without moving tiles.\n'
 
+# Resize the right tile from Insert, then restore the equal-width pair.
+tile_width() {
+    sed -nE 's/.*xdg_toplevel[^]]*\] configure: width: ([0-9]+);.*/\1/p' "$1" | tail -n1
+}
+tile_height() {
+    sed -nE 's/.*xdg_toplevel[^]]*\] configure: width: [0-9]+; height: ([0-9]+).*/\1/p' "$1" | tail -n1
+}
+base_width=$(tile_width "$right")
+width_grew() { [[ $(tile_width "$right") -gt $base_width ]]; }
+width_restored() { [[ $(tile_width "$right") -eq $base_width ]]; }
+xdotool key Super_L+w Shift_L+period
+wait_for width_grew
+xdotool key Super_L+w Shift_L+comma
+wait_for width_restored
+xdotool key Super_L+w Shift_L+period
+wait_for width_grew
+xdotool key Super_L+w equal
+wait_for width_restored
+xdotool key o
+wait_for grep -Fq "utf8: 'o'" "$right"
+
 # Reproduce one full-height tile at left and three stacked tiles at right.
 third_log=$XDG_RUNTIME_DIR/third.log
 fourth_log=$XDG_RUNTIME_DIR/fourth.log
@@ -119,5 +140,29 @@ wait_for grep -Fq "utf8: 'u'" "$first"
 xdotool key Super_L+Escape l i v
 wait_for grep -Fq "utf8: 'v'" "$fourth_log"
 printf 'Asymmetric layout: returning across a shared edge restored the previous top or bottom tile.\n'
+
+# Height adjustments and equalizing three parallel splits keep the left
+# full-height tile in place, and keep input on the focused bottom-right tile.
+base_height=$(tile_height "$fourth_log")
+height_grew() { [[ $(tile_height "$fourth_log") -gt $base_height ]]; }
+height_restored() { [[ $(tile_height "$fourth_log") -eq $base_height ]]; }
+xdotool key Super_L+w Shift_L+equal
+wait_for height_grew
+xdotool key Super_L+w minus
+wait_for height_restored
+xdotool key Super_L+w equal
+equal_right_heights() {
+    local a b c
+    a=$(tile_height "$right")
+    b=$(tile_height "$third_log")
+    c=$(tile_height "$fourth_log")
+    (( a > 0 && b > 0 && c > 0 && a-b <= 2 && b-a <= 2 && a-c <= 2 && c-a <= 2 )) &&
+        [[ $(tile_height "$first") -eq $((a+b+c+2)) ]] &&
+        [[ $(tile_width "$right") -eq $base_width ]]
+}
+wait_for equal_right_heights
+xdotool key z
+wait_for grep -Fq "utf8: 'z'" "$fourth_log"
+printf 'Super+w resized width and height and equalized the three parallel tiles while preserving focus.\n'
 
 INNER

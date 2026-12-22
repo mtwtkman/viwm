@@ -27,7 +27,7 @@ use smithay::{
 
 use crate::{
     launch_route::{launch_placement, LaunchPlacement},
-    layout::{focus_neighbor, inset_internal_edges, neighbor, Direction, Layout, TileRect},
+    layout::{focus_neighbor, inset_internal_edges, neighbor, Axis, Direction, Layout, TileRect},
     state::{PendingToplevel, TabPage},
     ViWm,
 };
@@ -709,6 +709,34 @@ impl ViWm {
             self.retile();
             self.refresh_pointer(time);
         }
+    }
+
+    pub(crate) fn resize_focused_size(&mut self, axis: Axis, grow: bool, time: u32) {
+        if self.tab().fullscreen.is_some() {
+            return;
+        }
+        let Some(bounds) = self.tile_bounds() else {
+            return;
+        };
+        let placed = self.tab().layout.placements(bounds);
+        let Some(focused) = self.focused_tile(&placed) else {
+            return;
+        };
+        if self.tab_mut().layout.resize_size(focused, axis, grow) {
+            self.last_directional_focus = None;
+            self.retile();
+            self.refresh_pointer(time);
+        }
+    }
+
+    pub(crate) fn equalize_tiles(&mut self, time: u32) {
+        if self.tab().fullscreen.is_some() {
+            return;
+        }
+        self.tab_mut().layout.equalize();
+        self.last_directional_focus = None;
+        self.retile();
+        self.refresh_pointer(time);
     }
 
     pub(crate) fn select_neighbor(&mut self, direction: Direction, swap: bool, time: u32) {
