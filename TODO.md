@@ -39,7 +39,7 @@ Track implementation in issue #2 until native MVP; use separate issues for later
   - Confirm lock only after the frame covering the output is presented, never on queue submission or completion of an earlier desktop frame. Recreate the protected output after a VT handoff.
   - While pending or locked, never draw regular windows, title text, or popups; route input and selection away from regular applications. If the locker disappears, remain opaque and block application input.
   - Lock lifecycle and input isolation are covered by nested CI. Do not enable automatic suspend based on a timeout alone.
-- [ ] X121e: verify the standard native entry point exposes the same lock support without the former opt-in flag.
+- [x] X121e: standard native entry point exposes the same lock support without the former opt-in flag (maintainer report).
 - [ ] Compare resource use with river+kwm+fuzzel; assess remaining compatibility scope.
 
 Update this checklist when milestones are verified, not merely implemented. Keep AGENTS.md as the development contract.
