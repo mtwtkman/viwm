@@ -260,7 +260,7 @@ fn run_session(
     }
     let mut scanout = Some(Scanout::open(&session, &handle)?);
     scanout.as_ref().unwrap().configure_output(&output);
-    state.space.map_output(&output, (0, 0));
+    state.register_output(&output, (0, 0).into());
     state.enable_session_lock();
     let input_paused = paused.clone();
     let input_ready = Rc::new(Cell::new(false));

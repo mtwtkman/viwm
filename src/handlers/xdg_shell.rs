@@ -28,7 +28,8 @@ use smithay::{
 use crate::{
     launch_route::{launch_placement, LaunchPlacement},
     layout::{focus_neighbor, inset_internal_edges, neighbor, Axis, Direction, Layout, TileRect},
-    state::{PendingToplevel, TabPage},
+    output::TabPage,
+    state::PendingToplevel,
     ViWm,
 };
 
@@ -208,10 +209,10 @@ impl ViWm {
         let window = window.clone();
         let was_focused = self.desktop_return_focus().as_ref() == Some(surface.wl_surface());
         let parent = surface.parent();
-        let page = &mut self.tabs[index];
+        let page = &mut self.workspace.tabs[index];
         let tab_id = page.id;
         let was_fullscreen = page.fullscreen.as_ref() == Some(surface.wl_surface());
-        let replacement = if index == self.active_tab && (was_focused || was_fullscreen) {
+        let replacement = if index == self.workspace.active_tab && (was_focused || was_fullscreen) {
             page.layout.close_neighbor(&window).cloned()
         } else {
             None
@@ -223,7 +224,7 @@ impl ViWm {
         if page.focus.as_ref() == Some(surface.wl_surface()) {
             page.focus = None;
         }
-        if index != self.active_tab {
+        if index != self.workspace.active_tab {
             if destroyed {
                 self.remove_closed_empty_tab(tab_id, Clock::<Monotonic>::new().now().as_millis());
             }
@@ -288,7 +289,7 @@ impl ViWm {
             // pending so a subsequent initial configure/attach can map it again.
             let window = window.clone();
             let top = window.toplevel().unwrap().clone();
-            let previous_tab = Some(self.tabs[index].id);
+            let previous_tab = Some(self.workspace.tabs[index].id);
             self.remove_mapped_toplevel(&top, false);
             if top.is_initial_configure_sent() {
                 top.reset_initial_configure_sent();
@@ -327,13 +328,13 @@ impl ViWm {
     fn placement_anchor(&self) -> Option<&Window> {
         let focus = self.desktop_return_focus()?;
         let (index, window) = self.window_on_tab(&focus)?;
-        (index == self.active_tab).then_some(window)
+        (index == self.workspace.active_tab).then_some(window)
     }
 
     fn configure_pending_toplevel(&self, pending: &PendingToplevel) {
         let top = pending.window.toplevel().unwrap();
         if let Some(bounds) = self.tile_bounds() {
-            let output = self.space.outputs().next().unwrap();
+            let output = self.active_output().unwrap();
             let placement = launch_placement(top.wl_surface(), false);
             let fullscreen = pending.fullscreen
                 && !self.desktop_hidden
@@ -381,7 +382,9 @@ impl ViWm {
                 let mut page = TabPage::new();
                 page.layout = Layout::Leaf(window);
                 page.focus = Some(top);
-                self.tabs.insert(self.active_tab + 1, page);
+                self.workspace
+                    .tabs
+                    .insert(self.workspace.active_tab + 1, page);
                 return;
             }
             self.new_tab(time);
@@ -464,7 +467,7 @@ impl ViWm {
         if keyboard_owned && !self.desktop_hidden {
             let root = root.filter(|surface| {
                 self.window_on_tab(surface)
-                    .is_some_and(|(index, _)| index == self.active_tab)
+                    .is_some_and(|(index, _)| index == self.workspace.active_tab)
             });
             self.set_window_focus(root, serial);
         }
@@ -506,16 +509,16 @@ impl ViWm {
         // Smithay 0.7 reports new focus via SeatHandler, but does not call
         // that handler for a successful transition to no keyboard focus.
         if clearing && keyboard.current_focus().is_none() {
-            self.focused_title.clear();
+            self.workspace.focused_title.clear();
         }
     }
 
     pub(crate) fn refresh_focused_title(&mut self, focused: Option<&WlSurface>) {
-        self.focused_title = focused
+        self.workspace.focused_title = focused
             .map(|focus| self.popup_window_root(focus))
             .and_then(|root| {
                 let (index, _) = self.window_on_tab(&root)?;
-                if index != self.active_tab {
+                if index != self.workspace.active_tab {
                     return None;
                 }
                 with_states(&root, |states| {
@@ -531,8 +534,10 @@ impl ViWm {
         if self.seat.get_pointer().unwrap().is_grabbed() {
             return;
         }
-        self.tabs.insert(self.active_tab + 1, TabPage::new());
-        self.select_tab(self.active_tab + 1, time);
+        self.workspace
+            .tabs
+            .insert(self.workspace.active_tab + 1, TabPage::new());
+        self.select_tab(self.workspace.active_tab + 1, time);
     }
 
     pub(crate) fn cycle_tab(&mut self, backwards: bool, time: u32) {
@@ -543,13 +548,13 @@ impl ViWm {
     }
 
     fn adjacent_tab(&self, backwards: bool) -> usize {
-        let count = self.tabs.len();
+        let count = self.workspace.tabs.len();
         let step = if backwards { count - 1 } else { 1 };
-        (self.active_tab + step) % count
+        (self.workspace.active_tab + step) % count
     }
 
     pub(crate) fn move_focused_to_tab(&mut self, backwards: bool, time: u32) {
-        if self.desktop_hidden || self.tabs.len() < 2 || self.tab().fullscreen.is_some() {
+        if self.desktop_hidden || self.workspace.tabs.len() < 2 || self.tab().fullscreen.is_some() {
             return;
         }
         let keyboard = self.seat.get_keyboard().unwrap();
@@ -567,13 +572,13 @@ impl ViWm {
         let Some((origin, window)) = self.window_on_tab(&surface) else {
             return;
         };
-        if origin != self.active_tab {
+        if origin != self.workspace.active_tab {
             return;
         }
         let window = window.clone();
         let index = self.adjacent_tab(backwards);
         self.tab_mut().layout.remove(&window);
-        let destination = &mut self.tabs[index];
+        let destination = &mut self.workspace.tabs[index];
         destination.fullscreen = None;
         let anchor = remembered_window(destination).cloned();
         let axis = anchor.as_ref().and_then(|_| destination.next_split.take());
@@ -587,11 +592,11 @@ impl ViWm {
     /// Only permanently closed windows remove a non-first empty tab. A
     /// null-buffer unmap can remap, so remember the former tab until destruction.
     fn remove_closed_empty_tab(&mut self, id: u64, time: u32) -> bool {
-        let Some(index) = self.tabs.iter().position(|page| page.id == id) else {
+        let Some(index) = self.workspace.tabs.iter().position(|page| page.id == id) else {
             return false;
         };
         if index == 0
-            || self.tabs[index].layout.last().is_some()
+            || self.workspace.tabs[index].layout.last().is_some()
             || self
                 .pending_toplevels
                 .values()
@@ -599,43 +604,43 @@ impl ViWm {
         {
             return false;
         }
-        if self.active_tab == index {
+        if self.workspace.active_tab == index {
             self.select_tab(index - 1, time);
         }
-        self.tabs.remove(index);
-        if self.active_tab > index {
-            self.active_tab -= 1;
+        self.workspace.tabs.remove(index);
+        if self.workspace.active_tab > index {
+            self.workspace.active_tab -= 1;
         }
         true
     }
 
     pub(crate) fn close_empty_tab(&mut self, time: u32) {
-        if self.tabs.len() == 1
+        if self.workspace.tabs.len() == 1
             || self.tab().layout.last().is_some()
             || self.seat.get_pointer().unwrap().is_grabbed()
         {
             return;
         }
-        let old = self.active_tab;
-        let neighbor = if old + 1 == self.tabs.len() {
+        let old = self.workspace.active_tab;
+        let neighbor = if old + 1 == self.workspace.tabs.len() {
             old - 1
         } else {
             old + 1
         };
         self.select_tab(neighbor, time);
-        self.tabs.remove(old);
+        self.workspace.tabs.remove(old);
         if neighbor > old {
-            self.active_tab -= 1;
+            self.workspace.active_tab -= 1;
         }
     }
 
     pub(crate) fn select_tab(&mut self, index: usize, time: u32) {
-        if index == self.active_tab {
+        if index == self.workspace.active_tab {
             return;
         }
         self.tab_mut().focus = self.desktop_return_focus().filter(|surface| {
             self.window_on_tab(surface)
-                .is_some_and(|(owner, _)| owner == self.active_tab)
+                .is_some_and(|(owner, _)| owner == self.workspace.active_tab)
         });
         let old: Vec<_> = self.space.elements().cloned().collect();
         for window in old {
@@ -648,7 +653,7 @@ impl ViWm {
             }
             self.space.unmap_elem(&window);
         }
-        self.active_tab = index;
+        self.workspace.active_tab = index;
         self.retile();
 
         let focus = self
@@ -699,8 +704,7 @@ impl ViWm {
     }
 
     fn tile_bounds(&self) -> Option<TileRect> {
-        let output = self.space.outputs().next()?;
-        let mut bounds = self.space.output_geometry(output)?;
+        let mut bounds = self.active_output_geometry()?;
         let top = crate::toolbar::height(bounds.size.h);
         bounds.loc.y += top;
         bounds.size.h -= top;
@@ -728,7 +732,7 @@ impl ViWm {
         };
         if let Some((_, window)) = self
             .window_on_tab(&focus)
-            .filter(|(index, _)| *index == self.active_tab)
+            .filter(|(index, _)| *index == self.workspace.active_tab)
         {
             if let Some(top) = window.toplevel().filter(|top| top.alive()) {
                 top.send_close();
@@ -844,7 +848,7 @@ impl ViWm {
             };
             if !self
                 .window_on_tab(&surface)
-                .is_some_and(|(index, _)| index == self.active_tab)
+                .is_some_and(|(index, _)| index == self.workspace.active_tab)
             {
                 return;
             }
@@ -866,7 +870,7 @@ impl ViWm {
         let current = self.tab().fullscreen.as_ref() == Some(root);
         let is_active = self
             .window_on_tab(root)
-            .is_some_and(|(index, _)| index == self.active_tab);
+            .is_some_and(|(index, _)| index == self.workspace.active_tab);
         if is_active
             && current != enabled
             && (!enabled || focused.as_ref() == Some(root))
@@ -896,12 +900,7 @@ impl ViWm {
     }
 
     pub(crate) fn retile(&mut self) {
-        let Some(full) = self
-            .space
-            .outputs()
-            .next()
-            .and_then(|out| self.space.output_geometry(out))
-        else {
+        let Some(full) = self.active_output_geometry() else {
             return;
         };
         let Some(bounds) = self.tile_bounds() else {
@@ -943,8 +942,9 @@ impl ViWm {
             return;
         };
 
-        let output = self.space.outputs().next().unwrap();
-        let output_geo = self.space.output_geometry(output).unwrap();
+        let Some(output_geo) = self.active_output_geometry() else {
+            return;
+        };
         let window_geo = self.space.element_geometry(window).unwrap();
 
         // The target geometry for the positioner should be relative to its parent's geometry, so

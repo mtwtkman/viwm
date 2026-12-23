@@ -12,6 +12,7 @@ mod launch_route;
 mod layout;
 mod native;
 mod network;
+mod output;
 mod power;
 mod resources;
 mod startup;

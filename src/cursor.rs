@@ -92,7 +92,7 @@ fn arrow_buffer() -> MemoryRenderBuffer {
 impl ViWm {
     pub(crate) fn update_cursor_image(&mut self, image: CursorImageStatus) {
         if self.cursor_image != image {
-            if let Some(output) = self.space.outputs().next() {
+            if let Some(output) = self.active_output() {
                 if let Some(surface) = self.cursor_surface() {
                     output.leave(surface);
                 }
