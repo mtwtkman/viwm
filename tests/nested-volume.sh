@@ -68,9 +68,9 @@ title_hash() { python3 tests/toolbar-pixels.py "$host" 202B43 title; }
 xdotool mousemove --window "$host" 400 100
 wait_for title_hash >/dev/null
 baseline=$(title_hash)
-# In the nested audio fixture only the 72px volume strip precedes the
-# 136px always-visible date/time. The popup is anchored at that strip.
-anchor=$((width - 208))
+# At 40%, the volume slot is 20px icon + 3px gap + 24px text + 3px gap.
+# It precedes the 136px date/time. The popup is anchored at that slot.
+anchor=$((width - 136 - 50))
 xdotool mousemove --window "$host" "$((anchor + 8))" 10
 wait_for python3 tests/toolbar-pixels.py "$host" pixel "$((anchor + 2))" 26 111827
 [[ $(title_hash) == "$baseline" ]]

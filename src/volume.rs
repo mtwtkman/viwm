@@ -53,6 +53,14 @@ impl Volume {
         }
     }
 
+    pub(crate) fn label_len(self) -> i32 {
+        if self.percent > 999 {
+            5
+        } else {
+            self.percent.checked_ilog10().unwrap_or(0) as i32 + 2
+        }
+    }
+
     pub(crate) fn is_muted(self) -> bool {
         self.muted
     }

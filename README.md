@@ -2,7 +2,7 @@
 
 A minimal, modal Wayland compositor inspired by Vim, written in Rust using Smithay.
 
-Customize by editing source and rebuilding. No plugin system or runtime configuration framework.
+Customize toolbar appearance with the startup-only configuration below. Other customization is by editing source and rebuilding; no plugin system or runtime configuration framework.
 
 Status: native single-output MVP validated on ThinkPad X121e / Void Linux. Additional compatibility work remains.
 
@@ -78,7 +78,7 @@ receives real nested motion, click, scroll and keyboard events. It also checks
 that opening a second client divides the first tile, modal keys move focus
 or swap and resize tiles without leaking to either client, closing the client fills the output again,
 an explicit split direction only applies once, and tab pages keep separate
-layouts and focus even when a hidden client exits. The 24-pixel top bar
+layouts and focus even when a hidden client exits. The top bar (24 pixels by default)
 shows the active tab out of the total and the focused window's title; its
 background color indicates Insert or Normal in both windowed and native sessions. Titles are
 clipped to the available width; the current bitmap font displays unsupported
@@ -144,6 +144,36 @@ window requests inhibition. Hiding that window on another tab, covering it
 with fullscreen, unmapping it, or switching away from the native VT releases
 the inhibition; it can become active again when visible. The app must request
 inhibition itself. Manual lock and suspend commands remain independent.
+
+## Toolbar appearance
+
+viwm reads `$XDG_CONFIG_HOME/viwm/config` (default `~/.config/viwm/config`) once
+before starting a session. A missing default file uses the built-in defaults.
+Use `--config PATH` after `--native` (or in nested mode) to choose a different
+file; an explicitly specified missing file is an error.
+
+Example (these are the defaults):
+
+```ini
+font_size = 8
+toolbar_height = 24
+insert_background = #202B43
+normal_background = #314533
+```
+
+All values are optional. Sizes are pixels: font size 8–32, bar height 12–64,
+and font size must be at least 4px smaller than the height. The embedded
+bitmap glyphs are scaled without loading external fonts. Backgrounds are
+opaque `#RRGGBB`; choose contrasting backgrounds for the two modes and
+the light foreground. Blank lines and full-line `#` comments are accepted.
+Unknown keys, duplicates, invalid or oversized files fail at startup.
+No hot reload, file watcher, periodic work or new dependency is introduced.
+Restart viwm to apply changes. The configured height is also used by
+window placement, pointer hit testing and hover popups.
+
+Status icon/label groups occupy only the width required by their current
+values, with a 3px gap (also between each icon and its value). Unavailable
+widgets reserve no space.
 
 ## Toolbar hover details
 
@@ -267,11 +297,11 @@ physical function-row fallback. The atomic restore warning has not been
 confirmed resolved.
 
 The right side of the toolbar always shows local date and time as
-YYYY-mm-dd HH:MM on displays at least 256 px wide. Native mode updates
+YYYY-mm-dd HH:MM when the configured font and available output width permit it. Native mode updates
 only its clock strip on minute boundaries, without a polling process or
 a clock wake while the lock screen is showing.
 Native sessions show a Nerd Font battery icon and the numeric percentage on
-displays at least 328 px wide when Linux exposes battery capacity. The icon
+displays with sufficient room when Linux exposes battery capacity. The icon
 switches to a lightning bolt while Linux reports charging. The two symbols
 are built in: no font installation is needed. Battery changes follow Linux
 power-supply events. After an event, viwm reads battery status off the

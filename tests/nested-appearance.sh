@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+set -euo pipefail
+binary=$(realpath "${1:-target/debug/viwm}")
+xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' bash -s -- "$binary" <<'INNER'
+set -euo pipefail
+unset WAYLAND_DISPLAY WAYLAND_SOCKET
+export XDG_RUNTIME_DIR XDG_CONFIG_HOME LIBGL_ALWAYS_SOFTWARE=1
+XDG_RUNTIME_DIR=$(mktemp -d)
+XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config"
+pid=
+cleanup() {
+    local result=$?
+    [[ -z $pid ]] || kill "$pid" 2>/dev/null || :
+    [[ -z $pid ]] || wait "$pid" 2>/dev/null || :
+    if [[ -r $XDG_RUNTIME_DIR/client.pid ]]; then
+        kill "$(cat "$XDG_RUNTIME_DIR/client.pid")" 2>/dev/null || :
+    fi
+    if (( result != 0 )); then tail -n 100 "$XDG_RUNTIME_DIR/"*.log >&2 || :; fi
+    rm -rf -- "$XDG_RUNTIME_DIR"
+}
+trap cleanup EXIT
+mkdir -p "$XDG_CONFIG_HOME/viwm"
+config="$XDG_CONFIG_HOME/viwm/config"
+printf 'toolbar_height=0\n' > "$config"
+if timeout 5 "$1" -c false >"$XDG_RUNTIME_DIR/bad.log" 2>&1; then
+    echo 'Invalid default appearance unexpectedly started.' >&2
+    exit 1
+fi
+grep -Fq 'Could not load viwm appearance' "$XDG_RUNTIME_DIR/bad.log"
+if timeout 5 "$1" --config "$XDG_RUNTIME_DIR/missing" -c false >"$XDG_RUNTIME_DIR/missing.log" 2>&1; then
+    echo 'Missing explicit appearance unexpectedly started.' >&2
+    exit 1
+fi
+grep -Fq 'Could not load viwm appearance' "$XDG_RUNTIME_DIR/missing.log"
+cat >"$config" <<'CONFIG'
+font_size=12
+toolbar_height=32
+insert_background=#112233
+normal_background=#445566
+CONFIG
+cat >"$XDG_RUNTIME_DIR/client" <<'CLIENT'
+#!/bin/sh
+echo "$$" > "$XDG_RUNTIME_DIR/client.pid"
+exec stdbuf -oL wev > "$XDG_RUNTIME_DIR/client.log" 2>&1
+CLIENT
+chmod +x "$XDG_RUNTIME_DIR/client"
+"$1" -c "$XDG_RUNTIME_DIR/client" >"$XDG_RUNTIME_DIR/viwm.log" 2>&1 &
+pid=$!
+wait_for() {
+    local attempt
+    for ((attempt=0; attempt<100; ++attempt)); do
+        if "$@"; then return 0; fi
+        kill -0 "$pid" 2>/dev/null || break
+        sleep .1
+    done
+    printf 'Timed out waiting for: %s\n' "$*" >&2
+    return 1
+}
+host_ready() {
+    local ids
+    ids=$(xdotool search --onlyvisible --pid "$pid" 2>/dev/null) || return 1
+    host=${ids%%$'\n'*}
+    [[ -n $host ]]
+}
+wait_for host_ready
+xdotool windowfocus --sync "$host"
+wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+enter:' "$XDG_RUNTIME_DIR/client.log"
+xdotool mousemove --window "$host" 400 100
+width=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^WIDTH=//p')
+pixel() { python3 tests/toolbar-pixels.py "$host" pixel "$@"; }
+wait_for pixel 0 31 112233
+wait_for pixel 0 32 '!112233'
+wait_for python3 tests/toolbar-pixels.py "$host" clock "$width" 12 32
+# Modifying the file during a running session must have no effect, including
+# after a real mode change forces the full toolbar to repaint.
+printf 'font_size=8\ntoolbar_height=24\ninsert_background=#669900\nnormal_background=#aa4400\n' > "$config"
+xdotool key Super_L+Escape
+wait_for pixel 0 31 445566
+xdotool key i b
+wait_for pixel 0 31 112233
+wait_for grep -Fq "utf8: 'b'" "$XDG_RUNTIME_DIR/client.log"
+wait_for python3 tests/toolbar-pixels.py "$host" clock "$width" 12 32
+xdotool key Super_L+Shift_L+e
+wait "$pid"
+pid=
+cp "$config" "$XDG_RUNTIME_DIR/explicit"
+printf 'invalid=1\n' > "$config"
+"$1" --config "$XDG_RUNTIME_DIR/explicit" -c "$XDG_RUNTIME_DIR/client" >"$XDG_RUNTIME_DIR/explicit.log" 2>&1 &
+pid=$!
+wait_for host_ready
+xdotool windowfocus --sync "$host"
+wait_for pixel 0 23 669900
+wait_for pixel 0 24 '!669900'
+xdotool key Super_L+Shift_L+e
+wait "$pid"
+pid=
+printf 'Startup configuration changed the toolbar raster and mode colors; file changes remained inactive until restart.\n'
+INNER

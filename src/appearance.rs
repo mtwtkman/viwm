@@ -1,0 +1,215 @@
+//! Startup-only appearance configuration. No watcher or reload path.
+use std::{
+    ffi::OsStr,
+    fs::OpenOptions,
+    io::{self, Read},
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Appearance {
+    pub(crate) font_size: i32,
+    pub(crate) height: i32,
+    pub(crate) insert_background: [u8; 4],
+    pub(crate) normal_background: [u8; 4],
+}
+
+impl Appearance {
+    pub(crate) const DEFAULT: Self = Self {
+        font_size: 8,
+        height: 24,
+        insert_background: [0x20, 0x2b, 0x43, 0xff],
+        normal_background: [0x31, 0x45, 0x33, 0xff],
+    };
+
+    fn parse(text: &str) -> io::Result<Self> {
+        let mut value = Self::DEFAULT;
+        let mut seen = 0u8;
+        for (index, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let invalid = || {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("Invalid appearance setting on line {}", index + 1),
+                )
+            };
+            let (key, field) = line.split_once('=').ok_or_else(invalid)?;
+            let field = field.trim();
+            let bit = match key.trim() {
+                "font_size" => {
+                    value.font_size = field.parse().map_err(|_| invalid())?;
+                    1
+                }
+                "toolbar_height" => {
+                    value.height = field.parse().map_err(|_| invalid())?;
+                    2
+                }
+                "insert_background" => {
+                    value.insert_background = color(field).ok_or_else(invalid)?;
+                    4
+                }
+                "normal_background" => {
+                    value.normal_background = color(field).ok_or_else(invalid)?;
+                    8
+                }
+                _ => return Err(invalid()),
+            };
+            if seen & bit != 0 {
+                return Err(invalid());
+            }
+            seen |= bit;
+        }
+        if !(12..=64).contains(&value.height)
+            || !(8..=32).contains(&value.font_size)
+            || value.font_size > value.height - 4
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Appearance requires toolbar_height 12..64 and font_size 8..32 (at least 4px smaller than the height)",
+            ));
+        }
+        Ok(value)
+    }
+}
+
+fn color(value: &str) -> Option<[u8; 4]> {
+    let hex = value.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let rgb = u32::from_str_radix(hex, 16).ok()?;
+    Some([(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255])
+}
+
+fn default_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    xdg.map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            home.map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .map(|path| path.join(".config"))
+        })
+        .map(|path| path.join("viwm/config"))
+}
+
+fn read(path: &Path, required: bool) -> io::Result<Appearance> {
+    const MAX_BYTES: u64 = 4096;
+    let result = (|| {
+        let file = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(error) if !required && error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Appearance::DEFAULT);
+            }
+            Err(error) => return Err(error),
+        };
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Expected a regular file",
+            ));
+        }
+        let mut text = String::new();
+        file.take(MAX_BYTES + 1).read_to_string(&mut text)?;
+        if text.len() as u64 > MAX_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Appearance file is larger than 4096 bytes",
+            ));
+        }
+        Appearance::parse(&text)
+    })();
+    result.map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("Could not load viwm appearance {path:?}: {error}"),
+        )
+    })
+}
+
+static APPEARANCE: OnceLock<Appearance> = OnceLock::new();
+
+pub(crate) fn initialize(explicit: Option<&OsStr>) -> io::Result<()> {
+    let value = if let Some(path) = explicit {
+        read(Path::new(path), true)?
+    } else if let Some(path) = default_path(
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    ) {
+        read(&path, false)?
+    } else {
+        Appearance::DEFAULT
+    };
+    APPEARANCE
+        .set(value)
+        .map_err(|_| io::Error::other("Appearance already initialized"))?;
+    Ok(())
+}
+
+pub(crate) fn current() -> Appearance {
+    APPEARANCE.get().copied().unwrap_or(Appearance::DEFAULT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_config_uses_defaults_and_parses_rgb_colors() {
+        let parsed = Appearance::parse(
+            "# comment\nfont_size = 12\ntoolbar_height=32\nnormal_background=#abcDEF\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.font_size, 12);
+        assert_eq!(parsed.height, 32);
+        assert_eq!(parsed.normal_background, [0xab, 0xcd, 0xef, 255]);
+        assert_eq!(
+            parsed.insert_background,
+            Appearance::DEFAULT.insert_background
+        );
+        assert_eq!(Appearance::parse("").unwrap(), Appearance::DEFAULT);
+    }
+
+    #[test]
+    fn invalid_config_is_rejected_before_startup() {
+        for text in [
+            "toolbar_height=0",
+            "toolbar_height=65",
+            "font_size=7",
+            "font_size=33",
+            "font_size=24",
+            "font_size=8\nfont_size=9",
+            "insert_background=#00000",
+            "insert_background=#f00xyz",
+            "insert_background=#日abc",
+            "unknown=1",
+            "normal_background",
+        ] {
+            assert!(Appearance::parse(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn xdg_config_location_and_absolute_home_fallback() {
+        let path = |xdg: Option<&str>, home: Option<&str>| {
+            default_path(xdg.map(OsStr::new), home.map(OsStr::new))
+        };
+        assert_eq!(
+            path(Some("/custom"), Some("/home/me")),
+            Some(PathBuf::from("/custom/viwm/config"))
+        );
+        assert_eq!(
+            path(Some("relative"), Some("/home/me")),
+            Some(PathBuf::from("/home/me/.config/viwm/config"))
+        );
+        assert_eq!(path(None, None), None);
+    }
+}

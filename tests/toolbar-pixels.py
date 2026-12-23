@@ -60,9 +60,11 @@ try:
     black = argv[2] == "black"
     corner = argv[2] in {"corner", "toolbar-hidden"}
     clock = argv[2] == "clock"
+    font_size = int(argv[4]) if clock and len(argv) > 4 else 8
+    bar_height = int(argv[5]) if clock and len(argv) > 5 else 24
     width, height = (
         (int(argv[3]), int(argv[4])) if black else
-        (1, 1) if corner else (136, 24) if clock else (200, 24)
+        (1, 1) if corner else (16 * font_size + 8, bar_height) if clock else (200, 24)
     )
     x0 = int(argv[3]) - width if clock else 0
     image = get_image(display, int(argv[1]), x0, 0, width, height, c_ulong(-1).value, 2)
@@ -82,9 +84,11 @@ try:
         if clock:
             # YYYY-mm-dd HH:MM occupies sixteen glyph cells; the space at
             # column ten is blank. All other cells must contain text.
+            y0 = (bar_height - font_size) // 2
             covered = [
                 any(get_pixel(image, x, y) & 0xFFFFFF == 0xEFF2F6
-                    for x in range(column * 8, column * 8 + 8) for y in range(8, 16))
+                    for x in range(column * font_size, (column + 1) * font_size)
+                    for y in range(y0, y0 + font_size))
                 for column in range(16)
             ]
             raise SystemExit(covered[10] or not all(covered[:10] + covered[11:]))
