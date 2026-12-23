@@ -179,7 +179,7 @@ impl SessionLockHandler for ViWm {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
-        if self.desktop_hidden || self.space.outputs().next().is_none() {
+        if self.desktop_hidden || self.active_output().is_none() {
             return;
         }
         let previous_focus = self.desktop_return_focus();
@@ -222,7 +222,7 @@ impl SessionLockHandler for ViWm {
             self.window_on_tab(&surface)
                 .filter(|(tab, window)| {
                     surface.is_alive()
-                        && *tab == self.active_tab
+                        && *tab == self.workspace.active_tab
                         && self.space.element_location(window).is_some()
                 })
                 .map(|(_, window)| (surface, window.clone()))
@@ -273,7 +273,7 @@ impl Dispatch<ExtSessionLockV1, SessionLockState> for ViWm {
             Request::GetLockSurface { output, .. } => {
                 if active.is_none_or(|lock| lock.surface.is_some())
                     || !Output::from_resource(output)
-                        .is_some_and(|out| state.space.outputs().any(|o| *o == out))
+                        .is_some_and(|out| state.active_output() == Some(&out))
                 {
                     resource.post_error(
                         Error::DuplicateOutput,

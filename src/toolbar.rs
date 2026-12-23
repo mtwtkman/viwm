@@ -554,8 +554,8 @@ impl Toolbar {
         let status = Status {
             width,
             mode: ToolbarMode::current(state.input_mode, command),
-            active_tab: state.active_tab,
-            tabs: state.tabs.len(),
+            active_tab: state.workspace.active_tab,
+            tabs: state.workspace.tabs.len(),
             style,
             slots: widgets.map(|detail| detail.map_or(0, |detail| style.widget_width(detail))),
         };
@@ -581,7 +581,7 @@ impl Toolbar {
             )
         });
         let full_repaint = Some(status) != self.status
-            || self.title != state.focused_title
+            || self.title != state.workspace.focused_title
             || self.command.as_deref() != command
             || self.command_error != state.command_error;
         if full_repaint || clock_changed || widgets_changed {
@@ -598,7 +598,11 @@ impl Toolbar {
                         } else if let Some(error) = state.command_error {
                             status.paint(pixels, error, &ERROR_TEXT);
                         } else {
-                            status.paint(pixels, &state.focused_title, &status.foreground());
+                            status.paint(
+                                pixels,
+                                &state.workspace.focused_title,
+                                &status.foreground(),
+                            );
                         }
                     }
                     let clock_damage = (status.right_rail() != 0).then(|| {
@@ -618,7 +622,7 @@ impl Toolbar {
                 })
                 .unwrap();
             self.status = Some(status);
-            self.title.clone_from(&state.focused_title);
+            self.title.clone_from(&state.workspace.focused_title);
             self.command = command.map(str::to_owned);
             self.command_error = state.command_error;
         }

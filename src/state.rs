@@ -7,6 +7,7 @@ use std::{
 use smithay::{
     desktop::{PopupGrab, PopupManager, Space, Window, WindowSurfaceType},
     input::{keyboard::Keycode, pointer::CursorImageStatus, Seat, SeatState},
+    output::Output,
     reexports::{
         calloop::{
             generic::Generic, EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction,
@@ -18,7 +19,7 @@ use smithay::{
             Display, DisplayHandle,
         },
     },
-    utils::{Logical, Point, Serial},
+    utils::{Logical, Point, Rectangle, Serial},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
         idle_inhibit::IdleInhibitManagerState,
@@ -37,7 +38,8 @@ use smithay::{
 
 use crate::{
     input::{InputMode, ModalSequence, NativeKeyAction},
-    layout::{Axis, Direction, Layout},
+    layout::Direction,
+    output::{OutputWorkspace, TabPage},
 };
 
 pub struct ViWm {
@@ -46,10 +48,8 @@ pub struct ViWm {
     pub display_handle: DisplayHandle,
 
     pub space: Space<Window>,
-    pub(crate) tabs: Vec<TabPage>,
+    pub(crate) workspace: OutputWorkspace,
     pub(crate) pending_toplevels: HashMap<WlSurface, PendingToplevel>,
-    pub(crate) active_tab: usize,
-    pub(crate) focused_title: String,
     pub(crate) command_error: Option<&'static str>,
     pub(crate) desktop_hidden: bool,
     pub(crate) ime_enabled: bool,
@@ -104,28 +104,6 @@ pub(crate) struct PendingToplevel {
     pub(crate) window: Window,
     pub(crate) previous_tab: Option<u64>,
     pub(crate) fullscreen: bool,
-}
-
-pub(crate) struct TabPage {
-    pub(crate) id: u64,
-    pub layout: Layout<Window>,
-    pub next_split: Option<Axis>,
-    pub fullscreen: Option<WlSurface>,
-    pub focus: Option<WlSurface>,
-}
-
-impl TabPage {
-    pub fn new() -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-        Self {
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-            layout: Layout::Empty,
-            next_split: None,
-            fullscreen: None,
-            focus: None,
-        }
-    }
 }
 
 impl ViWm {
@@ -192,10 +170,8 @@ impl ViWm {
             display_handle: dh,
 
             space,
-            tabs: vec![TabPage::new()],
+            workspace: OutputWorkspace::default(),
             pending_toplevels: HashMap::new(),
-            active_tab: 0,
-            focused_title: String::new(),
             command_error: None,
             desktop_hidden: false,
             ime_enabled: false,
@@ -245,24 +221,32 @@ impl ViWm {
         }
     }
 
+    // Bind the workspace explicitly rather than infer the active output from
+    // Smithay's Space iteration order. Both backends currently bind exactly one.
+    pub(crate) fn register_output(&mut self, output: &Output, location: Point<i32, Logical>) {
+        self.workspace.bind_output(output);
+        self.space.map_output(output, location);
+    }
+
+    pub(crate) fn active_output(&self) -> Option<&Output> {
+        self.workspace.output()
+    }
+
+    pub(crate) fn active_output_geometry(&self) -> Option<Rectangle<i32, Logical>> {
+        self.active_output()
+            .and_then(|output| self.space.output_geometry(output))
+    }
+
     pub(crate) fn tab(&self) -> &TabPage {
-        &self.tabs[self.active_tab]
+        self.workspace.tab()
     }
 
     pub(crate) fn tab_mut(&mut self) -> &mut TabPage {
-        &mut self.tabs[self.active_tab]
+        self.workspace.tab_mut()
     }
 
     pub(crate) fn window_on_tab(&self, root: &WlSurface) -> Option<(usize, &Window)> {
-        self.tabs.iter().enumerate().find_map(|(index, page)| {
-            page.layout
-                .find(&|window| {
-                    window
-                        .toplevel()
-                        .is_some_and(|top| top.wl_surface() == root)
-                })
-                .map(|window| (index, window))
-        })
+        self.workspace.window_on_tab(root)
     }
 
     fn init_wayland_listener(display: Display<ViWm>, event_loop: &mut EventLoop<ViWm>) -> OsString {
@@ -339,14 +323,10 @@ impl ViWm {
         if !self.show_toolbar() {
             return false;
         }
-        self.space
-            .outputs()
-            .next()
-            .and_then(|output| self.space.output_geometry(output))
-            .is_some_and(|mut bounds| {
-                bounds.size.h = crate::toolbar::height(bounds.size.h);
-                bounds.to_f64().contains(pos)
-            })
+        self.active_output_geometry().is_some_and(|mut bounds| {
+            bounds.size.h = crate::toolbar::height(bounds.size.h);
+            bounds.to_f64().contains(pos)
+        })
     }
 }
 

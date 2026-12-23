@@ -83,18 +83,13 @@ impl ViWm {
         let Some((tab, window)) = self.window_on_tab(&parent.surface) else {
             return;
         };
-        if tab != self.active_tab {
+        if tab != self.workspace.active_tab {
             return;
         }
         let Some(location) = self.space.element_location(window) else {
             return;
         };
-        let Some(output) = self
-            .space
-            .outputs()
-            .next()
-            .and_then(|o| self.space.output_geometry(o))
-        else {
+        let Some(output) = self.active_output_geometry() else {
             return;
         };
         let origin = location - window.geometry().loc;

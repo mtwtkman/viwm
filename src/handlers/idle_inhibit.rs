@@ -37,7 +37,7 @@ impl ViWm {
         let inhibited = self.idle_output_active
             && !self.desktop_hidden
             && !self.idle_inhibitors.is_empty()
-            && self.space.outputs().next().is_some()
+            && self.active_output().is_some()
             && self.space.elements().any(|window| {
                 window
                     .toplevel()

@@ -31,7 +31,7 @@ impl WlrLayerShellHandler for ViWm {
         layer: Layer,
         namespace: String,
     ) {
-        let output = self.space.outputs().next().cloned();
+        let output = self.active_output().cloned();
         let output = output.filter(|o| {
             requested_output
                 .as_ref()
@@ -68,7 +68,7 @@ smithay::delegate_layer_shell!(ViWm);
 
 impl ViWm {
     fn launcher_layer(&self) -> Option<(Output, LayerSurface)> {
-        let output = self.space.outputs().next()?;
+        let output = self.active_output()?;
         let map = layer_map_for_output(output);
         let layer = map.layers().next()?.clone();
         Some((output.clone(), layer))
@@ -152,7 +152,7 @@ impl ViWm {
             }
             let focus = previous.filter(|s| {
                 self.window_on_tab(s)
-                    .is_some_and(|(tab, _)| tab == self.active_tab)
+                    .is_some_and(|(tab, _)| tab == self.workspace.active_tab)
             });
             self.set_window_focus(focus, SERIAL_COUNTER.next_serial());
             if let Some(target) = insert_target {

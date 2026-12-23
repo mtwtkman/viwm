@@ -740,10 +740,7 @@ impl ViWm {
                 event.time_msec(),
             ),
             InputEvent::PointerMotion { event, .. } => {
-                let Some(output) = self.space.outputs().next() else {
-                    return;
-                };
-                let Some(geo) = self.space.output_geometry(output) else {
+                let Some(geo) = self.active_output_geometry() else {
                     return;
                 };
                 let pointer = self.seat.get_pointer().unwrap();
@@ -767,9 +764,9 @@ impl ViWm {
                 pointer.frame(self);
             }
             InputEvent::PointerMotionAbsolute { event, .. } => {
-                let output = self.space.outputs().next().unwrap();
-
-                let output_geo = self.space.output_geometry(output).unwrap();
+                let Some(output_geo) = self.active_output_geometry() else {
+                    return;
+                };
 
                 let pos = event.position_transformed(output_geo.size) + output_geo.loc.to_f64();
 
