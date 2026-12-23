@@ -40,22 +40,29 @@ fn default_script(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> 
 
 pub(crate) fn resolve(explicit: Option<&OsStr>, disabled: bool) -> Option<OsString> {
     if disabled {
+        eprintln!("Session startup script disabled.");
         return None;
     }
     if let Some(path) = explicit {
         return Some(path.to_owned());
     }
-    let path = default_script(
+    let Some(path) = default_script(
         std::env::var_os("XDG_CONFIG_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
-    )?;
+    ) else {
+        eprintln!("No default session init path (XDG_CONFIG_HOME and HOME unavailable).");
+        return None;
+    };
     match std::fs::metadata(&path) {
         Ok(metadata) if metadata.is_file() => Some(path.into_os_string()),
         Ok(_) => {
             eprintln!("Session init is not a regular file: {path:?}");
             None
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            eprintln!("Session init not found at {path:?}; skipping.");
+            None
+        }
         Err(error) => {
             eprintln!("Could not inspect session init {path:?}: {error}");
             None
@@ -153,16 +160,20 @@ pub(crate) fn stop_fuzzel(state: &mut ViWm) {
 }
 
 fn spawn(state: &ViWm, path: &OsStr) -> io::Result<()> {
+    let absolute = std::path::absolute(path)?;
     watch(
         &state.loop_handle,
-        wayland_command(state, std::path::absolute(path)?),
+        wayland_command(state, &absolute),
         |_, result| match result {
-            Ok(status) if status.success() => {}
             Ok(status) => eprintln!("Session startup script exited: {status}"),
             Err(error) => eprintln!("Could not reap session startup script: {error}"),
         },
-    )
-    .map(|_| ())
+    )?;
+    eprintln!(
+        "Session startup script started: {absolute:?} (WAYLAND_DISPLAY={:?})",
+        state.socket_name
+    );
+    Ok(())
 }
 
 fn wayland_command(state: &ViWm, program: impl AsRef<OsStr>) -> Command {
