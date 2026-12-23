@@ -31,14 +31,24 @@ impl WlrLayerShellHandler for ViWm {
         layer: Layer,
         namespace: String,
     ) {
-        let output = launch_origin(surface.wl_surface())
-            .filter(|output| self.workspace_for_output(output).is_some())
-            .or_else(|| self.active_output().cloned());
-        let output = output.filter(|o| {
-            requested_output
-                .as_ref()
-                .is_none_or(|r| Output::from_resource(r).as_ref() == Some(o))
-        });
+        let origin = launch_origin(surface.wl_surface())
+            .filter(|output| self.workspace_for_output(output).is_some());
+        let output = if origin.is_some() {
+            // A configured launcher may explicitly select another monitor.
+            // Its layer is allowed there, but its selected application keeps
+            // the original launch route's placement and output.
+            match requested_output.as_ref() {
+                Some(requested) => Output::from_resource(requested)
+                    .filter(|output| self.workspace_for_output(output).is_some()),
+                None => origin,
+            }
+        } else {
+            self.active_output().cloned().filter(|output| {
+                requested_output
+                    .as_ref()
+                    .is_none_or(|r| Output::from_resource(r).as_ref() == Some(output))
+            })
+        };
         if self.desktop_hidden || !matches!(layer, Layer::Top | Layer::Overlay) {
             surface.send_close();
             return;
@@ -137,7 +147,7 @@ impl ViWm {
 
     pub(crate) fn insert_on_launch_focus(&mut self, target: WlSurface) {
         if let Some(launcher) = self.launcher_focus.as_mut() {
-            // The app may map before fuzzel releases its exclusive focus.
+            // The app may map before the launcher releases its exclusive focus.
             launcher.insert_target = Some(target);
         } else if !self.desktop_hidden
             && self.seat.get_keyboard().unwrap().current_focus().as_ref() == Some(&target)

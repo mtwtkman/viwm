@@ -11,7 +11,13 @@ XDG_RUNTIME_DIR=$(mktemp -d)
 export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config" XDG_CACHE_HOME="$XDG_RUNTIME_DIR/cache"
 export XDG_DATA_HOME="$XDG_RUNTIME_DIR/data" XDG_DATA_DIRS="$XDG_RUNTIME_DIR/system"
 d=$XDG_RUNTIME_DIR
-mkdir -p "$XDG_DATA_HOME/applications" "$XDG_DATA_DIRS" "$d/bin"
+mkdir -p "$XDG_DATA_HOME/applications" "$XDG_DATA_DIRS" "$d/bin" "$XDG_CONFIG_HOME/viwm"
+cat >"$XDG_CONFIG_HOME/viwm/config" <<'CONFIG'
+monitor_background = #243148
+monitor_foreground = #FAE29C
+active_monitor_background = #467A58
+active_monitor_foreground = #F4F0D0
+CONFIG
 export REAL_FUZZEL
 REAL_FUZZEL=$(command -v fuzzel)
 cat >"$d/bin/fuzzel" <<'FUZZEL'
@@ -96,9 +102,13 @@ WAYLAND_DISPLAY=$(cat "$d/socket") stdbuf -oL wev >"$rightlog" 2>&1 &
 right=$!
 wait_for grep -Eq "$enter_pattern" "$rightlog"
 wait_for full_tile "$rightlog" "$((host_width - half))"
+wait_for python3 "$2/toolbar-pixels.py" "$host" monitor 0 24 243148 fae29c
+wait_for python3 "$2/toolbar-pixels.py" "$host" monitor "$half" 24 467a58 f4f0d0
 
 xdotool key Super_L+w h a
 wait_for grep -Fq "utf8: 'a'" "$left"
+wait_for python3 "$2/toolbar-pixels.py" "$host" monitor 0 24 467a58 f4f0d0
+wait_for python3 "$2/toolbar-pixels.py" "$host" monitor "$half" 24 243148 fae29c
 xdotool key Super_L+w l b
 wait_for grep -Fq "utf8: 'b'" "$rightlog"
 printf 'Directional focus crosses two adjacent outputs without changing Insert mode.\n'
@@ -171,8 +181,9 @@ xdotool key Super_L+w l Super_L+Escape g t i d
 wait_for grep -Fq "utf8: 'd'" "$rightlog"
 printf 'Tab switching on one output preserves the other output layout and focus routing.\n'
 
-# At a monitor edge, Shift+h transfers the right tile to the left output.
-xdotool key Super_L+Escape Shift+h i e
+# At a monitor edge, the Super+w Shift+h chord transfers the right tile
+# to the left output while retaining Insert mode.
+xdotool key Super_L+w Shift+h e
 wait_for grep -Fq "utf8: 'e'" "$rightlog"
 split_tile() {
     local geometry w h
@@ -183,7 +194,7 @@ split_tile() {
 }
 wait_for split_tile "$left"
 wait_for split_tile "$rightlog"
-printf 'Window transfer creates a split on the neighboring output.\n'
+printf 'Super+w Shift+h transfers the window into a split on the neighboring output without changing Insert mode.\n'
 
 # Both advertised outputs must show actual lock surfaces and stay black
 # after the locker exits; this is a nested fixture, not authentication.

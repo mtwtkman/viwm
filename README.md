@@ -17,7 +17,7 @@ is opt-in; XWayland is outside its scope.
 - Build from source: Rust/Cargo, a C toolchain, pkg-config, and the development
   packages for the libraries above.
 
-Optional programs: foot (default terminal), fuzzel (application launcher),
+Optional programs: foot (default terminal), fuzzel (default launcher) or wofi,
 Fcitx 5 and an input engine such as Mozc (IME), swaylock and swayidle
 (lock/idle in native mode), and Fontconfig (font selection by family name).
 
@@ -72,6 +72,7 @@ and cancel with Esc (or Backspace on an empty command).
 | `i` | Return to Insert |
 | `hjkl` | Focus a neighboring window (Normal) |
 | `Super+w`, then `hjkl` | Focus without switching to Normal |
+| `Super+w`, then `Shift+hjkl` | Move a window without switching to Normal |
 | `Shift+hjkl` | Swap windows (Normal) |
 | `+` / `-`, `>` / `<` | Resize height or width (Normal) |
 | `Super+w`, then `=` | Equalize splits |
@@ -79,14 +80,14 @@ and cancel with Esc (or Backspace on an empty command).
 | `t`, `gt` / `gT`, `Shift+t` | Create, cycle, or close an empty tab (Normal) |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Move the focused window to the next/previous tab (Normal) |
 | `f` | Toggle fullscreen (Normal) |
-| `Alt+Space` | Launch an app via fuzzel (same as `:app`) |
+| `Alt+Space` | Launch an app with the configured launcher (same as `:app`) |
 | `Super+Enter` | Reopen the startup client (native) |
 | `Ctrl+Alt+F1–F12` | Switch TTY (native) |
 | `Super+Shift+e` | Exit viwm |
 
 | Command | Action |
 | --- | --- |
-| `:app` | Launch an app via fuzzel with automatic placement |
+| `:app` | Launch an app with automatic placement |
 | `:sp` / `:vsp` | Launch in a top/bottom or side-by-side split |
 | `:tab` | Launch in a new tab |
 | `:q` | Close the focused window |
@@ -101,6 +102,9 @@ viwm reads `$XDG_CONFIG_HOME/viwm/config` (default
 # Default native output mode
 multi_monitor = false
 
+# Default launcher (or: wofi --show drun)
+launcher = fuzzel
+
 # Default appearance
 font = builtin                  # or Hack Nerd Font Mono
 font_size = 8
@@ -112,6 +116,12 @@ command_background = #4A3753
 insert_foreground = #EFF2F6
 normal_foreground = #EFF2F6
 command_foreground = #EFF2F6
+
+# Monitor badges (only shown with two or more outputs)
+monitor_background = #161D2C
+monitor_foreground = #EFF2F6
+active_monitor_background = #507A52
+active_monitor_foreground = #EFF2F6
 ```
 
 Use an installed font family (requires `fc-match`) or an absolute TTF/OTF
@@ -119,18 +129,42 @@ file path. Sizes are in pixels: 8–32 for the font, 12–64 for the toolbar,
 with at least four pixels of vertical padding. Colors use `#RRGGBB`.
 Restart viwm to apply changes.
 
+The launcher is an executable and optional arguments (quotes and backslash
+escapes are supported; no shell expansion). For Wofi use
+`launcher = wofi --show drun`. A custom launcher must run in the foreground
+as a Wayland layer-shell client and spawn the selected application before
+exiting (not daemonize or replace itself with the application). viwm retains
+originating-output placement for launched windows. Fuzzel/Wofi automatically
+receive the active monitor unless an explicit monitor option is provided.
+
 ### Native multi-monitor (experimental)
 
 Set `multi_monitor = true` before launching `viwm --native` with displays
-connected to the same GPU. Usable connected outputs are arranged from left
-to right at their native resolutions. Each monitor has independent tiling,
-tabs, fullscreen state and a toolbar. Directional focus and window movement
-can cross monitor edges; launchers target the active monitor.
+connected to the same GPU. Optionally specify each connector's absolute
+logical x/y position, for example:
 
-The default `false` retains the single-output DRM selection path. Live
-hotplug, manual positioning, mirroring, fractional scale and multiple GPUs
-are not yet supported. Two-output WM and lock behavior is exercised in
-nested CI; native DRM/KMS hardware validation is a separate requirement.
+```ini
+multi_monitor = true
+output.HDMI-A-1 = 0 0
+output.eDP-1 = 1920 0
+```
+
+Use connector names reported in the startup log (`Native output NAME:
+WIDTHxHEIGHT at X,Y`). Negative positions are supported. Unrecognized or
+disconnected connectors are ignored; unspecified outputs are placed
+to the right of configured ones at their native resolutions. Overlapping
+configured rectangles fall back to automatic positioning for the later output.
+No config reload is performed.
+
+Each monitor has independent tiling, tabs, fullscreen state and a toolbar.
+The leftmost square badge shows its number (ordered by x, then y); the
+active monitor is highlighted. With only one usable output the badge is
+not shown. Directional focus and window movement can cross monitor edges;
+launchers target the active monitor.
+
+The default `false` retains the single-output DRM selection path and ignores
+output positions. Live hotplug, mirroring, fractional scale and multiple GPUs
+are not yet supported.
 
 ### Session initialization
 

@@ -37,6 +37,22 @@ try:
             raise SystemExit(matches == expected.startswith("!"))
         finally:
             destroy_image(image)
+    if argv[2] == "monitor":
+        # The built-in font draws a square, opaque monitor badge at each
+        # output's left edge. The corners must be its own configured color.
+        x0, height = map(int, argv[3:5])
+        bg, fg = (int(value, 16) for value in argv[5:7])
+        image = get_image(display, int(argv[1]), x0, 0, height, height, c_ulong(-1).value, 2)
+        if not image:
+            raise SystemExit("Could not read the monitor badge")
+        try:
+            colors = {get_pixel(image, x, y) & 0xFFFFFF
+                      for x in range(height) for y in range(height)}
+            corners = {get_pixel(image, x, y) & 0xFFFFFF
+                       for x in (0, height - 1) for y in (0, height - 1)}
+            raise SystemExit(colors != {bg, fg} or corners != {bg})
+        finally:
+            destroy_image(image)
     if argv[2] == "foreground":
         height = int(argv[3])
         bg, fg = (int(value, 16) for value in argv[4:6])

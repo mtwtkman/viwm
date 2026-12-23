@@ -34,7 +34,7 @@ jobs:
           fi
       - name: Install nested input test tools
         if: github.event_name == 'pull_request'
-        run: sudo apt-get install -y libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool wev foot fuzzel swayidle swaylock wayland-protocols python3-gi gir1.2-gtk-4.0 fontconfig fonts-dejavu-core
+        run: sudo apt-get install -y libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool wev foot fuzzel wofi shared-mime-info swayidle swaylock wayland-protocols python3-gi gir1.2-gtk-4.0 fontconfig fonts-dejavu-core
       - name: Check nested Wayland input
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
@@ -60,6 +60,10 @@ jobs:
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
         run: bash tests/nested-multi-output.sh ./target/debug/viwm
+      - name: Verify configured Wofi launcher
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 2
+        run: bash tests/nested-configured-launcher.sh ./target/debug/viwm
       - name: Verify startup-only toolbar appearance
         if: github.event_name == 'pull_request'
         timeout-minutes: 2

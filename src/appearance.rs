@@ -19,7 +19,19 @@ pub(crate) struct Appearance {
     pub(crate) insert_foreground: [u8; 4],
     pub(crate) normal_foreground: [u8; 4],
     pub(crate) command_foreground: [u8; 4],
+    pub(crate) monitor_background: [u8; 4],
+    pub(crate) monitor_foreground: [u8; 4],
+    pub(crate) active_monitor_background: [u8; 4],
+    pub(crate) active_monitor_foreground: [u8; 4],
 }
+
+#[derive(Debug, Default, Eq, PartialEq)]
+struct SessionOptions {
+    launcher: Option<String>,
+    positions: Vec<(String, (i32, i32))>,
+}
+
+type ParsedConfig = (Appearance, Option<String>, bool, SessionOptions);
 
 impl Appearance {
     pub(crate) const DEFAULT: Self = Self {
@@ -32,13 +44,18 @@ impl Appearance {
         insert_foreground: [0xef, 0xf2, 0xf6, 0xff],
         normal_foreground: [0xef, 0xf2, 0xf6, 0xff],
         command_foreground: [0xef, 0xf2, 0xf6, 0xff],
+        monitor_background: [0x16, 0x1d, 0x2c, 0xff],
+        monitor_foreground: [0xef, 0xf2, 0xf6, 0xff],
+        active_monitor_background: [0x50, 0x7a, 0x52, 0xff],
+        active_monitor_foreground: [0xef, 0xf2, 0xf6, 0xff],
     };
 
-    fn parse(text: &str) -> io::Result<(Self, Option<String>, bool)> {
+    fn parse(text: &str) -> io::Result<ParsedConfig> {
         let mut value = Self::DEFAULT;
         let mut seen = 0u16;
         let mut font = None;
         let mut multi_monitor = false;
+        let mut session = SessionOptions::default();
         for (index, line) in text.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -53,6 +70,38 @@ impl Appearance {
             let (key, field) = line.split_once('=').ok_or_else(invalid)?;
             let key = key.trim();
             let field = before_comment(key, field);
+            if let Some(name) = key.strip_prefix("output.") {
+                if name.is_empty()
+                    || !name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    || session
+                        .positions
+                        .iter()
+                        .any(|(existing, _)| existing == name)
+                {
+                    return Err(invalid());
+                }
+                let mut values = field.split_whitespace();
+                let mut coordinate = || -> io::Result<i32> {
+                    let n: i32 = values
+                        .next()
+                        .ok_or_else(invalid)?
+                        .parse()
+                        .map_err(|_| invalid())?;
+                    // A generous practical bound keeps global geometry arithmetic safe.
+                    if !(-1_000_000..=1_000_000).contains(&n) {
+                        return Err(invalid());
+                    }
+                    Ok(n)
+                };
+                let (x, y) = (coordinate()?, coordinate()?);
+                if values.next().is_some() {
+                    return Err(invalid());
+                }
+                session.positions.push((name.to_owned(), (x, y)));
+                continue;
+            }
             let bit = match key {
                 "font_size" => {
                     value.font_size = field.parse().map_err(|_| invalid())?;
@@ -94,6 +143,27 @@ impl Appearance {
                     };
                     512
                 }
+                "launcher" => {
+                    crate::startup::parse_launcher_command(field).map_err(|_| invalid())?;
+                    session.launcher = (field != "fuzzel").then(|| field.to_owned());
+                    1024
+                }
+                "monitor_background" => {
+                    value.monitor_background = color(field).ok_or_else(invalid)?;
+                    2048
+                }
+                "monitor_foreground" => {
+                    value.monitor_foreground = color(field).ok_or_else(invalid)?;
+                    4096
+                }
+                "active_monitor_background" => {
+                    value.active_monitor_background = color(field).ok_or_else(invalid)?;
+                    8192
+                }
+                "active_monitor_foreground" => {
+                    value.active_monitor_foreground = color(field).ok_or_else(invalid)?;
+                    16384
+                }
                 "font" => {
                     if field.is_empty() || field.chars().any(char::is_control) {
                         return Err(invalid());
@@ -118,7 +188,7 @@ impl Appearance {
             ));
         }
         value.cell_width = value.font_size;
-        Ok((value, font, multi_monitor))
+        Ok((value, font, multi_monitor, session))
     }
 }
 
@@ -127,6 +197,35 @@ impl Appearance {
 // paths keep embedded hashes unless separated by whitespace.
 fn before_comment<'a>(key: &str, field: &'a str) -> &'a str {
     let field = field.trim();
+    if key == "launcher" {
+        // Inline comments outside quoted/escaped argv only.
+        let mut quote = None;
+        let mut escaped = false;
+        let mut whitespace = true;
+        for (index, character) in field.char_indices() {
+            if escaped {
+                escaped = false;
+                whitespace = false;
+                continue;
+            }
+            if character == '\\' && quote != Some('\'') {
+                escaped = true;
+                whitespace = false;
+                continue;
+            }
+            if let Some(active) = quote {
+                if active == character {
+                    quote = None;
+                }
+            } else if character == '\'' || character == '"' {
+                quote = Some(character);
+            } else if character == '#' && whitespace {
+                return field[..index].trim_end();
+            }
+            whitespace = character.is_whitespace();
+        }
+        return field;
+    }
     if key == "font" {
         let mut whitespace = true;
         for (index, character) in field.char_indices() {
@@ -170,7 +269,7 @@ fn default_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     config_directory(xdg, home).map(|path| path.join("config"))
 }
 
-fn read(path: &Path, required: bool) -> io::Result<(Appearance, Option<String>, bool)> {
+fn read(path: &Path, required: bool) -> io::Result<ParsedConfig> {
     const MAX_BYTES: u64 = 4096;
     let result = (|| {
         let file = match OpenOptions::new()
@@ -180,7 +279,7 @@ fn read(path: &Path, required: bool) -> io::Result<(Appearance, Option<String>, 
         {
             Ok(file) => file,
             Err(error) if !required && error.kind() == io::ErrorKind::NotFound => {
-                return Ok((Appearance::DEFAULT, None, false));
+                return Ok((Appearance::DEFAULT, None, false, SessionOptions::default()));
             }
             Err(error) => return Err(error),
         };
@@ -209,9 +308,26 @@ fn read(path: &Path, required: bool) -> io::Result<(Appearance, Option<String>, 
 }
 
 static APPEARANCE: OnceLock<Appearance> = OnceLock::new();
+static SESSION: OnceLock<SessionOptions> = OnceLock::new();
+
+pub(crate) fn launcher_command() -> &'static str {
+    SESSION
+        .get()
+        .and_then(|session| session.launcher.as_deref())
+        .unwrap_or("fuzzel")
+}
+
+pub(crate) fn output_position(name: &str) -> Option<(i32, i32)> {
+    SESSION
+        .get()?
+        .positions
+        .iter()
+        .find(|(connector, _)| connector == name)
+        .map(|(_, position)| *position)
+}
 
 pub(crate) fn initialize(explicit: Option<&OsStr>) -> io::Result<bool> {
-    let (mut value, font, multi_monitor) = if let Some(path) = explicit {
+    let (mut value, font, multi_monitor, mut session) = if let Some(path) = explicit {
         read(Path::new(path), true)?
     } else if let Some(path) = default_path(
         std::env::var_os("XDG_CONFIG_HOME").as_deref(),
@@ -219,7 +335,7 @@ pub(crate) fn initialize(explicit: Option<&OsStr>) -> io::Result<bool> {
     ) {
         read(&path, false)?
     } else {
-        (Appearance::DEFAULT, None, false)
+        (Appearance::DEFAULT, None, false, SessionOptions::default())
     };
     if let Some(font) = font {
         value.cell_width = crate::toolbar_font::initialize(&font, value.font_size, value.height)?;
@@ -227,6 +343,12 @@ pub(crate) fn initialize(explicit: Option<&OsStr>) -> io::Result<bool> {
     APPEARANCE
         .set(value)
         .map_err(|_| io::Error::other("Appearance already initialized"))?;
+    if !multi_monitor {
+        session.positions = Vec::new();
+    }
+    SESSION
+        .set(session)
+        .map_err(|_| io::Error::other("Session configuration already initialized"))?;
     Ok(multi_monitor)
 }
 
@@ -240,7 +362,7 @@ mod tests {
 
     #[test]
     fn partial_config_uses_defaults_and_parses_rgb_colors() {
-        let (parsed, font, multi_monitor) = Appearance::parse(
+        let (parsed, font, multi_monitor, _) = Appearance::parse(
             "# comment\nfont_size = 12\ntoolbar_height=32\nnormal_background=#abcDEF\ncommand_background=#123456\n",
         )
         .unwrap();
@@ -257,13 +379,13 @@ mod tests {
         );
         assert_eq!(
             Appearance::parse("").unwrap(),
-            (Appearance::DEFAULT, None, false)
+            (Appearance::DEFAULT, None, false, SessionOptions::default())
         );
     }
 
     #[test]
     fn full_line_and_inline_comments_preserve_color_hashes_and_font_paths() {
-        let (style, font, _) = Appearance::parse(
+        let (style, font, _, _) = Appearance::parse(
             "  # font_size = 99\nfont_size=12# pixels\ntoolbar_height = 32  # px\ninsert_background = #112233 # dark\ncommand_foreground=#abcdef# light\nfont = /home/me/Font#1.ttf # file\n",
         ).unwrap();
         assert_eq!(style.font_size, 12);
@@ -314,7 +436,7 @@ mod tests {
 
     #[test]
     fn foregrounds_are_independent_and_use_defaults_when_absent() {
-        let (style, _, _) = Appearance::parse(
+        let (style, _, _, _) = Appearance::parse(
             "insert_foreground=#112233\nnormal_foreground=#456789\ncommand_foreground=#abcdef",
         )
         .unwrap();
@@ -330,7 +452,7 @@ mod tests {
     #[test]
     fn font_selector_supports_builtin_name_and_path() {
         for name in ["Hack Nerd Font Mono", "/home/me/Fonts/Hack Regular.ttf"] {
-            let (_, font, _) = Appearance::parse(&format!("font={name}")).unwrap();
+            let (_, font, _, _) = Appearance::parse(&format!("font={name}")).unwrap();
             assert_eq!(font.as_deref(), Some(name));
         }
         assert_eq!(Appearance::parse("font=builtin").unwrap().1, None);
@@ -338,13 +460,47 @@ mod tests {
 
     #[test]
     fn multi_monitor_is_explicit_and_startup_only() {
-        let (style, font, multi) = Appearance::parse("multi_monitor = true # opt in").unwrap();
+        let (style, font, multi, _) = Appearance::parse("multi_monitor = true # opt in").unwrap();
         assert_eq!(style, Appearance::DEFAULT);
         assert_eq!(font, None);
         assert!(multi);
         assert!(!Appearance::parse("multi_monitor=false").unwrap().2);
         assert!(Appearance::parse("multi_monitor=yes").is_err());
         assert!(Appearance::parse("multi_monitor=true\nmulti_monitor=false").is_err());
+    }
+
+    #[test]
+    fn output_positions_launcher_and_monitor_palette_parse_once() {
+        let (style, _, multi, session) = Appearance::parse(
+            "multi_monitor=true\noutput.HDMI-A-1=0 0 # external\noutput.eDP-1=-1366 200\nlauncher=wofi --show drun # command\nmonitor_foreground=#112233\nactive_monitor_background=#445566"
+        ).unwrap();
+        assert!(multi);
+        assert_eq!(
+            session.positions,
+            vec![("HDMI-A-1".into(), (0, 0)), ("eDP-1".into(), (-1366, 200))]
+        );
+        assert_eq!(session.launcher.as_deref(), Some("wofi --show drun"));
+        assert_eq!(style.monitor_foreground, [0x11, 0x22, 0x33, 255]);
+        assert_eq!(style.active_monitor_background, [0x44, 0x55, 0x66, 255]);
+        assert_eq!(
+            Appearance::parse("launcher=custom 'foo # bar' # comment")
+                .unwrap()
+                .3
+                .launcher
+                .as_deref(),
+            Some("custom 'foo # bar'")
+        );
+        for invalid in [
+            "output.=0 0",
+            "output.DP-1=0",
+            "output.DP-1=0 0 0",
+            "output.DP-1=9999999 0",
+            "output.DP-1=0 0\noutput.DP-1=1 1",
+            "launcher=",
+            "launcher=wofi\nlauncher=fuzzel",
+        ] {
+            assert!(Appearance::parse(invalid).is_err(), "{invalid}");
+        }
     }
 
     #[test]
