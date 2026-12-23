@@ -1,4 +1,4 @@
-//! Startup-only appearance configuration. No watcher or reload path.
+//! Startup-only session and appearance configuration. No watcher or reload path.
 use std::{
     ffi::OsStr,
     fs::OpenOptions,
@@ -34,10 +34,11 @@ impl Appearance {
         command_foreground: [0xef, 0xf2, 0xf6, 0xff],
     };
 
-    fn parse(text: &str) -> io::Result<(Self, Option<String>)> {
+    fn parse(text: &str) -> io::Result<(Self, Option<String>, bool)> {
         let mut value = Self::DEFAULT;
         let mut seen = 0u16;
         let mut font = None;
+        let mut multi_monitor = false;
         for (index, line) in text.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -85,6 +86,14 @@ impl Appearance {
                     value.command_foreground = color(field).ok_or_else(invalid)?;
                     256
                 }
+                "multi_monitor" => {
+                    multi_monitor = match field {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err(invalid()),
+                    };
+                    512
+                }
                 "font" => {
                     if field.is_empty() || field.chars().any(char::is_control) {
                         return Err(invalid());
@@ -109,7 +118,7 @@ impl Appearance {
             ));
         }
         value.cell_width = value.font_size;
-        Ok((value, font))
+        Ok((value, font, multi_monitor))
     }
 }
 
@@ -161,7 +170,7 @@ fn default_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     config_directory(xdg, home).map(|path| path.join("config"))
 }
 
-fn read(path: &Path, required: bool) -> io::Result<(Appearance, Option<String>)> {
+fn read(path: &Path, required: bool) -> io::Result<(Appearance, Option<String>, bool)> {
     const MAX_BYTES: u64 = 4096;
     let result = (|| {
         let file = match OpenOptions::new()
@@ -171,7 +180,7 @@ fn read(path: &Path, required: bool) -> io::Result<(Appearance, Option<String>)>
         {
             Ok(file) => file,
             Err(error) if !required && error.kind() == io::ErrorKind::NotFound => {
-                return Ok((Appearance::DEFAULT, None));
+                return Ok((Appearance::DEFAULT, None, false));
             }
             Err(error) => return Err(error),
         };
@@ -201,8 +210,8 @@ fn read(path: &Path, required: bool) -> io::Result<(Appearance, Option<String>)>
 
 static APPEARANCE: OnceLock<Appearance> = OnceLock::new();
 
-pub(crate) fn initialize(explicit: Option<&OsStr>) -> io::Result<()> {
-    let (mut value, font) = if let Some(path) = explicit {
+pub(crate) fn initialize(explicit: Option<&OsStr>) -> io::Result<bool> {
+    let (mut value, font, multi_monitor) = if let Some(path) = explicit {
         read(Path::new(path), true)?
     } else if let Some(path) = default_path(
         std::env::var_os("XDG_CONFIG_HOME").as_deref(),
@@ -210,7 +219,7 @@ pub(crate) fn initialize(explicit: Option<&OsStr>) -> io::Result<()> {
     ) {
         read(&path, false)?
     } else {
-        (Appearance::DEFAULT, None)
+        (Appearance::DEFAULT, None, false)
     };
     if let Some(font) = font {
         value.cell_width = crate::toolbar_font::initialize(&font, value.font_size, value.height)?;
@@ -218,7 +227,7 @@ pub(crate) fn initialize(explicit: Option<&OsStr>) -> io::Result<()> {
     APPEARANCE
         .set(value)
         .map_err(|_| io::Error::other("Appearance already initialized"))?;
-    Ok(())
+    Ok(multi_monitor)
 }
 
 pub(crate) fn current() -> Appearance {
@@ -231,13 +240,14 @@ mod tests {
 
     #[test]
     fn partial_config_uses_defaults_and_parses_rgb_colors() {
-        let (parsed, font) = Appearance::parse(
+        let (parsed, font, multi_monitor) = Appearance::parse(
             "# comment\nfont_size = 12\ntoolbar_height=32\nnormal_background=#abcDEF\ncommand_background=#123456\n",
         )
         .unwrap();
         assert_eq!(parsed.font_size, 12);
         assert_eq!(parsed.cell_width, 12);
         assert!(font.is_none());
+        assert!(!multi_monitor);
         assert_eq!(parsed.height, 32);
         assert_eq!(parsed.normal_background, [0xab, 0xcd, 0xef, 255]);
         assert_eq!(parsed.command_background, [0x12, 0x34, 0x56, 255]);
@@ -245,12 +255,15 @@ mod tests {
             parsed.insert_background,
             Appearance::DEFAULT.insert_background
         );
-        assert_eq!(Appearance::parse("").unwrap(), (Appearance::DEFAULT, None));
+        assert_eq!(
+            Appearance::parse("").unwrap(),
+            (Appearance::DEFAULT, None, false)
+        );
     }
 
     #[test]
     fn full_line_and_inline_comments_preserve_color_hashes_and_font_paths() {
-        let (style, font) = Appearance::parse(
+        let (style, font, _) = Appearance::parse(
             "  # font_size = 99\nfont_size=12# pixels\ntoolbar_height = 32  # px\ninsert_background = #112233 # dark\ncommand_foreground=#abcdef# light\nfont = /home/me/Font#1.ttf # file\n",
         ).unwrap();
         assert_eq!(style.font_size, 12);
@@ -301,7 +314,7 @@ mod tests {
 
     #[test]
     fn foregrounds_are_independent_and_use_defaults_when_absent() {
-        let (style, _) = Appearance::parse(
+        let (style, _, _) = Appearance::parse(
             "insert_foreground=#112233\nnormal_foreground=#456789\ncommand_foreground=#abcdef",
         )
         .unwrap();
@@ -317,10 +330,21 @@ mod tests {
     #[test]
     fn font_selector_supports_builtin_name_and_path() {
         for name in ["Hack Nerd Font Mono", "/home/me/Fonts/Hack Regular.ttf"] {
-            let (_, font) = Appearance::parse(&format!("font={name}")).unwrap();
+            let (_, font, _) = Appearance::parse(&format!("font={name}")).unwrap();
             assert_eq!(font.as_deref(), Some(name));
         }
         assert_eq!(Appearance::parse("font=builtin").unwrap().1, None);
+    }
+
+    #[test]
+    fn multi_monitor_is_explicit_and_startup_only() {
+        let (style, font, multi) = Appearance::parse("multi_monitor = true # opt in").unwrap();
+        assert_eq!(style, Appearance::DEFAULT);
+        assert_eq!(font, None);
+        assert!(multi);
+        assert!(!Appearance::parse("multi_monitor=false").unwrap().2);
+        assert!(Appearance::parse("multi_monitor=yes").is_err());
+        assert!(Appearance::parse("multi_monitor=true\nmulti_monitor=false").is_err());
     }
 
     #[test]

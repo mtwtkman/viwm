@@ -893,7 +893,9 @@ impl ViWm {
         }
         let serial = SERIAL_COUNTER.next_serial();
         let pointer = self.seat.get_pointer().unwrap();
-        let location = pointer.current_location();
+        let location =
+            crate::output::clamp_pointer(self.pointer_geometry(), pointer.current_location())
+                .unwrap_or_else(|| pointer.current_location());
         let under = self.surface_under(location);
         pointer.motion(
             self,
@@ -905,6 +907,7 @@ impl ViWm {
             },
         );
         pointer.frame(self);
+        self.sync_cursor_output();
     }
 
     fn tile_bounds(&self) -> Option<TileRect> {

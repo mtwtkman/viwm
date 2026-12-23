@@ -19,7 +19,7 @@ use smithay::{
             Display, DisplayHandle,
         },
     },
-    utils::{Logical, Point, Rectangle, Serial},
+    utils::{Clock, Logical, Monotonic, Point, Rectangle, Serial, SERIAL_COUNTER},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
         idle_inhibit::IdleInhibitManagerState,
@@ -72,6 +72,7 @@ pub struct ViWm {
     pub(crate) native_action: Option<NativeKeyAction>,
     pub(crate) input_mode: InputMode,
     pub(crate) cursor_image: CursorImageStatus,
+    pub(crate) cursor_output: Option<Output>,
     pub(crate) modal_sequence: ModalSequence,
     pub(crate) focus_prefix_started: Option<u32>,
     // One successful directional move, for reversing an ambiguous boundary.
@@ -195,6 +196,7 @@ impl ViWm {
             native_action: None,
             input_mode: InputMode::default(),
             cursor_image: CursorImageStatus::default_named(),
+            cursor_output: None,
             modal_sequence: ModalSequence::default(),
             focus_prefix_started: None,
             last_directional_focus: None,
@@ -228,6 +230,88 @@ impl ViWm {
         self.workspaces.register(output);
         self.space.map_output(output, location);
         self.sync_lock_outputs();
+    }
+
+    // Only the native backend calls this after retiring/disabling the old
+    // scanout. Keep tabs intact instead of discarding applications.
+    pub(crate) fn retire_output(&mut self, output: &Output, fallback: &Output) {
+        if output == fallback
+            || self.workspaces.get(output).is_none()
+            || self.workspaces.get(fallback).is_none()
+        {
+            return;
+        }
+        let time = Clock::<Monotonic>::new().now().as_millis();
+        self.close_launcher();
+        self.dismiss_popup_grab(time);
+        let was_active = self.active_output() == Some(output);
+        let old_focus = self.desktop_return_focus();
+        let windows: Vec<_> = self
+            .space
+            .elements()
+            .filter(|window| {
+                window
+                    .toplevel()
+                    .and_then(|top| self.workspaces.locate_window(top.wl_surface()))
+                    .is_some_and(|(owner, _, _)| {
+                        owner == output || (was_active && owner == fallback)
+                    })
+            })
+            .cloned()
+            .collect();
+        for window in windows {
+            self.space.unmap_elem(&window);
+        }
+        if !self.workspaces.retire(output, fallback) {
+            return;
+        }
+        for pending in self.pending_toplevels.values_mut() {
+            if pending.output.as_ref() == Some(output) {
+                pending.output = Some(fallback.clone());
+            }
+        }
+        self.space.unmap_output(output);
+        self.sync_lock_outputs();
+        self.retile_output(fallback);
+        if was_active {
+            let focus = old_focus
+                .filter(|surface| {
+                    self.window_on_tab(surface).is_some_and(|(index, window)| {
+                        index == self.workspaces.active.active_tab
+                            && self.space.element_location(window).is_some()
+                    })
+                })
+                .or_else(|| {
+                    self.tab().focus.clone().filter(|surface| {
+                        self.window_on_tab(surface).is_some_and(|(_, window)| {
+                            self.space.element_location(window).is_some()
+                        })
+                    })
+                })
+                .or_else(|| {
+                    self.tab().fullscreen.clone().filter(|surface| {
+                        self.window_on_tab(surface).is_some_and(|(_, window)| {
+                            self.space.element_location(window).is_some()
+                        })
+                    })
+                })
+                .or_else(|| {
+                    self.tab()
+                        .layout
+                        .last()
+                        .filter(|window| self.space.element_location(window).is_some())
+                        .and_then(Window::toplevel)
+                        .map(|top| top.wl_surface().clone())
+                });
+            if self.desktop_hidden {
+                self.session_lock.replace_return_focus(focus);
+            } else {
+                self.set_window_focus(focus.clone(), SERIAL_COUNTER.next_serial());
+                self.refresh_focused_title(focus.as_ref());
+            }
+        }
+        self.refresh_pointer(time);
+        self.sync_cursor_output();
     }
 
     pub(crate) fn active_output(&self) -> Option<&Output> {
@@ -345,11 +429,6 @@ impl ViWm {
                     .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
                     .map(|(s, p)| (s, (p + location).to_f64()))
             })
-    }
-
-    pub(crate) fn show_toolbar(&self) -> bool {
-        self.active_output()
-            .is_some_and(|output| self.show_toolbar_on(output))
     }
 
     pub(crate) fn show_toolbar_on(&self, output: &Output) -> bool {

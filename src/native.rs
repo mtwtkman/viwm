@@ -22,7 +22,13 @@ use smithay::reexports::{
     rustix::fs::OFlags,
 };
 use smithay::utils::DeviceFd;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::{
+    os::fd::{AsFd, BorrowedFd},
+    path::{Path, PathBuf},
+};
+
+mod topology;
+use topology::{assign_crtcs, InlineList};
 
 struct OutputDevice<'a>(BorrowedFd<'a>);
 
@@ -71,6 +77,91 @@ fn select_output(
     Ok(None)
 }
 
+struct OutputSpec {
+    connector: connector::Handle,
+    crtc: crtc::Handle,
+    mode: Mode,
+    name: Option<String>,
+}
+
+fn select_outputs(
+    device: &OutputDevice<'_>,
+    multi_monitor: bool,
+) -> std::io::Result<InlineList<OutputSpec>> {
+    let mut selected = InlineList::default();
+    if !multi_monitor {
+        if let Some((connector, crtc, mode)) = select_output(device)? {
+            selected.push(OutputSpec {
+                connector,
+                crtc,
+                mode,
+                name: None,
+            });
+        }
+        return Ok(selected);
+    }
+
+    let resources = device.resource_handles()?;
+    let mut specs = Vec::new();
+    let mut candidates = Vec::new();
+    for &handle in resources.connectors() {
+        let connector = device.get_connector(handle, false)?;
+        if connector.state() != connector::State::Connected {
+            continue;
+        }
+        let Some(mode) = connector
+            .modes()
+            .iter()
+            .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
+            .or_else(|| connector.modes().first())
+            .copied()
+        else {
+            continue;
+        };
+        let mut preferred = Vec::new();
+        let mut possible = Vec::new();
+        for &encoder_handle in connector.encoders() {
+            let encoder = device.get_encoder(encoder_handle)?;
+            let compatible = resources.filter_crtcs(encoder.possible_crtcs());
+            if let Some(current) = encoder.crtc().filter(|crtc| compatible.contains(crtc)) {
+                if !preferred.contains(&current) {
+                    preferred.push(current);
+                }
+            }
+            for crtc in compatible {
+                if !possible.contains(&crtc) {
+                    possible.push(crtc);
+                }
+            }
+        }
+        for crtc in possible {
+            if !preferred.contains(&crtc) {
+                preferred.push(crtc);
+            }
+        }
+        let name = format!(
+            "{}-{}",
+            connector.interface().as_str(),
+            connector.interface_id()
+        );
+        specs.push((handle, mode, name));
+        candidates.push(preferred);
+    }
+    for ((connector, mode, name), crtc) in specs.into_iter().zip(assign_crtcs(&candidates)) {
+        if let Some(crtc) = crtc {
+            selected.push(OutputSpec {
+                connector,
+                crtc,
+                mode,
+                name: Some(name),
+            });
+        } else {
+            eprintln!("Native output {name}: no independent compatible CRTC");
+        }
+    }
+    Ok(selected)
+}
+
 type RunResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,12 +184,14 @@ struct NativeDevice {
     renderer: GlesRenderer,
     drm: DrmDevice,
     gbm: GbmDevice<DrmDeviceFd>,
+    path: Option<PathBuf>,
 }
 
 struct NativeOutput {
     buffered: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, FrameId>,
     crtc: crtc::Handle,
     mode: Mode,
+    name: Option<String>,
 }
 
 struct SeatFd {
@@ -119,7 +212,9 @@ impl Drop for SeatFd {
 impl NativeDevice {
     fn open(
         session: &LibSeatSession,
-    ) -> RunResult<(SeatFd, Self, NativeOutput, DrmDeviceNotifier)> {
+        multi_monitor: bool,
+        preferred_gpu: Option<&Path>,
+    ) -> RunResult<(SeatFd, Self, InlineList<NativeOutput>, DrmDeviceNotifier)> {
         let seat = session.seat();
         let udev = UdevBackend::new(&seat)?;
         println!("Seat: {seat} (active: {})", session.is_active());
@@ -134,6 +229,9 @@ impl NativeDevice {
         }
 
         for (id, path) in devices {
+            if preferred_gpu.is_some_and(|preferred| preferred != path) {
+                continue;
+            }
             println!("DRM device {id}: {}", path.display());
             let mut fd = SeatFd {
                 session: session.clone(),
@@ -144,12 +242,12 @@ impl NativeDevice {
                 OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
             )?);
             let device = fd.fd.as_ref().unwrap();
-            let Some((connector, crtc, mode)) = select_output(&OutputDevice(device.as_fd()))?
-            else {
+            let selected = select_outputs(&OutputDevice(device.as_fd()), multi_monitor)?;
+            if selected.iter().next().is_none() {
                 continue;
-            };
+            }
             let drm_fd = DrmDeviceFd::new(DeviceFd::from(device.try_clone()?));
-            let (drm, drm_notifier) = DrmDevice::new(drm_fd.clone(), false)?;
+            let (drm, drm_notifier) = DrmDevice::new(drm_fd.clone(), multi_monitor)?;
             println!("  Atomic KMS: {}", drm.is_atomic());
             let gbm = GbmDevice::new(drm_fd)?;
             // GBM owns the native display handle for the EGL display lifetime.
@@ -157,9 +255,29 @@ impl NativeDevice {
             let context = EGLContext::new(&display)?;
             let renderer = unsafe { GlesRenderer::new(context)? };
             println!("  GBM/EGL/GLES initialized");
-            let mut device = Self { renderer, drm, gbm };
-            let output = device.create_output(connector, crtc, mode)?;
-            return Ok((fd, device, output, drm_notifier));
+            let mut device = Self {
+                renderer,
+                drm,
+                gbm,
+                path: multi_monitor.then(|| path.to_path_buf()),
+            };
+            let mut outputs = InlineList::default();
+            for spec in selected.into_items() {
+                let name = spec.name.clone();
+                match device.create_output(spec) {
+                    Ok(output) => outputs.push(output),
+                    Err(error) if multi_monitor => {
+                        eprintln!(
+                            "Native output {} unavailable: {error}",
+                            name.as_deref().unwrap_or("native")
+                        );
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            if outputs.iter().next().is_some() {
+                return Ok((fd, device, outputs, drm_notifier));
+            }
         }
 
         Err(std::io::Error::new(
@@ -169,12 +287,13 @@ impl NativeDevice {
         .into())
     }
 
-    fn create_output(
-        &mut self,
-        connector: connector::Handle,
-        crtc: crtc::Handle,
-        mode: Mode,
-    ) -> RunResult<NativeOutput> {
+    fn create_output(&mut self, spec: OutputSpec) -> RunResult<NativeOutput> {
+        let OutputSpec {
+            connector,
+            crtc,
+            mode,
+            name,
+        } = spec;
         let surface = self.drm.create_surface(crtc, mode, &[connector])?;
         let allocator = GbmAllocator::new(
             self.gbm.clone(),
@@ -192,11 +311,16 @@ impl NativeDevice {
             buffered,
             crtc,
             mode,
+            name,
         })
     }
 }
 
 impl NativeOutput {
+    fn name(&self) -> &str {
+        self.name.as_deref().unwrap_or("native")
+    }
+
     fn size(&self) -> (i32, i32) {
         (i32::from(self.mode.size().0), i32::from(self.mode.size().1))
     }

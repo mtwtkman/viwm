@@ -10,7 +10,9 @@ concurrency:
   cancel-in-progress: true
 jobs:
   rust:
-    runs-on: ubuntu-latest
+    # Main already builds a release binary. Use a generic glibc 2.39
+    # runner for that build so maintainers can test it without compiling.
+    runs-on: ${{ github.ref == 'refs/heads/main' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev libegl1-mesa-dev libgles2-mesa-dev libgbm-dev libudev-dev libinput-dev libseat-dev libpulse-dev pkg-config
@@ -81,4 +83,16 @@ jobs:
       - name: Check the Linux idle sampler
         run: python3 tests/sample-idle.py -v
       - if: github.ref == 'refs/heads/main'
-        run: cargo +stable build --release
+        env:
+          VIWM_BUILD_REVISION: ${{ github.sha }}
+        run: |
+          cargo +stable build --release
+          ./target/release/viwm --version
+      - name: Upload generic main binary for testing
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: viwm-x86_64-linux-glibc-${{ github.sha }}
+          path: target/release/viwm
+          if-no-files-found: error
+          retention-days: 7

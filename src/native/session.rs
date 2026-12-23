@@ -1,6 +1,7 @@
 use super::{
-    confirm_presented, flip_timeout, FrameId, LibSeatSessionNotifier, NativeDevice, NativeOutput,
-    RunResult, SeatFd,
+    confirm_presented, flip_timeout,
+    topology::{FlipEvents, InlineList},
+    FrameId, LibSeatSessionNotifier, NativeDevice, NativeOutput, RunResult, SeatFd,
 };
 use crate::{
     cursor::CursorRenderer,
@@ -14,24 +15,25 @@ use smithay::{
         drm::DrmEvent,
         input::{ButtonState, InputEvent, PointerButtonEvent},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
-        renderer::{damage::OutputDamageTracker, Bind},
+        renderer::{damage::OutputDamageTracker, gles::GlesRenderer, Bind},
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
     },
     input::pointer::ButtonEvent,
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
         calloop::{Dispatcher, EventLoop, LoopHandle, RegistrationToken},
+        drm::control::crtc,
         input::Libinput,
-        wayland_server::Display,
+        wayland_server::{backend::GlobalId, Display},
     },
-    utils::{Clock, Monotonic, Transform, SERIAL_COUNTER},
+    utils::{Clock, Logical, Monotonic, Point, Transform, SERIAL_COUNTER},
 };
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeSet,
     ffi::OsStr,
     io,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     rc::Rc,
     time::{Duration, Instant},
@@ -42,7 +44,7 @@ const VT_HANDOFF_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 struct ScanoutEvents {
-    flipped: bool,
+    flipped: FlipEvents<crtc::Handle>,
     drm_error: Option<String>,
 }
 
@@ -52,11 +54,18 @@ struct PendingFrame {
     lock: Option<LockFrame>,
 }
 
+// Wayland output identity survives a VT handoff, independent of the
+// GPU's current CRTC assignment. The disabled path has one record inline.
+struct RegisteredOutput {
+    output: Output,
+    global: GlobalId,
+}
+
 // Each active period owns its own DRM descriptor and its own event source.
 // A late flip on the old descriptor cannot acknowledge a new swapchain frame.
 struct Scanout {
     // Drop scanout buffers before renderer/DRM state and libseat FD.
-    output: OutputScanout,
+    outputs: InlineList<OutputScanout>,
     device: NativeDevice,
     _fd: SeatFd,
     handle: LoopHandle<'static, ViWm>,
@@ -66,29 +75,229 @@ struct Scanout {
 
 struct OutputScanout {
     native: NativeOutput,
+    output: Output,
+    damage: OutputDamageTracker,
+    toolbar: Toolbar,
     pending: Option<PendingFrame>,
+    presented: bool,
+}
+
+impl OutputScanout {
+    fn new(native: NativeOutput, output: Output) -> Self {
+        let damage = OutputDamageTracker::from_output(&output);
+        Self {
+            native,
+            output,
+            damage,
+            toolbar: Toolbar::default(),
+            pending: None,
+            presented: false,
+        }
+    }
+
+    fn complete(&mut self, events: &mut ScanoutEvents, state: &mut ViWm) -> RunResult {
+        if !events.flipped.take(self.native.crtc) {
+            return Ok(());
+        }
+        if let Some(frame) = self.pending.take() {
+            confirm_presented(frame.id, self.native.buffered.frame_submitted()?)?;
+            if let Some(lock) = frame.lock {
+                if let Some(surface) = &lock.surface {
+                    smithay::desktop::utils::send_frames_surface_tree(
+                        surface,
+                        &self.output,
+                        state.start_time.elapsed(),
+                        None,
+                        |_, _| Some(self.output.clone()),
+                    );
+                }
+                state.lock_frame_presented(lock);
+            }
+            self.presented = true;
+        }
+        Ok(())
+    }
+
+    fn render(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        cursor: &mut CursorRenderer,
+        state: &ViWm,
+        next_frame: &mut u64,
+    ) -> RunResult {
+        if self.pending.is_some() {
+            return Ok(());
+        }
+        let (mut buffer, age) = self.native.next_buffer()?;
+        let mut lock_frame = None;
+        let rendered = {
+            let mut target = renderer.bind(&mut buffer)?;
+            let size = self.output.current_mode().unwrap().size;
+            if state.desktop_hidden {
+                let (frame, elements) =
+                    state.lock_elements(renderer, &self.output, size.to_logical(1));
+                lock_frame = frame;
+                self.damage.render_output(
+                    renderer,
+                    &mut target,
+                    age,
+                    &elements,
+                    [0.0, 0.0, 0.0, 1.0],
+                )?
+            } else {
+                let mut overlays = cursor.elements(renderer, state, &self.output)?;
+                let bar = self
+                    .toolbar
+                    .elements(renderer, size.w, size.h, state, &self.output)?;
+                overlays.extend(bar.into_iter().flatten().map(DesktopOverlay::Memory));
+                smithay::desktop::space::render_output(
+                    &self.output,
+                    renderer,
+                    &mut target,
+                    1.0,
+                    age,
+                    [&state.space],
+                    &overlays,
+                    &mut self.damage,
+                    [0.1, 0.1, 0.1, 1.0],
+                )?
+            }
+        };
+        if let Some(damaged) = rendered.damage {
+            let id = FrameId(*next_frame);
+            *next_frame = next_frame
+                .checked_add(1)
+                .ok_or_else(|| io::Error::other("frame counter exhausted"))?;
+            self.native
+                .buffered
+                .queue_buffer(Some(rendered.sync), Some(damaged.clone()), id)?;
+            self.pending = Some(PendingFrame {
+                id,
+                deadline: Instant::now() + PAGE_FLIP_TIMEOUT,
+                lock: lock_frame,
+            });
+        }
+        // An undamaged frame may still carry a client frame request.
+        if !state.desktop_hidden {
+            state.launcher_frame(&self.output);
+            state.cursor_frame(&self.output);
+            state
+                .space
+                .elements_for_output(&self.output)
+                .for_each(|window| {
+                    window.send_frame(&self.output, state.start_time.elapsed(), None, |_, _| {
+                        Some(self.output.clone())
+                    });
+                });
+        }
+        Ok(())
+    }
 }
 
 impl Scanout {
-    fn open(session: &LibSeatSession, handle: &LoopHandle<'static, ViWm>) -> RunResult<Self> {
-        let (fd, device, native, notifier) = NativeDevice::open(session)?;
+    fn open(
+        session: &LibSeatSession,
+        handle: &LoopHandle<'static, ViWm>,
+        multi_monitor: bool,
+        preferred_gpu: Option<&Path>,
+        state: &mut ViWm,
+        registered: &mut InlineList<RegisteredOutput>,
+    ) -> RunResult<Self> {
+        let (fd, device, natives, notifier) =
+            NativeDevice::open(session, multi_monitor, preferred_gpu)?;
         let events = Rc::new(RefCell::new(ScanoutEvents::default()));
         let drm_events = events.clone();
-        let crtc = native.crtc;
+        let mut tracked = InlineList::default();
+        for native in natives.iter() {
+            tracked.push(native.crtc);
+        }
         let source = handle
             .insert_source(notifier, move |event, _, _| match event {
-                DrmEvent::VBlank(handle) if handle == crtc => {
-                    drm_events.borrow_mut().flipped = true
+                DrmEvent::VBlank(handle) if tracked.iter().any(|crtc| *crtc == handle) => {
+                    drm_events.borrow_mut().flipped.record(handle)
                 }
                 DrmEvent::Error(err) => drm_events.borrow_mut().drm_error = Some(err.to_string()),
                 _ => {}
             })
             .map_err(|err| io::Error::other(err.to_string()))?;
+
+        // With opt-in multi-monitor the DRM open first disables all old
+        // connectors; register only outputs that obtained a usable scanout.
+        // Initial positions are contiguous left-to-right at native size.
+        let mut outputs = InlineList::default();
+        let mut x = 0i32;
+        for native in natives.into_items() {
+            let name = native.name();
+            let existing = registered
+                .iter()
+                .find(|entry| entry.output.name() == name)
+                .map(|entry| entry.output.clone());
+            let output = if let Some(existing) = existing {
+                existing
+            } else {
+                let output = Output::new(
+                    name.into(),
+                    PhysicalProperties {
+                        size: (0, 0).into(),
+                        subpixel: Subpixel::Unknown,
+                        make: "viwm".into(),
+                        model: "DRM/KMS".into(),
+                    },
+                );
+                let global = output.create_global::<ViWm>(&state.display_handle);
+                registered.push(RegisteredOutput {
+                    output: output.clone(),
+                    global,
+                });
+                output
+            };
+            let mode = Mode {
+                size: native.size().into(),
+                refresh: (native.mode.vrefresh() * 1000) as i32,
+            };
+            let location: Point<i32, Logical> = (x, 0).into();
+            if output.current_mode() != Some(mode)
+                || state
+                    .space
+                    .output_geometry(&output)
+                    .is_none_or(|bounds| bounds.loc != location)
+            {
+                output.set_preferred(mode);
+                output.change_current_state(
+                    Some(mode),
+                    Some(Transform::Normal),
+                    None,
+                    Some(location),
+                );
+            }
+            state.register_output(&output, location);
+            state.resize_lock_surface(&output, mode.size.to_logical(1));
+            x += i32::from(native.mode.size().0);
+            outputs.push(OutputScanout::new(native, output));
+        }
+        // Stable names preserve the Wayland objects and workspaces even
+        // when CRTC matching changes across session reacquisition.
+        let fallback = outputs.iter().next().unwrap().output.clone();
+        loop {
+            let removed = registered
+                .iter()
+                .position(|entry| !outputs.iter().any(|output| output.output == entry.output));
+            let Some(index) = removed else {
+                break;
+            };
+            let entry = registered.remove(index);
+            state.retire_output(&entry.output, &fallback);
+            state.display_handle.remove_global::<ViWm>(entry.global);
+        }
+        for output in outputs.iter() {
+            state.retile_output(&output.output);
+            state.arrange_launcher(&output.output);
+        }
+        state.refresh_pointer(Clock::<Monotonic>::new().now().as_millis());
+        state.sync_cursor_output();
+
         Ok(Self {
-            output: OutputScanout {
-                native,
-                pending: None,
-            },
+            outputs,
             device,
             _fd: fd,
             handle: handle.clone(),
@@ -97,20 +306,66 @@ impl Scanout {
         })
     }
 
-    fn configure_output(&self, output: &Output) {
-        let mode = Mode {
-            size: self.output.native.size().into(),
-            refresh: (self.output.native.mode.vrefresh() * 1000) as i32,
-        };
-        if output.current_mode() != Some(mode) {
-            output.set_preferred(mode);
-            output.change_current_state(
-                Some(mode),
-                Some(Transform::Normal),
-                None,
-                Some((0, 0).into()),
-            );
+    fn complete(&mut self, state: &mut ViWm, now: Instant) -> RunResult {
+        let mut events = self.events.borrow_mut();
+        if let Some(err) = events.drm_error.take() {
+            return Err(io::Error::other(err).into());
         }
+        for output in self.outputs.iter_mut() {
+            output.complete(&mut events, state)?;
+            if output
+                .pending
+                .as_ref()
+                .is_some_and(|frame| now >= frame.deadline)
+            {
+                return Err(flip_timeout().into());
+            }
+        }
+        Ok(())
+    }
+
+    fn all_presented(&self) -> bool {
+        self.outputs.iter().all(|output| output.presented)
+    }
+
+    fn has_pending(&self) -> bool {
+        self.outputs.iter().any(|output| output.pending.is_some())
+    }
+
+    fn render(
+        &mut self,
+        cursor: &mut CursorRenderer,
+        state: &ViWm,
+        next_frame: &mut u64,
+    ) -> RunResult {
+        for output in self.outputs.iter_mut() {
+            output.render(&mut self.device.renderer, cursor, state, next_frame)?;
+        }
+        Ok(())
+    }
+
+    fn deadline(&self, allow_clock: bool) -> Option<Instant> {
+        self.outputs
+            .iter()
+            .filter_map(|output| {
+                output
+                    .pending
+                    .as_ref()
+                    .map(|frame| frame.deadline)
+                    .or_else(|| {
+                        allow_clock
+                            .then(|| output.toolbar.clock_deadline())
+                            .flatten()
+                    })
+            })
+            .min()
+    }
+
+    fn sample_visible(&self, state: &ViWm) -> bool {
+        self.outputs.iter().any(|output| {
+            let size = output.output.current_mode().unwrap().size;
+            state.show_toolbar_on(&output.output) && crate::toolbar::resource_fits(size.w, size.h)
+        })
     }
 }
 
@@ -174,6 +429,7 @@ pub(crate) fn run_native(
     retain_clipboard: bool,
     keymap: Option<String>,
     ime: Option<&OsStr>,
+    multi_monitor: bool,
 ) -> RunResult {
     let current_vt = std::fs::read_link("/proc/self/fd/0")
         .ok()
@@ -222,6 +478,7 @@ pub(crate) fn run_native(
         retain_clipboard,
         keymap,
         ime,
+        multi_monitor,
     );
     input.suspend();
     result
@@ -238,6 +495,7 @@ fn run_session(
     retain_clipboard: bool,
     keymap: Option<String>,
     ime: Option<&OsStr>,
+    multi_monitor: bool,
 ) -> RunResult {
     let mut event_loop = EventLoop::<ViWm>::try_new()?;
     let display = Display::new()?;
@@ -246,16 +504,6 @@ fn run_session(
     state.native = true;
     state.set_idle_output_active(false);
     state.clipboard = retain_clipboard.then(Box::default);
-    let output = Output::new(
-        "native".into(),
-        PhysicalProperties {
-            size: (0, 0).into(),
-            subpixel: Subpixel::Unknown,
-            make: "viwm".into(),
-            model: "DRM/KMS".into(),
-        },
-    );
-    output.create_global::<ViWm>(&state.display_handle);
     let handle = event_loop.handle();
     handle.register_dispatcher(dispatcher)?;
     if let Err(error) = crate::power::watch(&handle, &mut state) {
@@ -267,9 +515,17 @@ fn run_session(
     if let Err(error) = crate::network::watch(&handle, &mut state) {
         eprintln!("Network status unavailable: {error}");
     }
-    let mut scanout = Some(Scanout::open(&session, &handle)?);
-    scanout.as_ref().unwrap().configure_output(&output);
-    state.register_output(&output, (0, 0).into());
+    let mut registered = InlineList::default();
+    let initial = Scanout::open(
+        &session,
+        &handle,
+        multi_monitor,
+        None,
+        &mut state,
+        &mut registered,
+    )?;
+    let preferred_gpu: Option<PathBuf> = initial.device.path.clone();
+    let mut scanout = Some(initial);
     state.enable_session_lock();
     let input_paused = paused.clone();
     let input_ready = Rc::new(Cell::new(false));
@@ -315,27 +571,29 @@ fn run_session(
             None
         }
     };
-    let mut damage = OutputDamageTracker::from_output(&output);
-    let mut toolbar = Toolbar::default();
     let mut cursor = CursorRenderer::default();
     let mut next_frame = 1;
     let mut vt_handoff = None;
-    let mut presented = false;
     let mut awaiting_resume_flip = false;
+    // Recovery wait exists only after an opt-in multi-output device failure,
+    // never as a recurring healthy-session polling timer.
+    let mut retry_at: Option<Instant> = None;
 
     loop {
         let active = session.is_active();
         let transition = scanout_change(scanout.is_some(), active, paused.get());
         if matches!(transition, ScanoutChange::Close | ScanoutChange::Replace) {
-            // A pause can be followed by an activate in the same dispatch.
             let mut previous = scanout.take().unwrap();
             previous.device.drm.pause();
             drop(previous);
+            state.invalidate_lock_scanout();
             input_ready.set(false);
             state.set_idle_output_active(false);
             vt_handoff = None;
+            retry_at = None;
             state.native_action = None;
             release_input(&mut state, &mut pressed_buttons.borrow_mut());
+            awaiting_resume_flip = true;
             eprintln!("Native session paused: seat deactivated.");
         }
 
@@ -360,187 +618,142 @@ fn run_session(
             continue;
         }
 
-        if matches!(transition, ScanoutChange::Open | ScanoutChange::Replace) {
-            let current = Scanout::open(&session, &handle)?;
-            current.configure_output(&output);
-            if let Some(mode) = output.current_mode() {
-                state.resize_lock_surface(&output, mode.size.to_logical(1));
+        if scanout.is_none() {
+            if retry_at.is_some_and(|deadline| now < deadline) {
+                state.display_handle.flush_clients()?;
+                event_loop.dispatch(
+                    retry_at.map(|deadline| deadline.saturating_duration_since(now)),
+                    &mut state,
+                )?;
+                continue;
             }
-            state.retile();
-            state.arrange_launcher(&output);
-            damage = OutputDamageTracker::from_output(&output);
-            toolbar = Toolbar::default();
-            scanout = Some(current);
-            paused.set(false);
-            awaiting_resume_flip = true;
-            eprintln!("Native session resumed: seat activated.");
-        }
-        let current = scanout.as_mut().unwrap();
-        let mut events = current.events.borrow_mut();
-        if let Some(err) = events.drm_error.take() {
-            return Err(io::Error::other(err).into());
-        }
-        let flipped = std::mem::take(&mut events.flipped);
-        drop(events);
-        let device = &mut current.device;
-        if flipped {
-            if let Some(frame) = current.output.pending.take() {
-                confirm_presented(frame.id, current.output.native.buffered.frame_submitted()?)?;
-                if let Some(lock) = frame.lock {
-                    if let Some(surface) = &lock.surface {
-                        smithay::desktop::utils::send_frames_surface_tree(
-                            surface,
-                            &output,
-                            state.start_time.elapsed(),
-                            None,
-                            |_, _| Some(output.clone()),
-                        );
-                    }
-                    state.lock_frame_presented(lock);
+            match Scanout::open(
+                &session,
+                &handle,
+                multi_monitor,
+                preferred_gpu.as_deref(),
+                &mut state,
+                &mut registered,
+            ) {
+                Ok(current) => {
+                    scanout = Some(current);
+                    paused.set(false);
+                    retry_at = None;
+                    awaiting_resume_flip = true;
+                    eprintln!("Native session resumed: seat activated.");
                 }
+                Err(error) if multi_monitor => {
+                    // Keep the session and lock alive even if no usable
+                    // connector is available. Do not restore desktop input.
+                    eprintln!("Native scanout unavailable; will retry: {error}");
+                    retry_at = Some(now + Duration::from_secs(2));
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+
+        let result = (|| -> RunResult<Option<Instant>> {
+            let current = scanout.as_mut().unwrap();
+            current.complete(&mut state, now)?;
+            if !input_ready.get() && current.all_presented() {
                 if awaiting_resume_flip {
                     input
                         .resume()
                         .map_err(|_| io::Error::other("libinput could not resume the seat"))?;
                     eprintln!("Native session: first page flip after resume.");
                     awaiting_resume_flip = false;
-                } else if !presented {
+                } else {
                     eprintln!("Native session: first page flip received.");
                 }
                 input_ready.set(true);
                 state.set_idle_output_active(true);
-                presented = true;
             }
-        }
-        if current
-            .output
-            .pending
-            .as_ref()
-            .is_some_and(|frame| now >= frame.deadline)
-        {
-            return Err(flip_timeout().into());
-        }
-        if vt_handoff.is_some_and(|deadline| now >= deadline) {
-            eprintln!("Native session: no seat deactivation after VT request.");
-            vt_handoff = None;
-        }
-        if state.native_action == Some(NativeKeyAction::LaunchClient) {
-            state.native_action = None;
-            if child.is_none() {
-                match spawn_client(command, &state) {
-                    Ok(client) => child = Some(client),
-                    Err(error) => eprintln!("Could not reopen native client: {error}"),
+            if vt_handoff.is_some_and(|deadline| now >= deadline) {
+                eprintln!("Native session: no seat deactivation after VT request.");
+                vt_handoff = None;
+            }
+            if state.native_action == Some(NativeKeyAction::LaunchClient) {
+                state.native_action = None;
+                if child.is_none() {
+                    match spawn_client(command, &state) {
+                        Ok(client) => child = Some(client),
+                        Err(error) => eprintln!("Could not reopen native client: {error}"),
+                    }
                 }
             }
-        }
-        // Retire in-flight scanout before asking the provider to switch seats.
-        if current.output.pending.is_none() {
-            if let Some(NativeKeyAction::SwitchVt(vt)) = state.native_action.take() {
-                if vt == current_vt || vt_handoff.is_some() {
-                    eprintln!("Native session: ignoring redundant VT request for tty{vt}.");
-                } else {
-                    match session.change_vt(vt) {
-                        Ok(()) => {
-                            eprintln!("Native session: requested switch to tty{vt}.");
-                            vt_handoff = Some(Instant::now() + VT_HANDOFF_TIMEOUT);
-                        }
-                        Err(err) => {
-                            eprintln!("Native session: could not switch to tty{vt}: {err}")
+            // Stop queueing new buffers once handoff is requested; retire
+            // every CRTC's outstanding frame before releasing DRM ownership.
+            if !current.has_pending() {
+                if let Some(NativeKeyAction::SwitchVt(vt)) = state.native_action.take() {
+                    if vt == current_vt || vt_handoff.is_some() {
+                        eprintln!("Native session: ignoring redundant VT request for tty{vt}.");
+                    } else {
+                        match session.change_vt(vt) {
+                            Ok(()) => {
+                                eprintln!("Native session: requested switch to tty{vt}.");
+                                vt_handoff = Some(Instant::now() + VT_HANDOFF_TIMEOUT);
+                            }
+                            Err(err) => {
+                                eprintln!("Native session: could not switch to tty{vt}: {err}")
+                            }
                         }
                     }
                 }
             }
-        }
-        let size = output.current_mode().unwrap().size;
-        let sample_visible = !state.desktop_hidden
-            && state.show_toolbar()
-            && vt_handoff.is_none()
-            && crate::toolbar::resource_fits(size.w, size.h);
-        let resource_deadline = sampler
-            .as_mut()
-            .and_then(|sampler| sampler.tick(now, sample_visible, &mut state));
-        state.space.refresh();
-        state.popups.cleanup();
-        if current.output.pending.is_none() && vt_handoff.is_none() {
-            let (mut buffer, age) = current.output.native.next_buffer()?;
-            let mut lock_frame = None;
-            let rendered = {
-                let mut target = device.renderer.bind(&mut buffer)?;
-                let size = output.current_mode().unwrap().size;
-                if state.desktop_hidden {
-                    let (frame, elements) =
-                        state.lock_elements(&mut device.renderer, &output, size.to_logical(1));
-                    lock_frame = frame;
-                    damage.render_output(
-                        &mut device.renderer,
-                        &mut target,
-                        age,
-                        &elements,
-                        [0.0, 0.0, 0.0, 1.0],
-                    )?
-                } else {
-                    let mut overlays = cursor.elements(&mut device.renderer, &state, &output)?;
-                    let bar =
-                        toolbar.elements(&mut device.renderer, size.w, size.h, &state, &output)?;
-                    overlays.extend(bar.into_iter().flatten().map(DesktopOverlay::Memory));
-                    smithay::desktop::space::render_output(
-                        &output,
-                        &mut device.renderer,
-                        &mut target,
-                        1.0,
-                        age,
-                        [&state.space],
-                        &overlays,
-                        &mut damage,
-                        [0.1, 0.1, 0.1, 1.0],
-                    )?
+            let can_render = vt_handoff.is_none()
+                && !matches!(state.native_action, Some(NativeKeyAction::SwitchVt(_)));
+            let sample_visible =
+                !state.desktop_hidden && can_render && current.sample_visible(&state);
+            let resource_deadline = sampler
+                .as_mut()
+                .and_then(|sampler| sampler.tick(now, sample_visible, &mut state));
+            state.space.refresh();
+            state.popups.cleanup();
+            if can_render {
+                current.render(&mut cursor, &state, &mut next_frame)?;
+            }
+            state.display_handle.flush_clients()?;
+            Ok([
+                current.deadline(!state.desktop_hidden && can_render),
+                vt_handoff,
+                resource_deadline,
+            ]
+            .into_iter()
+            .flatten()
+            .min())
+        })();
+
+        let deadline = match result {
+            Ok(deadline) => deadline,
+            Err(error) if multi_monitor => {
+                // An unplugged/failed CRTC can invalidate the device. Blank
+                // and retire old scanouts before recreating them. If reset
+                // fails, pause avoids restoring a previous DRM state on drop.
+                eprintln!("Native scanout failed; recovery pending: {error}");
+                if let Some(mut current) = scanout.take() {
+                    if let Err(error) = current.device.drm.reset_state() {
+                        eprintln!("Could not disable old scanout: {error}");
+                    }
+                    current.device.drm.pause();
+                    drop(current);
                 }
-            };
-            if let Some(damaged) = rendered.damage {
-                let id = FrameId(next_frame);
-                next_frame = next_frame
-                    .checked_add(1)
-                    .ok_or_else(|| io::Error::other("frame counter exhausted"))?;
-                current.output.native.buffered.queue_buffer(
-                    Some(rendered.sync),
-                    Some(damaged.clone()),
-                    id,
-                )?;
-                current.output.pending = Some(PendingFrame {
-                    id,
-                    deadline: Instant::now() + PAGE_FLIP_TIMEOUT,
-                    lock: lock_frame,
-                });
+                state.invalidate_lock_scanout();
+                input_ready.set(false);
+                state.set_idle_output_active(false);
+                state.native_action = None;
+                vt_handoff = None;
+                input.suspend();
+                release_input(&mut state, &mut pressed_buttons.borrow_mut());
+                if let Some(sampler) = sampler.as_mut() {
+                    sampler.tick(now, false, &mut state);
+                }
+                retry_at = Some(now + Duration::from_secs(2));
+                awaiting_resume_flip = true;
+                retry_at
             }
-            // An undamaged frame may still carry a client frame request.
-            if !state.desktop_hidden {
-                state.launcher_frame(&output);
-                state.cursor_frame(&output);
-                state.space.elements_for_output(&output).for_each(|window| {
-                    window.send_frame(&output, state.start_time.elapsed(), None, |_, _| {
-                        Some(output.clone())
-                    });
-                });
-            }
-        }
-        state.display_handle.flush_clients()?;
-        // Avoid a minute wake while the toolbar is hidden, a VT handoff is
-        // pending, or a queued frame already provides the next wakeup.
-        let clock_deadline =
-            if !state.desktop_hidden && current.output.pending.is_none() && vt_handoff.is_none() {
-                toolbar.clock_deadline()
-            } else {
-                None
-            };
-        let deadline = [
-            current.output.pending.as_ref().map(|frame| frame.deadline),
-            vt_handoff,
-            clock_deadline,
-            resource_deadline,
-        ]
-        .into_iter()
-        .flatten()
-        .min();
+            Err(error) => return Err(error),
+        };
         event_loop.dispatch(
             deadline.map(|deadline| deadline.saturating_duration_since(Instant::now())),
             &mut state,
