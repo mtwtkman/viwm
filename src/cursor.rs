@@ -13,7 +13,7 @@ use smithay::{
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     output::Output,
     reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
-    utils::{Point, Rectangle, Transform},
+    utils::{Logical, Point, Rectangle, Transform},
     wayland::compositor::{with_states, SurfaceAttributes},
 };
 
@@ -50,12 +50,16 @@ impl CursorRenderer {
         &mut self,
         renderer: &mut GlesRenderer,
         state: &ViWm,
+        output: &Output,
     ) -> Result<Vec<DesktopOverlay<GlesRenderer>>, GlesError> {
+        let Some(bounds) = state.space.output_geometry(output) else {
+            return Ok(Vec::new());
+        };
+        let pos = state.seat.get_pointer().unwrap().current_location() - bounds.loc.to_f64();
         if state.cursor_client_controlled() {
-            return Ok(state.client_cursor_elements(renderer));
+            return Ok(state.client_cursor_elements(renderer, pos));
         }
         let arrow = self.arrow.get_or_insert_with(arrow_buffer);
-        let pos = state.seat.get_pointer().unwrap().current_location();
         let element = MemoryRenderBufferRenderElement::from_buffer(
             renderer,
             pos.to_physical(1.0),
@@ -140,6 +144,7 @@ impl ViWm {
     fn client_cursor_elements(
         &self,
         renderer: &mut GlesRenderer,
+        pos: Point<f64, Logical>,
     ) -> Vec<DesktopOverlay<GlesRenderer>> {
         let Some(surface) = self.cursor_surface() else {
             return Vec::new();
@@ -150,7 +155,7 @@ impl ViWm {
                 .get::<CursorImageSurfaceData>()
                 .map_or_else(|| (0, 0).into(), |data| data.lock().unwrap().hotspot)
         });
-        let pos = self.seat.get_pointer().unwrap().current_location() - hotspot.to_f64();
+        let pos = pos - hotspot.to_f64();
         // Bound invalid client hotspots before using them in renderer geometry arithmetic.
         if pos.x.abs() > 65536.0 || pos.y.abs() > 65536.0 {
             return Vec::new();
@@ -169,6 +174,14 @@ impl ViWm {
     }
 
     pub(crate) fn cursor_frame(&self, output: &Output) {
+        let pos = self.seat.get_pointer().unwrap().current_location();
+        if !self
+            .space
+            .output_under(pos)
+            .any(|candidate| candidate == output)
+        {
+            return;
+        }
         if let Some(surface) = self.cursor_surface() {
             smithay::desktop::utils::send_frames_surface_tree(
                 surface,

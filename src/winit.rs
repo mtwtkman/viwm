@@ -77,6 +77,8 @@ pub fn init_winit(
                     let size = backend.window_size();
                     let damage = Rectangle::from_size(size);
 
+                    state.space.refresh();
+                    state.popups.cleanup();
                     let mut lock_frame = None;
                     {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
@@ -94,8 +96,10 @@ pub fn init_winit(
                                 .unwrap();
                             lock_frame = frame;
                         } else {
-                            let mut overlays = cursor.elements(renderer, state).unwrap();
-                            let bar = toolbar.elements(renderer, size.w, size.h, state).unwrap();
+                            let mut overlays = cursor.elements(renderer, state, &output).unwrap();
+                            let bar = toolbar
+                                .elements(renderer, size.w, size.h, state, &output)
+                                .unwrap();
                             overlays.extend(bar.into_iter().flatten().map(DesktopOverlay::Memory));
                             smithay::desktop::space::render_output(
                                 &output,
@@ -129,7 +133,7 @@ pub fn init_winit(
                     if !state.desktop_hidden {
                         state.launcher_frame(&output);
                         state.cursor_frame(&output);
-                        state.space.elements().for_each(|window| {
+                        state.space.elements_for_output(&output).for_each(|window| {
                             window.send_frame(
                                 &output,
                                 state.start_time.elapsed(),
@@ -138,9 +142,6 @@ pub fn init_winit(
                             )
                         });
                     }
-
-                    state.space.refresh();
-                    state.popups.cleanup();
 
                     // Ask for redraw to schedule new frame.
                     backend.window().request_redraw();

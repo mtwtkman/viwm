@@ -237,6 +237,10 @@ impl ViWm {
             .and_then(|output| self.space.output_geometry(output))
     }
 
+    pub(crate) fn workspace_for_output(&self, output: &Output) -> Option<&OutputWorkspace> {
+        (self.workspace.output() == Some(output)).then_some(&self.workspace)
+    }
+
     pub(crate) fn tab(&self) -> &TabPage {
         self.workspace.tab()
     }
@@ -314,18 +318,28 @@ impl ViWm {
     }
 
     pub(crate) fn show_toolbar(&self) -> bool {
-        self.tab().fullscreen.is_none()
-            || self.modal_sequence.command().is_some()
-            || self.command_error.is_some()
+        self.active_output()
+            .is_some_and(|output| self.show_toolbar_on(output))
+    }
+
+    pub(crate) fn show_toolbar_on(&self, output: &Output) -> bool {
+        self.workspace_for_output(output).is_some_and(|workspace| {
+            workspace.tab().fullscreen.is_none()
+                || (self.active_output() == Some(output)
+                    && (self.modal_sequence.command().is_some() || self.command_error.is_some()))
+        })
     }
 
     pub(crate) fn on_toolbar(&self, pos: Point<f64, Logical>) -> bool {
-        if !self.show_toolbar() {
-            return false;
-        }
-        self.active_output_geometry().is_some_and(|mut bounds| {
-            bounds.size.h = crate::toolbar::height(bounds.size.h);
-            bounds.to_f64().contains(pos)
+        self.space.output_under(pos).any(|output| {
+            self.show_toolbar_on(output)
+                && self
+                    .space
+                    .output_geometry(output)
+                    .is_some_and(|mut bounds| {
+                        bounds.size.h = crate::toolbar::height(bounds.size.h);
+                        bounds.to_f64().contains(pos)
+                    })
         })
     }
 }

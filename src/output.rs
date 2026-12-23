@@ -77,6 +77,18 @@ impl TabPage {
     }
 }
 
+/// Output overlays use local logical coordinates; Space uses global logical
+/// coordinates. Keep hover targets inside the specific output.
+pub(crate) fn local_pointer(
+    bounds: Rectangle<i32, Logical>,
+    position: Point<f64, Logical>,
+) -> Option<Point<f64, Logical>> {
+    bounds
+        .to_f64()
+        .contains(position)
+        .then(|| position - bounds.loc.to_f64())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,6 +104,51 @@ mod tests {
                 model: "fixture".into(),
             },
         )
+    }
+
+    #[test]
+    fn adjacent_outputs_have_independent_local_pointer_coordinates() {
+        use smithay::{desktop::Space, output::Mode};
+        let mut space = Space::<Window>::default();
+        let left = output("left");
+        let right = output("right");
+        left.change_current_state(
+            Some(Mode {
+                size: (1280, 800).into(),
+                refresh: 60_000,
+            }),
+            None,
+            None,
+            None,
+        );
+        right.change_current_state(
+            Some(Mode {
+                size: (1920, 1080).into(),
+                refresh: 75_000,
+            }),
+            None,
+            None,
+            None,
+        );
+        space.map_output(&left, (0, 0));
+        space.map_output(&right, (1280, -140));
+        let left_bounds = space.output_geometry(&left).unwrap();
+        let right_bounds = space.output_geometry(&right).unwrap();
+
+        let cursor = (1280.0, 0.0).into();
+        assert_eq!(local_pointer(left_bounds, cursor), None);
+        assert_eq!(
+            local_pointer(right_bounds, cursor),
+            Some((0.0, 140.0).into())
+        );
+
+        let cursor = (1279.0, 10.0).into();
+        assert_eq!(local_pointer(left_bounds, cursor), Some(cursor));
+        assert_eq!(local_pointer(right_bounds, cursor), None);
+        assert_eq!(
+            local_pointer(right_bounds, (1400.0, -130.0).into()),
+            Some((120.0, 10.0).into())
+        );
     }
 
     #[test]
