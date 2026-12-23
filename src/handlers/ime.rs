@@ -83,7 +83,7 @@ impl ViWm {
         let Some((tab, window)) = self.window_on_tab(&parent.surface) else {
             return;
         };
-        if tab != self.workspace.active_tab {
+        if tab != self.workspaces.active.active_tab {
             return;
         }
         let Some(location) = self.space.element_location(window) else {
@@ -135,8 +135,9 @@ impl InputMethodHandler for ViWm {
     }
 
     fn parent_geometry(&self, parent: &WlSurface) -> Rectangle<i32, Logical> {
-        self.window_on_tab(parent)
-            .map(|(_, window)| window.geometry())
+        self.workspaces
+            .locate_window(parent)
+            .map(|(_, _, window)| window.geometry())
             .unwrap_or_default()
     }
 }

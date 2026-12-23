@@ -16,10 +16,17 @@ use crate::{
     ViWm,
 };
 
+#[cfg(feature = "test-privacy-shield")]
+mod dual;
+
 pub fn init_winit(
     event_loop: &mut EventLoop<ViWm>,
     state: &mut ViWm,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "test-privacy-shield")]
+    if std::env::var_os("VIWM_TEST_DUAL_OUTPUT").is_some_and(|value| value == "1") {
+        return dual::init(event_loop, state);
+    }
     let (mut backend, winit) = winit::init()?;
 
     let mode = Mode {

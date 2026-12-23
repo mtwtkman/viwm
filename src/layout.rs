@@ -44,6 +44,17 @@ pub(crate) fn neighbor<'a, T: PartialEq>(
     rank_neighbors(placements, *origin, direction, 0, None, focused)
 }
 
+/// A directional target in another coordinate space, ranked from the
+/// source tile rather than an arbitrary remembered target on that output.
+pub(crate) fn neighbor_from<'a, T: PartialEq>(
+    placements: &'a [(T, TileRect)],
+    origin: TileRect,
+    direction: Direction,
+    preferred: Option<&T>,
+) -> Option<&'a T> {
+    rank_neighbors(placements, origin, direction, 0, preferred, None)
+}
+
 fn rank_neighbors<'a, T: PartialEq>(
     placements: &'a [(T, TileRect)],
     origin: TileRect,
@@ -694,6 +705,29 @@ mod tests {
         assert_eq!(layout.close_neighbor(&99), None);
         layout.remove(&3);
         assert_eq!(layout.close_neighbor(&1), Some(&2));
+    }
+
+    #[test]
+    fn cross_output_neighbor_uses_source_tile_alignment_without_wrap() {
+        use super::{neighbor_from, Direction};
+        let origin = rect(1000, 20, 280, 240);
+        let candidates = [
+            (1, rect(1280, -140, 600, 360)),
+            (2, rect(1280, 220, 600, 660)),
+            (3, rect(-1024, 0, 1024, 800)),
+        ];
+        assert_eq!(
+            neighbor_from(&candidates, origin, Direction::Right, None),
+            Some(&1)
+        );
+        assert_eq!(
+            neighbor_from(&candidates, origin, Direction::Left, None),
+            Some(&3)
+        );
+        assert_eq!(
+            neighbor_from(&candidates, origin, Direction::Up, None),
+            None
+        );
     }
 
     #[test]

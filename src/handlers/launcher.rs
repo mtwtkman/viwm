@@ -152,7 +152,7 @@ impl ViWm {
             }
             let focus = previous.filter(|s| {
                 self.window_on_tab(s)
-                    .is_some_and(|(tab, _)| tab == self.workspace.active_tab)
+                    .is_some_and(|(tab, _)| tab == self.workspaces.active.active_tab)
             });
             self.set_window_focus(focus, SERIAL_COUNTER.next_serial());
             if let Some(target) = insert_target {
@@ -200,8 +200,8 @@ impl ViWm {
     }
 
     pub(crate) fn launcher_frame(&self, output: &Output) {
-        if let Some((_, layer)) = self.launcher_layer() {
-            layer.send_frame(output, self.start_time.elapsed(), None, |_, _| {
+        if let Some((owner, layer)) = self.launcher_layer().filter(|(owner, _)| owner == output) {
+            layer.send_frame(&owner, self.start_time.elapsed(), None, |_, _| {
                 Some(output.clone())
             });
         }

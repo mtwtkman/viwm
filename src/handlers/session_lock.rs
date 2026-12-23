@@ -390,7 +390,7 @@ impl SessionLockHandler for ViWm {
             self.window_on_tab(&surface)
                 .filter(|(tab, window)| {
                     surface.is_alive()
-                        && *tab == self.workspace.active_tab
+                        && *tab == self.workspaces.active.active_tab
                         && self.space.element_location(window).is_some()
                 })
                 .map(|(_, window)| (surface, window.clone()))

@@ -54,6 +54,10 @@ jobs:
           bash tests/nested-primary.sh ./target/debug/viwm retained
           bash tests/nested-primary.sh ./target/debug/viwm default
           VIWM_TEST_PRIVACY_SHIELD=1 bash tests/nested-launcher.sh ./target/debug/viwm
+      - name: Verify nested multi-output workspace and lock
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 2
+        run: bash tests/nested-multi-output.sh ./target/debug/viwm
       - name: Verify startup-only toolbar appearance
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
