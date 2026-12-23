@@ -16,6 +16,9 @@ pub(crate) struct Appearance {
     pub(crate) insert_background: [u8; 4],
     pub(crate) normal_background: [u8; 4],
     pub(crate) command_background: [u8; 4],
+    pub(crate) insert_foreground: [u8; 4],
+    pub(crate) normal_foreground: [u8; 4],
+    pub(crate) command_foreground: [u8; 4],
 }
 
 impl Appearance {
@@ -26,11 +29,14 @@ impl Appearance {
         insert_background: [0x20, 0x2b, 0x43, 0xff],
         normal_background: [0x31, 0x45, 0x33, 0xff],
         command_background: [0x4a, 0x37, 0x53, 0xff],
+        insert_foreground: [0xef, 0xf2, 0xf6, 0xff],
+        normal_foreground: [0xef, 0xf2, 0xf6, 0xff],
+        command_foreground: [0xef, 0xf2, 0xf6, 0xff],
     };
 
     fn parse(text: &str) -> io::Result<(Self, Option<String>)> {
         let mut value = Self::DEFAULT;
-        let mut seen = 0u8;
+        let mut seen = 0u16;
         let mut font = None;
         for (index, line) in text.lines().enumerate() {
             let line = line.trim();
@@ -65,6 +71,18 @@ impl Appearance {
                 "command_background" => {
                     value.command_background = color(field).ok_or_else(invalid)?;
                     32
+                }
+                "insert_foreground" => {
+                    value.insert_foreground = color(field).ok_or_else(invalid)?;
+                    64
+                }
+                "normal_foreground" => {
+                    value.normal_foreground = color(field).ok_or_else(invalid)?;
+                    128
+                }
+                "command_foreground" => {
+                    value.command_foreground = color(field).ok_or_else(invalid)?;
+                    256
                 }
                 "font" => {
                     if field.is_empty() || field.chars().any(char::is_control) {
@@ -103,7 +121,7 @@ fn color(value: &str) -> Option<[u8; 4]> {
     Some([(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255])
 }
 
-fn default_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+pub(crate) fn config_directory(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     xdg.map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| {
@@ -111,7 +129,11 @@ fn default_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
                 .filter(|path| path.is_absolute())
                 .map(|path| path.join(".config"))
         })
-        .map(|path| path.join("viwm/config"))
+        .map(|path| path.join("viwm"))
+}
+
+fn default_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    config_directory(xdg, home).map(|path| path.join("config"))
 }
 
 fn read(path: &Path, required: bool) -> io::Result<(Appearance, Option<String>)> {
@@ -215,11 +237,28 @@ mod tests {
             "insert_background=#日abc",
             "unknown=1",
             "font=",
+            "command_foreground=#bad",
+            "command_foreground=#112233\ncommand_foreground=#445566",
             "font=builtin\nfont=DejaVu Sans Mono",
             "normal_background",
         ] {
             assert!(Appearance::parse(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn foregrounds_are_independent_and_use_defaults_when_absent() {
+        let (style, _) = Appearance::parse(
+            "insert_foreground=#112233\nnormal_foreground=#456789\ncommand_foreground=#abcdef",
+        )
+        .unwrap();
+        assert_eq!(style.insert_foreground, [0x11, 0x22, 0x33, 255]);
+        assert_eq!(style.normal_foreground, [0x45, 0x67, 0x89, 255]);
+        assert_eq!(style.command_foreground, [0xab, 0xcd, 0xef, 255]);
+        assert_eq!(
+            style.normal_background,
+            Appearance::DEFAULT.normal_background
+        );
     }
 
     #[test]

@@ -61,10 +61,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             args.next();
             let options = session_options(flag, args)?;
             appearance::initialize(options.config.as_deref())?;
+            let startup = startup::resolve(
+                options.startup.as_deref(),
+                options.no_startup || mode == input::NativeMode::Smoke,
+            );
             return native::run_native(
                 &options.command,
                 mode,
-                options.startup.as_deref(),
+                startup.as_deref(),
                 options.retain_clipboard,
                 options.load_keymap()?,
                 options.ime.as_deref(),
@@ -76,6 +80,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = session_options("", args)?;
     appearance::initialize(options.config.as_deref())?;
     let keymap = options.load_keymap()?;
+    let startup = startup::resolve(options.startup.as_deref(), options.no_startup);
     let mut event_loop: EventLoop<ViWm> = EventLoop::try_new()?;
     let display = Display::new()?;
     let mut state = ViWm::new(&mut event_loop, display, "winit");
@@ -100,7 +105,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     startup::run_ime(&mut state, options.ime.as_deref())?;
     std::process::Command::new(options.command).spawn().ok();
-    startup::run(&state, options.startup.as_deref());
+    startup::run(&state, startup.as_deref());
 
     event_loop.run(None, &mut state, |state| {
         // Timer events can produce Wayland messages even without a redraw.
@@ -114,6 +119,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 struct SessionOptions {
     command: OsString,
     startup: Option<OsString>,
+    no_startup: bool,
     retain_clipboard: bool,
     xkb_file: Option<OsString>,
     config: Option<OsString>,
@@ -143,7 +149,7 @@ fn session_options(
     let allow_startup = mode != "--native-smoke";
     let prefix = if mode.is_empty() { "" } else { " " };
     let suffix = if allow_startup {
-        " [--startup PATH]"
+        " [--startup PATH | --no-startup]"
     } else {
         ""
     };
@@ -165,6 +171,7 @@ fn session_options(
     };
     let (mut command, mut startup, mut xkb_file, mut ime) = (None, None, None, None);
     let mut config = None;
+    let mut no_startup = false;
     let mut legacy_lock_flag = false;
     let mut retain_clipboard = false;
     while let Some(flag) = args.next() {
@@ -176,6 +183,13 @@ fn session_options(
             legacy_lock_flag = true;
             continue;
         }
+        if flag == "--no-startup" {
+            if !allow_startup || no_startup || startup.is_some() {
+                return Err(usage());
+            }
+            no_startup = true;
+            continue;
+        }
         if flag == "--retain-clipboard" {
             if !allow_startup || retain_clipboard {
                 return Err(usage());
@@ -185,7 +199,7 @@ fn session_options(
         }
         let option = match flag.to_str() {
             Some("-c" | "--command") if command.is_none() => &mut command,
-            Some("--startup") if allow_startup && startup.is_none() => &mut startup,
+            Some("--startup") if allow_startup && !no_startup && startup.is_none() => &mut startup,
             Some("--xkb-file") if xkb_file.is_none() => &mut xkb_file,
             Some("--config") if config.is_none() => &mut config,
             Some("--ime") if allow_startup && ime.is_none() => &mut ime,
@@ -200,6 +214,7 @@ fn session_options(
     Ok(SessionOptions {
         command: command.unwrap_or_else(|| "foot".into()),
         startup,
+        no_startup,
         retain_clipboard,
         xkb_file,
         config,
@@ -276,6 +291,7 @@ mod tests {
             &["--oops"],
             &["-c", "foot", "-L"],
             &["--startup", "./init"],
+            &["--no-startup"],
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
@@ -286,6 +302,8 @@ mod tests {
         for mode in ["", "--native"] {
             let parse = |args: &[&str]| session_options(mode, args.iter().map(OsString::from));
             assert!(parse(&[]).unwrap().startup.is_none());
+            assert!(!parse(&[]).unwrap().no_startup);
+            assert!(parse(&["--no-startup"]).unwrap().no_startup);
             let options = parse(&["--startup", "./init script", "-c", "weston-terminal"]).unwrap();
             assert_eq!(
                 options.startup.as_deref(),
@@ -296,6 +314,9 @@ mod tests {
                 &["--startup"][..],
                 &["--startup", "-c", "foot"],
                 &["--startup", "./init", "--startup", "./other"],
+                &["--no-startup", "--no-startup"],
+                &["--startup", "./init", "--no-startup"],
+                &["--no-startup", "--startup", "./init"],
                 &["-c", "foot", "--command", "foot"],
             ] {
                 assert!(parse(bad).is_err(), "{bad:?}");

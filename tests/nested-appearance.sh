@@ -21,6 +21,11 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$XDG_CONFIG_HOME/viwm"
 config="$XDG_CONFIG_HOME/viwm/config"
+cat >"$XDG_CONFIG_HOME/viwm/init" <<'INIT'
+#!/bin/sh
+printf '%s|%s|%s|%s|%s\n' "$WAYLAND_DISPLAY" "$XDG_SESSION_TYPE" "$XDG_CURRENT_DESKTOP" "${DISPLAY-unset}" "${WAYLAND_SOCKET-unset}" >>"$XDG_RUNTIME_DIR/init.log"
+INIT
+chmod +x "$XDG_CONFIG_HOME/viwm/init"
 printf 'toolbar_height=0\n' > "$config"
 if timeout 5 "$1" -c false >"$XDG_RUNTIME_DIR/bad.log" 2>&1; then
     echo 'Invalid default appearance unexpectedly started.' >&2
@@ -32,16 +37,21 @@ if timeout 5 "$1" --config "$XDG_RUNTIME_DIR/missing" -c false >"$XDG_RUNTIME_DI
     exit 1
 fi
 grep -Fq 'Could not load viwm appearance' "$XDG_RUNTIME_DIR/missing.log"
+[[ ! -e $XDG_RUNTIME_DIR/init.log ]]
 cat >"$config" <<'CONFIG'
 font_size=12
 toolbar_height=32
 insert_background=#112233
 normal_background=#445566
 command_background=#663344
+insert_foreground=#DDCCAA
+normal_foreground=#AABBCC
+command_foreground=#F0C080
 CONFIG
 cat >"$XDG_RUNTIME_DIR/client" <<'CLIENT'
 #!/bin/sh
 echo "$$" > "$XDG_RUNTIME_DIR/client.pid"
+printf "%s\n" "$WAYLAND_DISPLAY" > "$XDG_RUNTIME_DIR/client.socket"
 exec stdbuf -oL wev > "$XDG_RUNTIME_DIR/client.log" 2>&1
 CLIENT
 chmod +x "$XDG_RUNTIME_DIR/client"
@@ -70,35 +80,47 @@ xdotool mousemove --window "$host" 400 100
 width=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^WIDTH=//p')
 pixel() { python3 tests/toolbar-pixels.py "$host" pixel "$@"; }
 wait_for pixel 0 31 112233
+wait_for python3 tests/toolbar-pixels.py "$host" foreground 32 112233 DDCCAA
 wait_for pixel 0 32 '!112233'
-wait_for python3 tests/toolbar-pixels.py "$host" clock "$width" 12 32
+wait_for test -s "$XDG_RUNTIME_DIR/init.log"
+[[ $(cat "$XDG_RUNTIME_DIR/init.log") == "$(cat "$XDG_RUNTIME_DIR/client.socket")|wayland|viwm|unset|unset" ]]
+wait_for python3 tests/toolbar-pixels.py "$host" clock "$width" 12 32 DDCCAA
 xdotool key Super_L+Shift_L+semicolon
 wait_for pixel 0 31 663344
+wait_for python3 tests/toolbar-pixels.py "$host" foreground 32 663344 F0C080
 xdotool key Escape
 wait_for pixel 0 31 112233
+wait_for python3 tests/toolbar-pixels.py "$host" foreground 32 112233 DDCCAA
 xdotool key Super_L+Escape
 wait_for pixel 0 31 445566
+wait_for python3 tests/toolbar-pixels.py "$host" foreground 32 445566 AABBCC
 xdotool key colon
 wait_for pixel 0 31 663344
+wait_for python3 tests/toolbar-pixels.py "$host" foreground 32 663344 F0C080
 xdotool key BackSpace
 wait_for pixel 0 31 445566
+wait_for python3 tests/toolbar-pixels.py "$host" foreground 32 445566 AABBCC
 xdotool key i
 wait_for pixel 0 31 112233
+wait_for python3 tests/toolbar-pixels.py "$host" foreground 32 112233 DDCCAA
 # Modifying the file during a running session must have no effect, including
 # after a real mode change forces the full toolbar to repaint.
 printf 'font_size=8\ntoolbar_height=24\ninsert_background=#669900\nnormal_background=#aa4400\n' > "$config"
 xdotool key Super_L+Escape
 wait_for pixel 0 31 445566
+wait_for python3 tests/toolbar-pixels.py "$host" foreground 32 445566 AABBCC
 xdotool key i b
 wait_for pixel 0 31 112233
+wait_for python3 tests/toolbar-pixels.py "$host" foreground 32 112233 DDCCAA
 wait_for grep -Fq "utf8: 'b'" "$XDG_RUNTIME_DIR/client.log"
-wait_for python3 tests/toolbar-pixels.py "$host" clock "$width" 12 32
+wait_for python3 tests/toolbar-pixels.py "$host" clock "$width" 12 32 DDCCAA
 xdotool key Super_L+Shift_L+e
 wait "$pid"
 pid=
+[[ $(wc -l <"$XDG_RUNTIME_DIR/init.log") -eq 1 ]]
 cp "$config" "$XDG_RUNTIME_DIR/explicit"
 printf 'invalid=1\n' > "$config"
-"$1" --config "$XDG_RUNTIME_DIR/explicit" -c "$XDG_RUNTIME_DIR/client" >"$XDG_RUNTIME_DIR/explicit.log" 2>&1 &
+"$1" --no-startup --config "$XDG_RUNTIME_DIR/explicit" -c "$XDG_RUNTIME_DIR/client" >"$XDG_RUNTIME_DIR/explicit.log" 2>&1 &
 pid=$!
 wait_for host_ready
 xdotool windowfocus --sync "$host"
@@ -116,7 +138,7 @@ for selector in file family; do
         printf 'font=DejaVu Sans Mono\nfont_size=16\ntoolbar_height=28\n' > "$XDG_RUNTIME_DIR/explicit"
     fi
     rm -f "$XDG_RUNTIME_DIR/client.log"
-    "$1" --config "$XDG_RUNTIME_DIR/explicit" -c "$XDG_RUNTIME_DIR/client" >"$XDG_RUNTIME_DIR/$selector.log" 2>&1 &
+    "$1" --no-startup --config "$XDG_RUNTIME_DIR/explicit" -c "$XDG_RUNTIME_DIR/client" >"$XDG_RUNTIME_DIR/$selector.log" 2>&1 &
     pid=$!
     wait_for host_ready
     xdotool windowfocus --sync "$host"
@@ -146,5 +168,6 @@ if timeout 5 "$1" --config "$XDG_RUNTIME_DIR/explicit" -c false >"$XDG_RUNTIME_D
     exit 1
 fi
 grep -Fq 'Could not load toolbar font' "$XDG_RUNTIME_DIR/font-error.log"
-printf 'Startup appearance, command mode colors and optional rasterized font passed; file changes remained inactive until restart.\n'
+[[ $(wc -l <"$XDG_RUNTIME_DIR/init.log") -eq 1 ]]
+printf 'Startup appearance, per-mode foregrounds, optional font and one-shot default init passed; file changes remained inactive until restart.\n'
 INNER

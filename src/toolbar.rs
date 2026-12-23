@@ -249,7 +249,7 @@ fn local_clock(seconds: u64) -> String {
         )
     }
 }
-const TEXT: [u8; 4] = [0xef, 0xf2, 0xf6, 0xff];
+const TEXT: [u8; 4] = Appearance::DEFAULT.insert_foreground;
 const ERROR_TEXT: [u8; 4] = [0xff, 0xb4, 0x9d, 0xff];
 
 pub(crate) fn display_title(title: &str) -> String {
@@ -367,6 +367,14 @@ impl Status {
         }
     }
 
+    fn foreground(self) -> [u8; 4] {
+        match self.mode {
+            ToolbarMode::Insert => self.style.insert_foreground,
+            ToolbarMode::Normal => self.style.normal_foreground,
+            ToolbarMode::Command => self.style.command_foreground,
+        }
+    }
+
     fn paint(self, pixels: &mut [u8], title: &str, color: &[u8; 4]) {
         for pixel in pixels.chunks_exact_mut(4) {
             pixel.copy_from_slice(&self.background());
@@ -423,20 +431,21 @@ impl Status {
 
     fn paint_icon(self, pixels: &mut [u8], start: usize, rows: &[u32; BATTERY_ICON_SIZE]) {
         let size = self.style.icon_size() as usize;
+        let foreground = self.foreground();
         let y0 = (self.style.height as usize - size) / 2;
         for y in 0..size {
             let row = rows[y * BATTERY_ICON_SIZE / size];
             for x in 0..size {
                 if row & (1 << (x * BATTERY_ICON_SIZE / size)) != 0 {
                     let offset = ((y0 + y) * self.width as usize + start + x) * 4;
-                    pixels[offset..offset + 4].copy_from_slice(&TEXT);
+                    pixels[offset..offset + 4].copy_from_slice(&foreground);
                 }
             }
         }
     }
 
     fn paint_text(self, pixels: &mut [u8], start: usize, text: &str) {
-        self.paint_text_color(pixels, start, text, &TEXT);
+        self.paint_text_color(pixels, start, text, &self.foreground());
     }
 
     fn paint_text_color(self, pixels: &mut [u8], start: usize, text: &str, color: &[u8; 4]) {
@@ -585,11 +594,11 @@ impl Toolbar {
                 .draw::<_, std::convert::Infallible>(|pixels| {
                     if full_repaint {
                         if let Some(command) = command {
-                            status.paint(pixels, &format!(":{command}"), &TEXT);
+                            status.paint(pixels, &format!(":{command}"), &status.foreground());
                         } else if let Some(error) = state.command_error {
                             status.paint(pixels, error, &ERROR_TEXT);
                         } else {
-                            status.paint(pixels, &state.focused_title, &TEXT);
+                            status.paint(pixels, &state.focused_title, &status.foreground());
                         }
                     }
                     let clock_damage = (status.right_rail() != 0).then(|| {
@@ -653,7 +662,7 @@ impl Toolbar {
                             width: popup_width,
                             ..status
                         }
-                        .paint_text(pixels, 8, &label);
+                        .paint_text_color(pixels, 8, &label, &TEXT);
                         Ok(vec![area])
                     })
                     .unwrap();
@@ -702,7 +711,7 @@ mod tests {
 
     fn pixels(status: Status, widgets: Widgets) -> Vec<u8> {
         let mut pixels = vec![0; (status.width * status.style.height * 4) as usize];
-        status.paint(&mut pixels, "example", &TEXT);
+        status.paint(&mut pixels, "example", &status.foreground());
         if status.right_rail() > 0 {
             status.paint_right_rail(&mut pixels, CLOCK, widgets);
         }
@@ -981,6 +990,41 @@ mod tests {
     }
 
     #[test]
+    fn all_visible_toolbar_glyphs_use_the_mode_foreground() {
+        let style = Appearance {
+            insert_foreground: [255, 220, 120, 255],
+            normal_foreground: [150, 210, 255, 255],
+            command_foreground: [200, 160, 230, 255],
+            ..DEFAULT
+        };
+        let mut widgets = [None; WIDGET_COUNT];
+        widgets[6] = Some(battery("80", "Charging"));
+        for (mode, fg) in [
+            (ToolbarMode::Insert, style.insert_foreground),
+            (ToolbarMode::Normal, style.normal_foreground),
+            (ToolbarMode::Command, style.command_foreground),
+        ] {
+            let status = Status {
+                mode,
+                ..make_status(440, style, widgets)
+            };
+            let rendered = pixels(status, widgets);
+            // Title and right rail (icon, numeric value, and clock) all
+            // use the selected color. No stale default text color remains.
+            assert!(rendered
+                .chunks_exact(4)
+                .all(|p| p == fg || p == status.background()));
+            let rail = 440 - status.right_rail();
+            for (start, end) in [(8, 56), (rail, rail + 20), (rail + 23, 304), (304, 440)] {
+                assert!((0..style.height).any(|y| (start..end).any(|x| {
+                    let offset = ((440 * y + x) * 4) as usize;
+                    rendered[offset..offset + 4] == fg
+                })));
+            }
+        }
+    }
+
+    #[test]
     fn custom_height_font_and_colors_keep_raster_and_hover_in_bounds() {
         for (height, font_size) in [(12, 8), (32, 12), (64, 32)] {
             let style = Appearance {
@@ -990,6 +1034,7 @@ mod tests {
                 insert_background: [1, 2, 3, 255],
                 normal_background: [4, 5, 6, 255],
                 command_background: [7, 8, 9, 255],
+                ..DEFAULT
             };
             let mut widgets = [None; WIDGET_COUNT];
             widgets[5] = Some(HoverDetail::Network(Network::Wifi));

@@ -22,6 +22,8 @@ export LIBGL_ALWAYS_SOFTWARE=1
 export XDG_RUNTIME_DIR
 XDG_RUNTIME_DIR=$(mktemp -d)
 test_dir=$XDG_RUNTIME_DIR
+export XDG_CONFIG_HOME="$test_dir/config"
+mkdir -p "$XDG_CONFIG_HOME/viwm"
 pixel_helper=$2
 viwm_pid=
 second_pid=
@@ -73,7 +75,11 @@ printf '%s|%s|%s|%s|%s\n' "$WAYLAND_DISPLAY" "$XDG_SESSION_TYPE" \
     >>"$XDG_RUNTIME_DIR/startup.log"
 exit 7
 STARTUP
-chmod +x "$test_dir/client" "$test_dir/startup"
+cat >"$XDG_CONFIG_HOME/viwm/init" <<'DEFAULT_INIT'
+#!/bin/sh
+: > "$XDG_RUNTIME_DIR/unexpected-default-init"
+DEFAULT_INIT
+chmod +x "$test_dir/client" "$test_dir/startup" "$XDG_CONFIG_HOME/viwm/init"
 mkdir "$test_dir/wm-bin"
 for tool in stdbuf wev; do ln -s "$(command -v "$tool")" "$test_dir/wm-bin/$tool"; done
 PATH="$test_dir/wm-bin" "$1" -c "$test_dir/client" --startup "$test_dir/startup" >"$test_dir/viwm.log" 2>&1 &
@@ -509,6 +515,7 @@ xdotool key Super_L+Escape f i
 wait_for python3 "$pixel_helper" "$window" 202b43 title
 printf 'A foot fullscreen request configures the whole output and can be reversed.\n'
 [[ $(wc -l <"$test_dir/startup.log") -eq 1 ]]
+[[ ! -e $test_dir/unexpected-default-init ]]
 printf 'The startup script ran once on the viwm socket; its nonzero exit did not stop the session.\n'
 
 # Exercise the real daemon with inert commands rather than a locker or suspend.

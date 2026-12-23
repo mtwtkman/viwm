@@ -161,6 +161,9 @@ toolbar_height = 24
 insert_background = #202B43
 normal_background = #314533
 command_background = #4A3753
+insert_foreground = #EFF2F6
+normal_foreground = #EFF2F6
+command_foreground = #EFF2F6
 ```
 
 All values are optional. Sizes are pixels: font size 8–32, bar height 12–64,
@@ -174,11 +177,12 @@ Only a bounded printable-ASCII coverage atlas is retained after startup;
 glyph advance determines layout width, and the built-in status icons are
 unchanged. A missing/invalid explicit font file fails at startup.
 
-Backgrounds are opaque `#RRGGBB`. Command entry (including the empty prompt)
+Backgrounds and foregrounds are opaque `#RRGGBB`. Each mode foreground
+colors the toolbar text, date/time, numeric values and icons. Error notices
+and the dark hover popup retain their separate high-contrast palette. Command entry (including the empty prompt)
 uses its own background whether entered from Insert or Normal; Escape,
 empty Backspace and completed commands restore the originating mode unless
-the command itself changes modes. Choose contrasting backgrounds for the
-three modes and the light foreground. Blank lines and full-line `#` comments
+the command itself changes modes. Choose contrasting foreground/background pairs for each mode. Blank lines and full-line `#` comments
 are accepted.
 Unknown keys, duplicates, invalid or oversized files fail at startup.
 No hot reload, file watcher or periodic font work is introduced. Outline
@@ -392,8 +396,22 @@ locked or the native output is inactive.
 
 ## Session startup script
 
-Pass `--startup /path/to/executable-script` in nested mode or with `--native`.
-viwm runs it once after the output and Wayland listener are set up. It runs
+Like river's init convention, normal desktop sessions (nested and `--native`)
+automatically run `$XDG_CONFIG_HOME/viwm/init` (default
+`~/.config/viwm/init`) if the file exists. Make it executable with
+`chmod +x ~/.config/viwm/init` and give it a shebang, for example:
+
+```sh
+#!/bin/sh
+# Start optional per-session applications here.
+# swayidle ... &
+```
+
+Pass `--startup /path/to/executable-script` to override this file, or
+`--no-startup` to skip the hook entirely. A missing default init is normal;
+a non-executable or failing script is reported, not interpreted as shell
+source. viwm runs the selected script once per session after the output and
+Wayland listener are set up. It runs
 asynchronously, uses viwm's `WAYLAND_DISPLAY`, and receives
 `XDG_SESSION_TYPE=wayland` and `XDG_CURRENT_DESKTOP=viwm`. It inherits the
 other session environment except `DISPLAY` and `WAYLAND_SOCKET`, with no
@@ -402,8 +420,9 @@ interpret the path as a shell command.
 
 An error does not stop viwm. The directly launched script is reaped without
 polling (Linux 5.3 or newer) and stopped on normal session shutdown if still
-running; background descendants are not managed. Native smoke mode does not
-run a startup script.
+running; background descendants are not managed. Native smoke and probe modes
+do not run a startup script. viwm does not automatically read river's init
+or understand riverctl commands.
 
 ## Idle notifications
 
