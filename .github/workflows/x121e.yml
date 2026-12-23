@@ -61,6 +61,8 @@ permissions:
 
 jobs:
   binary:
+    outputs:
+      artifact_name: ${{ steps.package.outputs.artifact_name }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -68,6 +70,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build for baseline x86-64 and package the source revision
+        id: package
         shell: bash
         run: |
           set -euo pipefail
@@ -116,12 +119,16 @@ jobs:
           done
           echo "Packaged test helpers match the checked-out source."
           echo "ARTIFACT_NAME=$name" >> "$GITHUB_ENV"
+          echo "artifact_name=$name" >> "$GITHUB_OUTPUT"
       - name: Verify the archive loads on Void Linux glibc
         shell: bash
         run: |
           set -euo pipefail
+          expected_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          test -n "$expected_version"
           docker run --rm -i --platform linux/amd64 \
             -v "$PWD/dist:/dist:ro" -e ARCHIVE_NAME="$ARTIFACT_NAME" \
+            -e EXPECTED_VERSION="$expected_version" \
             ghcr.io/void-linux/void-glibc:latest /bin/sh -se <<'VERIFY'
           xbps-install -Sy tar gzip libgbm libseat libinput wayland libxkbcommon libgcc eudev-libudev libpulseaudio
           mkdir /tmp/test
@@ -136,7 +143,7 @@ jobs:
           test -n "$revision"
           version=$(env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR LD_BIND_NOW=1 ./viwm --version)
           case "$version" in
-            "viwm "*" ($revision)") printf 'Packaged binary version matched BUILD.txt: %s\n' "$version" ;;
+            "viwm $EXPECTED_VERSION ($revision)") printf 'Packaged binary version matched Cargo.toml and BUILD.txt: %s\n' "$version" ;;
             *) printf 'Version did not match BUILD.txt: %s\n' "$version" >&2; exit 1 ;;
           esac
           for mode in --native-smoke --native; do
@@ -156,3 +163,78 @@ jobs:
           path: dist/${{ env.ARTIFACT_NAME }}.tar.gz
           if-no-files-found: error
           retention-days: 30
+
+  # One-time initial release. PR builds never receive release write access.
+  # A later main build does not modify the published v0.0.1 release.
+  publish_initial_release:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: binary
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: initial-release-v0.0.1
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select the initial release only
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [[ "$version" != 0.0.1 ]]; then
+            echo "Not the initial release version; skipping."
+            exit 0
+          fi
+          if gh release view v0.0.1 --repo "$GITHUB_REPOSITORY" --json isDraft,assets > existing-release.json; then
+            jq -e '.isDraft == false and any(.assets[]; .name == "viwm-x86_64-linux-glibc")' existing-release.json >/dev/null
+            echo "Initial release already published; not modifying it."
+            exit 0
+          fi
+          # Do not silently attach this build to a pre-existing unrelated tag.
+          status=0
+          git ls-remote --exit-code --refs origin refs/tags/v0.0.1 >/dev/null || status=$?
+          if [[ "$status" == 0 ]]; then
+            echo "v0.0.1 tag exists without the expected published release; refusing to overwrite." >&2
+            exit 1
+          fi
+          [[ "$status" == 2 ]]
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        if: steps.gate.outputs.publish == 'true'
+        with:
+          name: ${{ needs.binary.outputs.artifact_name }}
+          path: release-download
+      - name: Publish the verified single executable
+        if: steps.gate.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE_NAME: ${{ needs.binary.outputs.artifact_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="release-download/$ARCHIVE_NAME.tar.gz"
+          asset="viwm-x86_64-linux-glibc"
+          build_info=$(tar -xOzf "$archive" "$ARCHIVE_NAME/BUILD.txt")
+          revision=$(sed -n 's/^source=//p' <<< "$build_info")
+          [[ "$revision" == "$GITHUB_SHA" ]]
+          required_glibc=$(sed -n 's/^required_glibc=//p' <<< "$build_info")
+          [[ "$required_glibc" =~ ^GLIBC_[0-9.]+$ ]]
+          expected=$(tar -xOzf "$archive" "$ARCHIVE_NAME/SHA256SUMS" | awk '$2=="viwm" {print $1}')
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+          tar -xOzf "$archive" "$ARCHIVE_NAME/viwm" > "$asset"
+          printf '%s  %s\n' "$expected" "$asset" | sha256sum -c -
+          chmod +x "$asset"
+          cp docs/releases/v0.0.1.md release-notes.md
+          {
+            printf '\nBuild revision: `%s`\n\n' "$revision"
+            printf 'Required glibc symbol version: `%s`\n\n' "$required_glibc"
+            printf 'SHA-256: `%s`\n' "$expected"
+          } >> release-notes.md
+          gh release create v0.0.1 "$asset" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "viwm v0.0.1" --notes-file release-notes.md --latest
