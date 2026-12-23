@@ -182,8 +182,10 @@ colors the toolbar text, date/time, numeric values and icons. Error notices
 and the dark hover popup retain their separate high-contrast palette. Command entry (including the empty prompt)
 uses its own background whether entered from Insert or Normal; Escape,
 empty Backspace and completed commands restore the originating mode unless
-the command itself changes modes. Choose contrasting foreground/background pairs for each mode. Blank lines and full-line `#` comments
-are accepted.
+the command itself changes modes. Choose contrasting foreground/background pairs for each mode. Blank lines, full-line `#` comments and inline comments are accepted:
+`font_size = 12 # px`, `insert_background = #202B43 # navy`. A hash
+inside a font name or path is literal unless it starts the value or is
+preceded by whitespace.
 Unknown keys, duplicates, invalid or oversized files fail at startup.
 No hot reload, file watcher or periodic font work is introduced. Outline
 glyphs are rasterized using a statically linked Rust dependency; named font
@@ -418,7 +420,9 @@ other session environment except `DISPLAY` and `WAYLAND_SOCKET`, with no
 terminal input. Give it a shebang if it is a shell script. viwm does not
 interpret the path as a shell command.
 
-An error does not stop viwm. The directly launched script is reaped without
+The startup log reports a missing default path, the actual launched path and
+Wayland display, and the script exit status (including success). An error
+does not stop viwm. The directly launched script is reaped without
 polling (Linux 5.3 or newer) and stopped on normal session shutdown if still
 running; background descendants are not managed. Native smoke and probe modes
 do not run a startup script. viwm does not automatically read river's init

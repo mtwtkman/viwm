@@ -50,8 +50,9 @@ impl Appearance {
                 )
             };
             let (key, field) = line.split_once('=').ok_or_else(invalid)?;
-            let field = field.trim();
-            let bit = match key.trim() {
+            let key = key.trim();
+            let field = before_comment(key, field);
+            let bit = match key {
                 "font_size" => {
                     value.font_size = field.parse().map_err(|_| invalid())?;
                     1
@@ -109,6 +110,30 @@ impl Appearance {
         }
         value.cell_width = value.font_size;
         Ok((value, font))
+    }
+}
+
+// A leading # in a color is the value, not a comment. Numeric/color
+// values allow a comment immediately after the value; font names and
+// paths keep embedded hashes unless separated by whitespace.
+fn before_comment<'a>(key: &str, field: &'a str) -> &'a str {
+    let field = field.trim();
+    if key == "font" {
+        let mut whitespace = true;
+        for (index, character) in field.char_indices() {
+            if character == '#' && whitespace {
+                return field[..index].trim_end();
+            }
+            whitespace = character.is_whitespace();
+        }
+        return field;
+    }
+    let color = key.ends_with("_background") || key.ends_with("_foreground");
+    let start = usize::from(color && field.starts_with('#'));
+    if let Some(index) = field[start..].find('#') {
+        field[..start + index].trim_end()
+    } else {
+        field
     }
 }
 
@@ -221,6 +246,34 @@ mod tests {
             Appearance::DEFAULT.insert_background
         );
         assert_eq!(Appearance::parse("").unwrap(), (Appearance::DEFAULT, None));
+    }
+
+    #[test]
+    fn full_line_and_inline_comments_preserve_color_hashes_and_font_paths() {
+        let (style, font) = Appearance::parse(
+            "  # font_size = 99\nfont_size=12# pixels\ntoolbar_height = 32  # px\ninsert_background = #112233 # dark\ncommand_foreground=#abcdef# light\nfont = /home/me/Font#1.ttf # file\n",
+        ).unwrap();
+        assert_eq!(style.font_size, 12);
+        assert_eq!(style.height, 32);
+        assert_eq!(style.insert_background, [0x11, 0x22, 0x33, 255]);
+        assert_eq!(style.command_foreground, [0xab, 0xcd, 0xef, 255]);
+        assert_eq!(font.as_deref(), Some("/home/me/Font#1.ttf"));
+        assert_eq!(
+            Appearance::parse("font=builtin # use embedded glyphs")
+                .unwrap()
+                .1,
+            None
+        );
+        assert_eq!(
+            Appearance::parse("font=Hack Nerd Font Mono # family")
+                .unwrap()
+                .1
+                .as_deref(),
+            Some("Hack Nerd Font Mono")
+        );
+        assert!(Appearance::parse("insert_background=#12345 # not a color").is_err());
+        assert!(Appearance::parse("font_size=# missing value").is_err());
+        assert!(Appearance::parse("font_size=12 # comment\nfont_size=12").is_err());
     }
 
     #[test]

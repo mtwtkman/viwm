@@ -39,14 +39,16 @@ fi
 grep -Fq 'Could not load viwm appearance' "$XDG_RUNTIME_DIR/missing.log"
 [[ ! -e $XDG_RUNTIME_DIR/init.log ]]
 cat >"$config" <<'CONFIG'
-font_size=12
-toolbar_height=32
-insert_background=#112233
+  # font_size=99
+font_size=12# comment next to scalar
+toolbar_height=32 # pixels
+insert_background=#112233 # hash color
 normal_background=#445566
-command_background=#663344
-insert_foreground=#DDCCAA
+command_background=#663344# another comment
+insert_foreground=#DDCCAA # text
 normal_foreground=#AABBCC
 command_foreground=#F0C080
+font=builtin # use embedded font
 CONFIG
 cat >"$XDG_RUNTIME_DIR/client" <<'CLIENT'
 #!/bin/sh
@@ -83,6 +85,9 @@ wait_for pixel 0 31 112233
 wait_for python3 tests/toolbar-pixels.py "$host" foreground 32 112233 DDCCAA
 wait_for pixel 0 32 '!112233'
 wait_for test -s "$XDG_RUNTIME_DIR/init.log"
+wait_for grep -Fq 'Session startup script started:' "$XDG_RUNTIME_DIR/viwm.log"
+wait_for grep -Fq 'Session startup script exited: exit status: 0' "$XDG_RUNTIME_DIR/viwm.log"
+grep -Fq "$XDG_CONFIG_HOME/viwm/init" "$XDG_RUNTIME_DIR/viwm.log"
 [[ $(cat "$XDG_RUNTIME_DIR/init.log") == "$(cat "$XDG_RUNTIME_DIR/client.socket")|wayland|viwm|unset|unset" ]]
 wait_for python3 tests/toolbar-pixels.py "$host" clock "$width" 12 32 DDCCAA
 xdotool key Super_L+Shift_L+semicolon
@@ -126,6 +131,7 @@ wait_for host_ready
 xdotool windowfocus --sync "$host"
 wait_for pixel 0 23 669900
 wait_for pixel 0 24 '!669900'
+wait_for grep -Fq 'Session startup script disabled.' "$XDG_RUNTIME_DIR/explicit.log"
 xdotool key Super_L+Shift_L+e
 wait "$pid"
 pid=
