@@ -86,10 +86,17 @@ fn confirm_presented(expected: FrameId, submitted: Option<FrameId>) -> std::io::
     }
 }
 
+// One DRM device and GLES context can serve more than one CRTC. Keep
+// scanout buffers separate from GPU ownership so another output need not
+// create a second renderer or open a second libseat descriptor.
 struct NativeDevice {
-    buffered: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, FrameId>,
     renderer: GlesRenderer,
     drm: DrmDevice,
+    gbm: GbmDevice<DrmDeviceFd>,
+}
+
+struct NativeOutput {
+    buffered: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, FrameId>,
     crtc: crtc::Handle,
     mode: Mode,
 }
@@ -110,7 +117,9 @@ impl Drop for SeatFd {
 }
 
 impl NativeDevice {
-    fn open(session: &LibSeatSession) -> RunResult<(SeatFd, Self, DrmDeviceNotifier)> {
+    fn open(
+        session: &LibSeatSession,
+    ) -> RunResult<(SeatFd, Self, NativeOutput, DrmDeviceNotifier)> {
         let seat = session.seat();
         let udev = UdevBackend::new(&seat)?;
         println!("Seat: {seat} (active: {})", session.is_active());
@@ -140,7 +149,7 @@ impl NativeDevice {
                 continue;
             };
             let drm_fd = DrmDeviceFd::new(DeviceFd::from(device.try_clone()?));
-            let (mut drm, drm_notifier) = DrmDevice::new(drm_fd.clone(), false)?;
+            let (drm, drm_notifier) = DrmDevice::new(drm_fd.clone(), false)?;
             println!("  Atomic KMS: {}", drm.is_atomic());
             let gbm = GbmDevice::new(drm_fd)?;
             // GBM owns the native display handle for the EGL display lifetime.
@@ -148,28 +157,9 @@ impl NativeDevice {
             let context = EGLContext::new(&display)?;
             let renderer = unsafe { GlesRenderer::new(context)? };
             println!("  GBM/EGL/GLES initialized");
-            let surface = drm.create_surface(crtc, mode, &[connector])?;
-            let allocator =
-                GbmAllocator::new(gbm, GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
-            let formats = renderer.egl_context().dmabuf_render_formats();
-            let buffered = GbmBufferedSurface::new(
-                surface,
-                allocator,
-                &[Fourcc::Xrgb8888, Fourcc::Argb8888],
-                formats.iter().copied(),
-            )?;
-            println!("  DRM surface and scanout buffer initialized");
-            return Ok((
-                fd,
-                Self {
-                    buffered,
-                    renderer,
-                    drm,
-                    crtc,
-                    mode,
-                },
-                drm_notifier,
-            ));
+            let mut device = Self { renderer, drm, gbm };
+            let output = device.create_output(connector, crtc, mode)?;
+            return Ok((fd, device, output, drm_notifier));
         }
 
         Err(std::io::Error::new(
@@ -179,6 +169,34 @@ impl NativeDevice {
         .into())
     }
 
+    fn create_output(
+        &mut self,
+        connector: connector::Handle,
+        crtc: crtc::Handle,
+        mode: Mode,
+    ) -> RunResult<NativeOutput> {
+        let surface = self.drm.create_surface(crtc, mode, &[connector])?;
+        let allocator = GbmAllocator::new(
+            self.gbm.clone(),
+            GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+        );
+        let formats = self.renderer.egl_context().dmabuf_render_formats();
+        let buffered = GbmBufferedSurface::new(
+            surface,
+            allocator,
+            &[Fourcc::Xrgb8888, Fourcc::Argb8888],
+            formats.iter().copied(),
+        )?;
+        println!("  DRM surface and scanout buffer initialized");
+        Ok(NativeOutput {
+            buffered,
+            crtc,
+            mode,
+        })
+    }
+}
+
+impl NativeOutput {
     fn size(&self) -> (i32, i32) {
         (i32::from(self.mode.size().0), i32::from(self.mode.size().1))
     }
