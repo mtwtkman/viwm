@@ -1,10 +1,11 @@
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     io,
     os::{
         fd::AsRawFd,
         unix::{net::UnixStream, process::CommandExt},
     },
+    path::PathBuf,
     process::{Child, Command, ExitStatus, Stdio},
     sync::Arc,
 };
@@ -29,6 +30,35 @@ impl Drop for SessionChild {
         if matches!(self.0.try_wait(), Ok(None)) {
             let _ = self.0.kill();
             let _ = self.0.wait();
+        }
+    }
+}
+
+fn default_script(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    crate::appearance::config_directory(xdg, home).map(|path| path.join("init"))
+}
+
+pub(crate) fn resolve(explicit: Option<&OsStr>, disabled: bool) -> Option<OsString> {
+    if disabled {
+        return None;
+    }
+    if let Some(path) = explicit {
+        return Some(path.to_owned());
+    }
+    let path = default_script(
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )?;
+    match std::fs::metadata(&path) {
+        Ok(metadata) if metadata.is_file() => Some(path.into_os_string()),
+        Ok(_) => {
+            eprintln!("Session init is not a regular file: {path:?}");
+            None
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => {
+            eprintln!("Could not inspect session init {path:?}: {error}");
+            None
         }
     }
 }
@@ -168,4 +198,30 @@ fn watch(
             },
         )
         .map_err(|error| io::Error::other(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_init_follows_xdg_and_home_without_river_fallback() {
+        let path = |xdg: Option<&str>, home: Option<&str>| {
+            default_script(xdg.map(OsStr::new), home.map(OsStr::new))
+        };
+        assert_eq!(
+            path(Some("/xdg"), Some("/home/user")),
+            Some(PathBuf::from("/xdg/viwm/init"))
+        );
+        assert_eq!(
+            path(None, Some("/home/user")),
+            Some(PathBuf::from("/home/user/.config/viwm/init"))
+        );
+        assert_eq!(path(Some("relative"), None), None);
+        assert_eq!(
+            resolve(Some(OsStr::new("explicit")), false),
+            Some(OsString::from("explicit"))
+        );
+        assert_eq!(resolve(Some(OsStr::new("explicit")), true), None);
+    }
 }

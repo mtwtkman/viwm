@@ -37,6 +37,18 @@ try:
             raise SystemExit(matches == expected.startswith("!"))
         finally:
             destroy_image(image)
+    if argv[2] == "foreground":
+        height = int(argv[3])
+        bg, fg = (int(value, 16) for value in argv[4:6])
+        image = get_image(display, int(argv[1]), 0, 0, 180, height, c_ulong(-1).value, 2)
+        if not image:
+            raise SystemExit("Could not read the text strip")
+        try:
+            colors = {get_pixel(image, x, y) & 0xFFFFFF
+                      for x in range(180) for y in range(height)}
+            raise SystemExit(colors != {bg, fg})
+        finally:
+            destroy_image(image)
     if argv[2] == "antialiased":
         # The built-in bitmap uses only the two exact colors. A loaded
         # outline font must produce coverage-blended text in the title strip.
@@ -99,8 +111,9 @@ try:
             # YYYY-mm-dd HH:MM occupies sixteen glyph cells; the space at
             # column ten is blank. All other cells must contain text.
             y0 = (bar_height - font_size) // 2
+            fg = int(argv[6], 16) if len(argv) > 6 else 0xEFF2F6
             covered = [
-                any(get_pixel(image, x, y) & 0xFFFFFF == 0xEFF2F6
+                any(get_pixel(image, x, y) & 0xFFFFFF == fg
                     for x in range(column * font_size, (column + 1) * font_size)
                     for y in range(y0, y0 + font_size))
                 for column in range(16)

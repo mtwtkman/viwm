@@ -104,9 +104,46 @@ fcitx5-remote -s mozc
 fcitx5-remote -o
 xdotool type --delay 100 nihon
 xdotool key space
-wait_for grep -Eq 'zwp_input_method_v2#[0-9]+\.set_preedit_string' "$d/ime.log"
+# Waiting for any preedit is insufficient: the earlier kana preedit
+# already matches, so the conversion may be confirmed before foot has
+# even acknowledged the candidate's cursor rectangle. Both client logs
+# use the same monotonic Wayland debug clock in this isolated session.
+candidate_ready() {
+    python3 - "$d/foot.log" "$d/ime.log" <<'PYTHON'
+import re
+import sys
+
+def events(path):
+    with open(path) as lines:
+        for line in lines:
+            match = re.match(r"\[\s*(\d+\.\d+)\]\s*(.*)", line)
+            if match:
+                yield float(match[1]), match[2]
+
+candidate = False
+commit = None
+for stamp, event in events(sys.argv[1]):
+    if re.search(r'zwp_text_input_v3#\d+\.preedit_string\("日本"', event):
+        candidate = True
+    elif re.search(r'-> zwp_text_input_v3#\d+\.commit\(\)', event):
+        commit = stamp
+# A geometry change following the candidate is optional. Instead require
+# that the latest commit, whether before or after the candidate, has had
+# time to reach the input method. The next stable check catches any
+# cursor update queued by foot while drawing the candidate.
+ready = candidate and commit is not None and any(
+    stamp >= commit and re.search(r'zwp_input_method_v2#\d+\.done\(\)', event)
+    for stamp, event in events(sys.argv[2])
+)
+sys.exit(not ready)
+PYTHON
+}
+wait_for candidate_ready
+sleep .2
+wait_for candidate_ready
 xdotool key Return
 wait_for grep -Eq 'zwp_input_method_v2#[0-9]+\.commit_string.*日本' "$d/ime.log"
+wait_for grep -Eq 'zwp_text_input_v3#[0-9]+\.commit_string.*日本' "$d/foot.log"
 xdotool key Return
 wait_for grep -qx 日本 "$d/second"
 grep -Fq 'get_input_popup_surface' "$d/ime.log"
