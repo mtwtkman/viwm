@@ -3,9 +3,9 @@
 A lightweight, Vim-inspired modal Wayland compositor written in Rust with Smithay.
 
 viwm provides keyboard-driven tiling, independent tab pages, a built-in status
-bar, and event-driven native rendering. It supports a single display, native
-Wayland applications, and nested sessions. Multi-monitor and XWayland support
-are outside its scope.
+bar, and event-driven native rendering. Single-display native Wayland and
+nested sessions are the default. Experimental native multi-monitor support
+is opt-in; XWayland is outside its scope.
 
 ## Requirements
 
@@ -52,7 +52,7 @@ an existing graphical session, omit `--native`.
 | Option | Purpose |
 | --- | --- |
 | `-c PROGRAM` | Startup client (default: `foot`) |
-| `--config PATH` | Override the appearance configuration |
+| `--config PATH` | Override the startup configuration |
 | `--startup PATH` | Override the session init executable |
 | `--no-startup` | Skip session init |
 | `--ime PROGRAM` | Start a dedicated input method |
@@ -98,6 +98,9 @@ viwm reads `$XDG_CONFIG_HOME/viwm/config` (default
 `~/.config/viwm/config`) once at startup. All entries are optional.
 
 ```ini
+# Default native output mode
+multi_monitor = false
+
 # Default appearance
 font = builtin                  # or Hack Nerd Font Mono
 font_size = 8
@@ -115,6 +118,19 @@ Use an installed font family (requires `fc-match`) or an absolute TTF/OTF
 file path. Sizes are in pixels: 8–32 for the font, 12–64 for the toolbar,
 with at least four pixels of vertical padding. Colors use `#RRGGBB`.
 Restart viwm to apply changes.
+
+### Native multi-monitor (experimental)
+
+Set `multi_monitor = true` before launching `viwm --native` with displays
+connected to the same GPU. Usable connected outputs are arranged from left
+to right at their native resolutions. Each monitor has independent tiling,
+tabs, fullscreen state and a toolbar. Directional focus and window movement
+can cross monitor edges; launchers target the active monitor.
+
+The default `false` retains the single-output DRM selection path. Live
+hotplug, manual positioning, mirroring, fractional scale and multiple GPUs
+are not yet supported. Two-output WM and lock behavior is exercised in
+nested CI; native DRM/KMS hardware validation is a separate requirement.
 
 ### Session initialization
 

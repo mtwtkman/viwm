@@ -64,6 +64,32 @@ impl OutputWorkspaces {
         true
     }
 
+    /// Transfer every existing tab, including hidden tabs and their IDs,
+    /// to a surviving workspace. If the active monitor vanished, show its
+    /// former active tab on the new active monitor.
+    pub(crate) fn retire(&mut self, removed: &Output, fallback: &Output) -> bool {
+        if removed == fallback || self.get(removed).is_none() || self.get(fallback).is_none() {
+            return false;
+        }
+        let was_active = self.active.output() == Some(removed);
+        if was_active {
+            self.activate(fallback);
+        }
+        let index = self
+            .others
+            .iter()
+            .position(|workspace| workspace.output() == Some(removed))
+            .unwrap();
+        let retired = self.others.remove(index);
+        let workspace = self.get_mut(fallback).unwrap();
+        if was_active {
+            workspace.active_tab = workspace.tabs.len() + retired.active_tab;
+            workspace.focused_title = retired.focused_title;
+        }
+        workspace.tabs.extend(retired.tabs);
+        true
+    }
+
     pub(crate) fn locate_window(&self, root: &WlSurface) -> Option<(&Output, usize, &Window)> {
         self.iter().find_map(|workspace| {
             let (tab, window) = workspace.window_on_tab(root)?;
@@ -242,6 +268,47 @@ mod tests {
         assert_eq!(set.active.tab().id, next_id);
         assert_eq!(set.active.focused_title, "left");
         assert_eq!(set.locate_tab(right_id), Some((&right, 0)));
+    }
+
+    #[test]
+    fn retiring_active_output_preserves_both_outputs_tabs_and_selects_migrated_tab() {
+        let a = output("left");
+        let b = output("right");
+        let mut set = OutputWorkspaces::default();
+        set.register(&a);
+        set.register(&b);
+        let left = set.active.tab().id;
+        set.active.tabs.push(TabPage::new());
+        set.active.active_tab = 1;
+        let current = set.active.tab().id;
+        let right = set.get(&b).unwrap().tab().id;
+        assert!(set.retire(&a, &b));
+        assert!(set.get(&a).is_none());
+        assert_eq!(set.active.output(), Some(&b));
+        assert_eq!(
+            set.active
+                .tabs
+                .iter()
+                .map(|page| page.id)
+                .collect::<Vec<_>>(),
+            vec![right, left, current]
+        );
+        assert_eq!(set.active.tab().id, current);
+    }
+
+    #[test]
+    fn retiring_inactive_output_preserves_active_tab_and_hidden_tabs() {
+        let a = output("left");
+        let b = output("right");
+        let mut set = OutputWorkspaces::default();
+        set.register(&a);
+        set.register(&b);
+        let left = set.active.tab().id;
+        let right = set.get(&b).unwrap().tab().id;
+        assert!(set.retire(&b, &a));
+        assert_eq!(set.active.tab().id, left);
+        assert_eq!(set.locate_tab(right), Some((&a, 1)));
+        assert!(!set.retire(&a, &a));
     }
 
     #[test]

@@ -96,16 +96,33 @@ fn arrow_buffer() -> MemoryRenderBuffer {
 impl ViWm {
     pub(crate) fn update_cursor_image(&mut self, image: CursorImageStatus) {
         if self.cursor_image != image {
-            if let Some(output) = self.active_output() {
+            if let Some(output) = self.cursor_output.take() {
                 if let Some(surface) = self.cursor_surface() {
                     output.leave(surface);
                 }
-                if let CursorImageStatus::Surface(surface) = &image {
-                    output.enter(surface);
-                }
             }
             self.cursor_image = image;
+            self.sync_cursor_output();
         }
+    }
+
+    pub(crate) fn sync_cursor_output(&mut self) {
+        let Some(surface) = self.cursor_surface() else {
+            self.cursor_output = None;
+            return;
+        };
+        let position = self.seat.get_pointer().unwrap().current_location();
+        let next = self.space.output_under(position).next();
+        if self.cursor_output.as_ref() == next {
+            return;
+        }
+        if let Some(output) = &self.cursor_output {
+            output.leave(surface);
+        }
+        if let Some(output) = next {
+            output.enter(surface);
+        }
+        self.cursor_output = next.cloned();
     }
 
     fn cursor_surface(&self) -> Option<&WlSurface> {

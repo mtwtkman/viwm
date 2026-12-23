@@ -206,6 +206,22 @@ impl ViWm {
         self.refresh_lock_focus(active.as_ref());
     }
 
+    // All old scanout descriptors are retired on VT loss/recovery. No old
+    // protected frame may acknowledge a new scanout, even at unchanged size.
+    pub(crate) fn invalidate_lock_scanout(&mut self) {
+        if let Some(lock) = &mut self.session_lock.active {
+            let outputs: Vec<_> = lock
+                .outputs
+                .entries
+                .iter()
+                .map(|entry| entry.output.clone())
+                .collect();
+            for output in outputs {
+                lock.outputs.invalidate(&output);
+            }
+        }
+    }
+
     pub(crate) fn resize_lock_surface(&mut self, output: &Output, size: Size<i32, Logical>) {
         if let Some(lock) = &mut self.session_lock.active {
             if let Some(entry) = lock.outputs.invalidate(output) {

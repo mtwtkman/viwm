@@ -758,6 +758,7 @@ impl ViWm {
                     },
                 );
                 pointer.frame(self);
+                self.sync_cursor_output();
             }
             InputEvent::PointerMotionAbsolute { event, .. } => {
                 let Some(output_geo) = crate::output::combined_bounds(self.pointer_geometry())
@@ -787,6 +788,7 @@ impl ViWm {
                     },
                 );
                 pointer.frame(self);
+                self.sync_cursor_output();
             }
             InputEvent::PointerButton { event, .. } => {
                 let pointer = self.seat.get_pointer().unwrap();

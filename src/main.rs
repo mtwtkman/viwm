@@ -55,7 +55,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--native") => {
             args.next();
             let options = session_options("--native", args)?;
-            appearance::initialize(options.config.as_deref())?;
+            let multi_monitor = appearance::initialize(options.config.as_deref())?;
             let startup = startup::resolve(options.startup.as_deref(), options.no_startup);
             return native::run_native(
                 &options.command,
@@ -63,6 +63,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 options.retain_clipboard,
                 options.load_keymap()?,
                 options.ime.as_deref(),
+                multi_monitor,
             );
         }
         _ => {}
