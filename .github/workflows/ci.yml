@@ -60,6 +60,10 @@ jobs:
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
         run: bash tests/nested-multi-output.sh ./target/debug/viwm
+      - name: Verify nested output removal and reconnection
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 2
+        run: bash tests/nested-hotplug.sh ./target/debug/viwm
       - name: Verify configured Wofi launcher
         if: github.event_name == 'pull_request'
         timeout-minutes: 2

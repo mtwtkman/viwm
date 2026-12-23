@@ -105,7 +105,8 @@ fn select_outputs(
     let mut specs = Vec::new();
     let mut candidates = Vec::new();
     for &handle in resources.connectors() {
-        let connector = device.get_connector(handle, false)?;
+        // Probe on startup and DRM change events, never periodically.
+        let connector = device.get_connector(handle, true)?;
         if connector.state() != connector::State::Connected {
             continue;
         }
@@ -162,6 +163,26 @@ fn select_outputs(
     Ok(selected)
 }
 
+// Compare the requested topology, not the current CRTC assignment. KMS may
+// emit change events for our own modesets, and CRTC preferences can change
+// after a successful assignment. Neither should cause another reset.
+type OutputTopology = Vec<(String, (u16, u16), u32)>;
+
+fn output_topology(selected: &InlineList<OutputSpec>) -> OutputTopology {
+    let mut topology: OutputTopology = selected
+        .iter()
+        .map(|spec| {
+            (
+                spec.name.as_deref().unwrap_or("native").to_owned(),
+                spec.mode.size(),
+                spec.mode.vrefresh(),
+            )
+        })
+        .collect();
+    topology.sort_unstable();
+    topology
+}
+
 type RunResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +206,8 @@ struct NativeDevice {
     drm: DrmDevice,
     gbm: GbmDevice<DrmDeviceFd>,
     path: Option<PathBuf>,
+    device_id: Option<libc::dev_t>,
+    topology: Option<OutputTopology>,
 }
 
 struct NativeOutput {
@@ -228,6 +251,7 @@ impl NativeDevice {
             .into());
         }
 
+        let mut saw_connected = false;
         for (id, path) in devices {
             if preferred_gpu.is_some_and(|preferred| preferred != path) {
                 continue;
@@ -246,20 +270,36 @@ impl NativeDevice {
             if selected.iter().next().is_none() {
                 continue;
             }
+            saw_connected = true;
+            let topology = multi_monitor.then(|| output_topology(&selected));
             let drm_fd = DrmDeviceFd::new(DeviceFd::from(device.try_clone()?));
-            let (drm, drm_notifier) = DrmDevice::new(drm_fd.clone(), multi_monitor)?;
+            let (mut drm, drm_notifier) = DrmDevice::new(drm_fd.clone(), multi_monitor)?;
             println!("  Atomic KMS: {}", drm.is_atomic());
-            let gbm = GbmDevice::new(drm_fd)?;
-            // GBM owns the native display handle for the EGL display lifetime.
-            let display = unsafe { EGLDisplay::new(gbm.clone())? };
-            let context = EGLContext::new(&display)?;
-            let renderer = unsafe { GlesRenderer::new(context)? };
+            let graphics = (|| -> RunResult<_> {
+                let gbm = GbmDevice::new(drm_fd)?;
+                // GBM owns the native display handle for the EGL display lifetime.
+                let display = unsafe { EGLDisplay::new(gbm.clone())? };
+                let context = EGLContext::new(&display)?;
+                let renderer = unsafe { GlesRenderer::new(context)? };
+                Ok((gbm, renderer))
+            })();
+            let (gbm, renderer) = match graphics {
+                Ok(graphics) => graphics,
+                Err(error) => {
+                    if multi_monitor {
+                        drm.pause();
+                    }
+                    return Err(error);
+                }
+            };
             println!("  GBM/EGL/GLES initialized");
             let mut device = Self {
                 renderer,
                 drm,
                 gbm,
                 path: multi_monitor.then(|| path.to_path_buf()),
+                device_id: multi_monitor.then_some(id),
+                topology,
             };
             let mut outputs = InlineList::default();
             for spec in selected.into_items() {
@@ -278,13 +318,30 @@ impl NativeDevice {
             if outputs.iter().next().is_some() {
                 return Ok((fd, device, outputs, drm_notifier));
             }
+            if multi_monitor {
+                device.drm.pause();
+            }
         }
 
+        if saw_connected {
+            return Err(
+                std::io::Error::other("Connected outputs could not obtain scanout buffers").into(),
+            );
+        }
         Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "No connected output with a compatible CRTC and mode",
         )
         .into())
+    }
+
+    fn topology_changed(&self, fd: &SeatFd) -> std::io::Result<bool> {
+        let Some(previous) = &self.topology else {
+            return Ok(false);
+        };
+        let device = OutputDevice(fd.fd.as_ref().unwrap().as_fd());
+        let selected = select_outputs(&device, true)?;
+        Ok(*previous != output_topology(&selected))
     }
 
     fn create_output(&mut self, spec: OutputSpec) -> RunResult<NativeOutput> {

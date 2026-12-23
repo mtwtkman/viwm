@@ -17,6 +17,7 @@ use smithay::{
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{damage::OutputDamageTracker, gles::GlesRenderer, Bind},
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
+        udev::{UdevBackend, UdevEvent},
     },
     input::pointer::ButtonEvent,
     output::{Mode, Output, PhysicalProperties, Subpixel},
@@ -203,7 +204,7 @@ impl Scanout {
         state: &mut ViWm,
         registered: &mut InlineList<RegisteredOutput>,
     ) -> RunResult<Self> {
-        let (fd, device, natives, notifier) =
+        let (fd, mut device, natives, notifier) =
             NativeDevice::open(session, multi_monitor, preferred_gpu)?;
         let events = Rc::new(RefCell::new(ScanoutEvents::default()));
         let drm_events = events.clone();
@@ -211,15 +212,21 @@ impl Scanout {
         for native in natives.iter() {
             tracked.push(native.crtc);
         }
-        let source = handle
-            .insert_source(notifier, move |event, _, _| match event {
+        let source = match handle.insert_source(notifier, move |event, _, _| match event {
                 DrmEvent::VBlank(handle) if tracked.iter().any(|crtc| *crtc == handle) => {
                     drm_events.borrow_mut().flipped.record(handle)
                 }
                 DrmEvent::Error(err) => drm_events.borrow_mut().drm_error = Some(err.to_string()),
                 _ => {}
-            })
-            .map_err(|err| io::Error::other(err.to_string()))?;
+            }) {
+            Ok(source) => source,
+            Err(error) => {
+                if multi_monitor {
+                    device.drm.pause();
+                }
+                return Err(io::Error::other(error.to_string()).into());
+            }
+        };
 
         // With opt-in multi-monitor the DRM open first disables all old
         // connectors; register only outputs that obtained a usable scanout.
@@ -408,6 +415,72 @@ fn scanout_change(has_scanout: bool, active: bool, saw_pause: bool) -> ScanoutCh
     }
 }
 
+// A device event only wakes the active session once per dispatch. Ordinary
+// connector changes are probed; device removal/reappearance forces replacement
+// even if the cached connector list happens to look the same.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum HotplugNotice {
+    #[default]
+    None,
+    Probe,
+    Replace,
+}
+
+impl HotplugNotice {
+    fn merge(self, other: Self) -> Self {
+        if self == Self::Replace || other == Self::Replace {
+            Self::Replace
+        } else if self == Self::Probe || other == Self::Probe {
+            Self::Probe
+        } else {
+            Self::None
+        }
+    }
+}
+
+struct HotplugTarget {
+    path: PathBuf,
+    device_id: Option<libc::dev_t>,
+}
+
+impl HotplugTarget {
+    fn notice(&mut self, event: UdevEvent) -> HotplugNotice {
+        match event {
+            UdevEvent::Changed { device_id } if self.device_id == Some(device_id) => {
+                HotplugNotice::Probe
+            }
+            UdevEvent::Removed { device_id } if self.device_id == Some(device_id) => {
+                self.device_id = None;
+                HotplugNotice::Replace
+            }
+            UdevEvent::Added { device_id, path } if path == self.path => {
+                self.device_id = Some(device_id);
+                HotplugNotice::Replace
+            }
+            _ => HotplugNotice::None,
+        }
+    }
+}
+
+fn disable_scanout(scanout: &mut Option<Scanout>) {
+    if let Some(mut current) = scanout.take() {
+        // Disable all connectors before dropping Wayland output identities.
+        // Even on reset failure, pause prevents drm from restoring a prior
+        // framebuffer on drop. The next open disables connectors again.
+        if let Err(error) = current.device.drm.reset_state() {
+            eprintln!("Could not disable old scanout: {error}");
+        }
+        current.device.drm.pause();
+        drop(current);
+    }
+}
+
+fn no_connected_output(error: &(dyn std::error::Error + 'static)) -> bool {
+    error
+        .downcast_ref::<io::Error>()
+        .is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
 fn release_input(state: &mut ViWm, pressed_buttons: &mut BTreeSet<u32>) {
     let time = Clock::<Monotonic>::new().now().as_millis();
     state.release_pressed_keys(time);
@@ -530,6 +603,14 @@ fn run_session(
     if let Err(error) = crate::network::watch(&handle, &mut state) {
         eprintln!("Network status unavailable: {error}");
     }
+    // Subscribe before initial connector enumeration so a change during
+    // startup cannot be lost. No monitor socket or event source is retained
+    // when the user selects the default single-output path.
+    let hotplug_backend = if multi_monitor {
+        Some(UdevBackend::new(session.seat())?)
+    } else {
+        None
+    };
     let mut registered = InlineList::default();
     let initial = Scanout::open(
         &session,
@@ -540,6 +621,23 @@ fn run_session(
         &mut registered,
     )?;
     let preferred_gpu: Option<PathBuf> = initial.device.path.clone();
+    let hotplug_pending = if let Some(backend) = hotplug_backend {
+        let pending = Rc::new(Cell::new(HotplugNotice::None));
+        let notices = pending.clone();
+        let mut target = HotplugTarget {
+            path: preferred_gpu.clone().expect("multi-output GPU path"),
+            device_id: initial.device.device_id,
+        };
+        handle
+            .insert_source(backend, move |event, _, _| {
+                let notice = target.notice(event);
+                notices.set(notices.get().merge(notice));
+            })
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        Some(pending)
+    } else {
+        None
+    };
     let mut scanout = Some(initial);
     state.enable_session_lock();
     let input_paused = paused.clone();
@@ -593,6 +691,7 @@ fn run_session(
     // Recovery wait exists only after an opt-in multi-output device failure,
     // never as a recurring healthy-session polling timer.
     let mut retry_at: Option<Instant> = None;
+    let mut waiting_for_connector = false;
 
     loop {
         let active = session.is_active();
@@ -600,12 +699,14 @@ fn run_session(
         if matches!(transition, ScanoutChange::Close | ScanoutChange::Replace) {
             let mut previous = scanout.take().unwrap();
             previous.device.drm.pause();
+            cursor = CursorRenderer::default();
             drop(previous);
             state.invalidate_lock_scanout();
             input_ready.set(false);
             state.set_idle_output_active(false);
             vt_handoff = None;
             retry_at = None;
+            waiting_for_connector = false;
             state.native_action = None;
             release_input(&mut state, &mut pressed_buttons.borrow_mut());
             awaiting_resume_flip = true;
@@ -633,7 +734,53 @@ fn run_session(
             continue;
         }
 
+        // Change events while inactive are retained until the seat
+        // returns. Never reconfigure DRM while another VT owns it.
+        let notice = hotplug_pending
+            .as_ref()
+            .map_or(HotplugNotice::None, |pending| {
+                pending.replace(HotplugNotice::None)
+            });
+        if notice != HotplugNotice::None {
+            retry_at = None;
+            waiting_for_connector = false;
+            let changed = scanout.as_ref().is_some_and(|current| {
+                notice == HotplugNotice::Replace
+                    || current
+                        .device
+                        .topology_changed(&current._fd)
+                        .unwrap_or(true)
+            });
+            if changed {
+                eprintln!("Native output topology changed; rebuilding scanout.");
+                input_ready.set(false);
+                state.set_idle_output_active(false);
+                input.suspend();
+                release_input(&mut state, &mut pressed_buttons.borrow_mut());
+                state.invalidate_lock_scanout();
+                cursor = CursorRenderer::default();
+                disable_scanout(&mut scanout);
+                state.native_action = None;
+                vt_handoff = None;
+                awaiting_resume_flip = true;
+                if let Some(sampler) = sampler.as_mut() {
+                    sampler.tick(now, false, &mut state);
+                }
+            }
+        }
+
         if scanout.is_none() {
+            // A VT return may also bring back a previously disconnected
+            // display, even if no udev event was observed while inactive.
+            if multi_monitor && paused.replace(false) {
+                waiting_for_connector = false;
+                retry_at = None;
+            }
+            if waiting_for_connector {
+                state.display_handle.flush_clients()?;
+                event_loop.dispatch(None, &mut state)?;
+                continue;
+            }
             if retry_at.is_some_and(|deadline| now < deadline) {
                 state.display_handle.flush_clients()?;
                 event_loop.dispatch(
@@ -654,8 +801,17 @@ fn run_session(
                     scanout = Some(current);
                     paused.set(false);
                     retry_at = None;
+                    waiting_for_connector = false;
                     awaiting_resume_flip = true;
-                    eprintln!("Native session resumed: seat activated.");
+                    eprintln!("Native session scanout acquired.");
+                }
+                Err(error) if multi_monitor && no_connected_output(error.as_ref()) => {
+                    // Retain the last workspaces and lock until a connector
+                    // returns. The udev source wakes this idle state; no
+                    // periodic scan is needed while every display is absent.
+                    eprintln!("Native scanout unavailable; waiting for connector: {error}");
+                    waiting_for_connector = true;
+                    continue;
                 }
                 Err(error) if multi_monitor => {
                     // Keep the session and lock alive even if no usable
@@ -746,14 +902,9 @@ fn run_session(
                 // and retire old scanouts before recreating them. If reset
                 // fails, pause avoids restoring a previous DRM state on drop.
                 eprintln!("Native scanout failed; recovery pending: {error}");
-                if let Some(mut current) = scanout.take() {
-                    if let Err(error) = current.device.drm.reset_state() {
-                        eprintln!("Could not disable old scanout: {error}");
-                    }
-                    current.device.drm.pause();
-                    drop(current);
-                }
                 state.invalidate_lock_scanout();
+                cursor = CursorRenderer::default();
+                disable_scanout(&mut scanout);
                 input_ready.set(false);
                 state.set_idle_output_active(false);
                 state.native_action = None;
@@ -789,9 +940,63 @@ fn spawn_client(command: &OsStr, state: &ViWm) -> io::Result<crate::startup::Ses
 #[cfg(test)]
 mod tests {
     use super::{
-        confirm_presented, scanout_change, virtual_console_number, FrameId, ScanoutChange,
+        confirm_presented, scanout_change, virtual_console_number, FrameId, HotplugNotice,
+        HotplugTarget, ScanoutChange,
     };
-    use std::path::Path;
+    use smithay::backend::udev::UdevEvent;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn connector_events_only_track_the_selected_gpu_and_coalesce() {
+        let mut target = HotplugTarget {
+            path: PathBuf::from("/dev/dri/card0"),
+            device_id: Some(10),
+        };
+        assert_eq!(
+            target.notice(UdevEvent::Changed { device_id: 20 }),
+            HotplugNotice::None
+        );
+        assert_eq!(
+            target.notice(UdevEvent::Changed { device_id: 10 }),
+            HotplugNotice::Probe
+        );
+        assert_eq!(
+            target.notice(UdevEvent::Removed { device_id: 10 }),
+            HotplugNotice::Replace
+        );
+        assert_eq!(
+            target.notice(UdevEvent::Changed { device_id: 10 }),
+            HotplugNotice::None
+        );
+        assert_eq!(
+            target.notice(UdevEvent::Added {
+                device_id: 20,
+                path: PathBuf::from("/dev/dri/card1"),
+            }),
+            HotplugNotice::None
+        );
+        assert_eq!(
+            target.notice(UdevEvent::Added {
+                device_id: 30,
+                path: PathBuf::from("/dev/dri/card0"),
+            }),
+            HotplugNotice::Replace
+        );
+        assert_eq!(
+            target.notice(UdevEvent::Changed { device_id: 30 }),
+            HotplugNotice::Probe
+        );
+        assert_eq!(
+            HotplugNotice::Probe
+                .merge(HotplugNotice::Replace)
+                .merge(HotplugNotice::Probe),
+            HotplugNotice::Replace
+        );
+        assert_eq!(
+            HotplugNotice::None.merge(HotplugNotice::Probe),
+            HotplugNotice::Probe
+        );
+    }
 
     #[test]
     fn only_the_queued_frame_counts_as_presented() {
