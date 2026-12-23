@@ -1,6 +1,9 @@
 //! Output-local workspace state, independent of the backend's scanout resources.
 use smithay::{
-    desktop::Window, output::Output, reexports::wayland_server::protocol::wl_surface::WlSurface,
+    desktop::Window,
+    output::Output,
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{Logical, Point, Rectangle},
 };
 
 use crate::layout::{Axis, Layout};
