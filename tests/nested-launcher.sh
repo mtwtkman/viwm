@@ -228,6 +228,11 @@ test ! -e "$XDG_RUNTIME_DIR/placed.pid"
 
 host_height=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^HEIGHT=//p')
 tile_height=$((host_height - 24))
+client_is_full_tile() {
+    local height
+    height=$(sed -nE 's/.*xdg_toplevel[^]]*\] configure: width: [0-9]+; height: ([0-9]+)$/\1/p' "$client" | tail -n1)
+    client_is_full && [[ $height == "$tile_height" ]]
+}
 place_size() {
     grep -Eq "xdg_toplevel[^]]*\] configure: width: $1; height: $2$" "$XDG_RUNTIME_DIR/placed.log"
 }
@@ -257,14 +262,15 @@ run_placement() {
     placed_gone() { ! kill -0 "$placed_pid" 2>/dev/null; }
     wait_for placed_gone
     rm -f -- "$XDG_RUNTIME_DIR/placed.pid"
+    # A horizontal split already has the full output width. Wait for both
+    # keyboard re-enter and full height before dispatching the next command.
+    wait_for enters "$((before_close + 1))"
+    wait_for client_is_full_tile
     if [[ $command == tab ]]; then
         # Closing the last window auto-removes the launched tab and returns
         # to its left neighbor, without a separate Shift+t.
-        wait_for enters "$((before_close + 1))"
         xdotool key i t
         wait_for grep -Fq "utf8: 't'" "$client"
-    else
-        wait_for client_is_full
     fi
 }
 run_placement app "$((host_width - host_width / 2))" "$tile_height"
