@@ -37,6 +37,20 @@ try:
             raise SystemExit(matches == expected.startswith("!"))
         finally:
             destroy_image(image)
+    if argv[2] == "antialiased":
+        # The built-in bitmap uses only the two exact colors. A loaded
+        # outline font must produce coverage-blended text in the title strip.
+        height = int(argv[3])
+        bg = int(argv[4], 16)
+        image = get_image(display, int(argv[1]), 8, 0, 180, height, c_ulong(-1).value, 2)
+        if not image:
+            raise SystemExit("Could not read the font strip")
+        try:
+            colors = {get_pixel(image, x, y) & 0xFFFFFF
+                      for x in range(180) for y in range(height)}
+            raise SystemExit(not (bg in colors and len(colors - {bg, 0xEFF2F6}) > 3))
+        finally:
+            destroy_image(image)
     if argv[2] in {"split-x", "split-y"}:
         horizontal = argv[2] == "split-x"
         x, y = map(int, argv[3:])
@@ -74,7 +88,7 @@ try:
         if corner:
             pixel = get_pixel(image, 0, 0) & 0xFFFFFF
             if argv[2] == "toolbar-hidden":
-                raise SystemExit(pixel in {0x202B43, 0x314533})
+                raise SystemExit(pixel in {0x202B43, 0x314533, 0x4A3753})
             raise SystemExit(pixel not in {int(value, 16) for value in argv[3:]})
         if argv[2] == "notice":
             raise SystemExit(not any(

@@ -155,19 +155,35 @@ file; an explicitly specified missing file is an error.
 Example (these are the defaults):
 
 ```ini
+font = builtin
 font_size = 8
 toolbar_height = 24
 insert_background = #202B43
 normal_background = #314533
+command_background = #4A3753
 ```
 
 All values are optional. Sizes are pixels: font size 8–32, bar height 12–64,
-and font size must be at least 4px smaller than the height. The embedded
-bitmap glyphs are scaled without loading external fonts. Backgrounds are
-opaque `#RRGGBB`; choose contrasting backgrounds for the two modes and
-the light foreground. Blank lines and full-line `#` comments are accepted.
+and font size must be at least 4px smaller than the height. The default
+`builtin` bitmap glyphs are scaled without loading external fonts.
+Set `font = Hack Nerd Font Mono` to select an installed family using
+Fontconfig's matching (including fallback), or
+`font = /absolute/path/to/font.ttf` (also supports `~/...`) for an exact
+TrueType/OpenType file without Fontconfig. A monospace font is recommended.
+Only a bounded printable-ASCII coverage atlas is retained after startup;
+glyph advance determines layout width, and the built-in status icons are
+unchanged. A missing/invalid explicit font file fails at startup.
+
+Backgrounds are opaque `#RRGGBB`. Command entry (including the empty prompt)
+uses its own background whether entered from Insert or Normal; Escape,
+empty Backspace and completed commands restore the originating mode unless
+the command itself changes modes. Choose contrasting backgrounds for the
+three modes and the light foreground. Blank lines and full-line `#` comments
+are accepted.
 Unknown keys, duplicates, invalid or oversized files fail at startup.
-No hot reload, file watcher, periodic work or new dependency is introduced.
+No hot reload, file watcher or periodic font work is introduced. Outline
+glyphs are rasterized using a statically linked Rust dependency; named font
+selection invokes `fc-match` once at startup.
 Restart viwm to apply changes. The configured height is also used by
 window placement, pointer hit testing and hover popups.
 

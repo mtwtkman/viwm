@@ -17,6 +17,7 @@ mod resources;
 mod startup;
 mod state;
 mod toolbar;
+mod toolbar_font;
 mod volume;
 mod winit;
 

@@ -12,6 +12,7 @@ test-privacy-shield = []
 tracing-subscriber = { version = "0.3.16", features = ["env-filter"] }
 bitflags = "2.2.1"
 font8x8 = "0.3.1"
+ab_glyph = "=0.2.33"
 libc = "0.2"
 inotify = { version = "0.11.1", default-features = false }
 libpulse-binding = "=2.30.1"

@@ -37,6 +37,7 @@ font_size=12
 toolbar_height=32
 insert_background=#112233
 normal_background=#445566
+command_background=#663344
 CONFIG
 cat >"$XDG_RUNTIME_DIR/client" <<'CLIENT'
 #!/bin/sh
@@ -71,6 +72,18 @@ pixel() { python3 tests/toolbar-pixels.py "$host" pixel "$@"; }
 wait_for pixel 0 31 112233
 wait_for pixel 0 32 '!112233'
 wait_for python3 tests/toolbar-pixels.py "$host" clock "$width" 12 32
+xdotool key Super_L+Shift_L+semicolon
+wait_for pixel 0 31 663344
+xdotool key Escape
+wait_for pixel 0 31 112233
+xdotool key Super_L+Escape
+wait_for pixel 0 31 445566
+xdotool key colon
+wait_for pixel 0 31 663344
+xdotool key BackSpace
+wait_for pixel 0 31 445566
+xdotool key i
+wait_for pixel 0 31 112233
 # Modifying the file during a running session must have no effect, including
 # after a real mode change forces the full toolbar to repaint.
 printf 'font_size=8\ntoolbar_height=24\ninsert_background=#669900\nnormal_background=#aa4400\n' > "$config"
@@ -94,5 +107,44 @@ wait_for pixel 0 24 '!669900'
 xdotool key Super_L+Shift_L+e
 wait "$pid"
 pid=
-printf 'Startup configuration changed the toolbar raster and mode colors; file changes remained inactive until restart.\n'
+# Actual outline font, first by direct file, then by Fontconfig family.
+font_file="$XDG_RUNTIME_DIR/DejaVu Sans Mono.ttf"
+cp /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf "$font_file"
+printf 'font=%s\nfont_size=16\ntoolbar_height=28\n' "$font_file" > "$XDG_RUNTIME_DIR/explicit"
+for selector in file family; do
+    if [[ $selector == family ]]; then
+        printf 'font=DejaVu Sans Mono\nfont_size=16\ntoolbar_height=28\n' > "$XDG_RUNTIME_DIR/explicit"
+    fi
+    rm -f "$XDG_RUNTIME_DIR/client.log"
+    "$1" --config "$XDG_RUNTIME_DIR/explicit" -c "$XDG_RUNTIME_DIR/client" >"$XDG_RUNTIME_DIR/$selector.log" 2>&1 &
+    pid=$!
+    wait_for host_ready
+    xdotool windowfocus --sync "$host"
+    wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+enter:' "$XDG_RUNTIME_DIR/client.log"
+    xdotool mousemove --window "$host" 400 100
+    wait_for pixel 0 27 202B43
+    wait_for python3 tests/toolbar-pixels.py "$host" antialiased 28 202B43
+    if [[ $selector == file ]]; then
+        # Typeface data must not be opened again after launch.
+        rm "$font_file"
+        xdotool key Super_L+Escape
+        wait_for pixel 0 27 314533
+        wait_for python3 tests/toolbar-pixels.py "$host" antialiased 28 314533
+        xdotool key colon
+        wait_for pixel 0 27 4A3753
+        wait_for python3 tests/toolbar-pixels.py "$host" antialiased 28 4A3753
+        xdotool key Escape
+        wait_for pixel 0 27 314533
+    fi
+    xdotool key Super_L+Shift_L+e
+    wait "$pid"
+    pid=
+done
+printf 'font=%s\n' "$font_file" > "$XDG_RUNTIME_DIR/explicit"
+if timeout 5 "$1" --config "$XDG_RUNTIME_DIR/explicit" -c false >"$XDG_RUNTIME_DIR/font-error.log" 2>&1; then
+    echo 'Missing explicit font unexpectedly started.' >&2
+    exit 1
+fi
+grep -Fq 'Could not load toolbar font' "$XDG_RUNTIME_DIR/font-error.log"
+printf 'Startup appearance, command mode colors and optional rasterized font passed; file changes remained inactive until restart.\n'
 INNER
