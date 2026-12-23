@@ -124,7 +124,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          expected_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          expected_version=$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)
           test -n "$expected_version"
           docker run --rm -i --platform linux/amd64 \
             -v "$PWD/dist:/dist:ro" -e ARCHIVE_NAME="$ARTIFACT_NAME" \
@@ -186,7 +186,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          version=$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)
           if [[ "$version" != 0.0.1 ]]; then
             echo "Not the initial release version; skipping."
             exit 0
