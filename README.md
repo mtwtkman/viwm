@@ -30,9 +30,9 @@ cargo build --release
 install -Dm755 target/release/viwm ~/.local/bin/viwm
 ```
 
-Ensure `~/.local/bin` is on your `PATH`. Alternatively, download a prebuilt
-x86-64 glibc binary from
-[the X121e binary workflow](https://github.com/mtwtkman/viwm/actions/workflows/x121e.yml).
+Ensure `~/.local/bin` is on your `PATH`. Alternatively, download the single x86-64 glibc executable from
+[GitHub Releases](https://github.com/mtwtkman/viwm/releases) and run
+`chmod +x viwm-x86_64-linux-glibc`.
 
 From a local TTY as a regular user with a valid `XDG_RUNTIME_DIR`:
 
