@@ -125,18 +125,21 @@ commit = None
 for stamp, event in events(sys.argv[1]):
     if re.search(r'zwp_text_input_v3#\d+\.preedit_string\("日本"', event):
         candidate = True
-        commit = None
-    elif candidate and re.search(r'-> zwp_text_input_v3#\d+\.commit\(\)', event):
+    elif re.search(r'-> zwp_text_input_v3#\d+\.commit\(\)', event):
         commit = stamp
-# The IME must receive the updated text-input state following candidate
-# rendering before the test presses Return to confirm the conversion.
-ready = commit is not None and any(
+# A geometry change following the candidate is optional. Instead require
+# that the latest commit, whether before or after the candidate, has had
+# time to reach the input method. The next stable check catches any
+# cursor update queued by foot while drawing the candidate.
+ready = candidate and commit is not None and any(
     stamp >= commit and re.search(r'zwp_input_method_v2#\d+\.done\(\)', event)
     for stamp, event in events(sys.argv[2])
 )
 sys.exit(not ready)
 PYTHON
 }
+wait_for candidate_ready
+sleep .2
 wait_for candidate_ready
 xdotool key Return
 wait_for grep -Eq 'zwp_input_method_v2#[0-9]+\.commit_string.*日本' "$d/ime.log"
