@@ -533,12 +533,26 @@ impl Toolbar {
         width: i32,
         output_height: i32,
         state: &ViWm,
+        output: &smithay::output::Output,
     ) -> Result<[Option<MemoryRenderBufferRenderElement<GlesRenderer>>; 2], GlesError> {
-        if !state.show_toolbar() || width <= 0 || height(output_height) == 0 {
+        let workspace = state.workspace_for_output(output);
+        if workspace.is_none()
+            || !state.show_toolbar_on(output)
+            || width <= 0
+            || height(output_height) == 0
+        {
             self.clock_deadline = None;
             self.popup = None;
             return Ok([None, None]);
         }
+        let workspace = workspace.unwrap();
+        let active = state.active_output() == Some(output);
+        let command = if active {
+            state.modal_sequence.command()
+        } else {
+            None
+        };
+        let command_error = if active { state.command_error } else { None };
         let style = appearance::current();
         let widgets = visible_widgets(
             style,
@@ -550,22 +564,23 @@ impl Toolbar {
             state.battery,
         );
         let widgets_changed = widget_display_changed(widgets, self.widgets);
-        let command = state.modal_sequence.command();
         let status = Status {
             width,
             mode: ToolbarMode::current(state.input_mode, command),
-            active_tab: state.workspace.active_tab,
-            tabs: state.workspace.tabs.len(),
+            active_tab: workspace.active_tab,
+            tabs: workspace.tabs.len(),
             style,
             slots: widgets.map(|detail| detail.map_or(0, |detail| style.widget_width(detail))),
         };
         let clock_changed = self.refresh_clock(width, style);
-        let pointer = state
-            .seat
-            .get_pointer()
-            .map(|pointer| pointer.current_location());
+        let pointer = state.seat.get_pointer().and_then(|pointer| {
+            crate::output::local_pointer(
+                state.space.output_geometry(output)?,
+                pointer.current_location(),
+            )
+        });
         // Commands and errors always take precedence over contextual help.
-        let hover_detail = if command.is_none() && state.command_error.is_none() {
+        let hover_detail = if command.is_none() && command_error.is_none() {
             pointer.and_then(|position| status.hovered(position.x, position.y, widgets))
         } else {
             None
@@ -581,9 +596,9 @@ impl Toolbar {
             )
         });
         let full_repaint = Some(status) != self.status
-            || self.title != state.workspace.focused_title
+            || self.title != workspace.focused_title
             || self.command.as_deref() != command
-            || self.command_error != state.command_error;
+            || self.command_error != command_error;
         if full_repaint || clock_changed || widgets_changed {
             let mut context = buffer.render();
             if self.status.is_some_and(|old| old.width != width) {
@@ -595,14 +610,10 @@ impl Toolbar {
                     if full_repaint {
                         if let Some(command) = command {
                             status.paint(pixels, &format!(":{command}"), &status.foreground());
-                        } else if let Some(error) = state.command_error {
+                        } else if let Some(error) = command_error {
                             status.paint(pixels, error, &ERROR_TEXT);
                         } else {
-                            status.paint(
-                                pixels,
-                                &state.workspace.focused_title,
-                                &status.foreground(),
-                            );
+                            status.paint(pixels, &workspace.focused_title, &status.foreground());
                         }
                     }
                     let clock_damage = (status.right_rail() != 0).then(|| {
@@ -622,9 +633,9 @@ impl Toolbar {
                 })
                 .unwrap();
             self.status = Some(status);
-            self.title.clone_from(&state.workspace.focused_title);
+            self.title.clone_from(&workspace.focused_title);
             self.command = command.map(str::to_owned);
-            self.command_error = state.command_error;
+            self.command_error = command_error;
         }
         self.widgets = widgets;
         let bar = MemoryRenderBufferRenderElement::from_buffer(

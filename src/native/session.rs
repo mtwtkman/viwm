@@ -469,8 +469,9 @@ fn run_session(
                         [0.0, 0.0, 0.0, 1.0],
                     )?
                 } else {
-                    let mut overlays = cursor.elements(&mut device.renderer, &state)?;
-                    let bar = toolbar.elements(&mut device.renderer, size.w, size.h, &state)?;
+                    let mut overlays = cursor.elements(&mut device.renderer, &state, &output)?;
+                    let bar =
+                        toolbar.elements(&mut device.renderer, size.w, size.h, &state, &output)?;
                     overlays.extend(bar.into_iter().flatten().map(DesktopOverlay::Memory));
                     smithay::desktop::space::render_output(
                         &output,
@@ -503,7 +504,7 @@ fn run_session(
             if !state.desktop_hidden {
                 state.launcher_frame(&output);
                 state.cursor_frame(&output);
-                state.space.elements().for_each(|window| {
+                state.space.elements_for_output(&output).for_each(|window| {
                     window.send_frame(&output, state.start_time.elapsed(), None, |_, _| {
                         Some(output.clone())
                     });
