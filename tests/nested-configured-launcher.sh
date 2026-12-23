@@ -9,10 +9,12 @@ export XDG_RUNTIME_DIR
 XDG_RUNTIME_DIR=$(mktemp -d)
 d=$XDG_RUNTIME_DIR
 export XDG_CONFIG_HOME="$d/config" XDG_CACHE_HOME="$d/cache"
-export XDG_DATA_HOME="$d/data" XDG_DATA_DIRS="$d/system"
+# GTK resolves its internal PNG resources via the system MIME database.
+# Isolate the fixture home, but keep the normal system data directories.
+export XDG_DATA_HOME="$d/data" XDG_DATA_DIRS="$d/system:/usr/local/share:/usr/share"
 export REAL_WOFI
 REAL_WOFI=$(command -v wofi)
-mkdir -p "$d/bin" "$XDG_DATA_HOME/applications" "$XDG_DATA_DIRS"
+mkdir -p "$d/bin" "$XDG_DATA_HOME/applications" "$d/system"
 cat >"$d/config-file" <<'CONFIG'
 launcher = wofi --show drun --prompt "Open application"
 CONFIG
@@ -39,7 +41,7 @@ chmod +x "$d/bin/wofi" "$d/client" "$d/selected"
 cat >"$XDG_DATA_HOME/applications/viwm-wofi.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=Canvas Fixture
+Name=ViWm Integration Canvas Fixture
 Exec=$d/selected
 DBusActivatable=false
 DESKTOP
@@ -135,7 +137,7 @@ test ! -e "$d/selected.pid"
 # Alt+Space. Select a real desktop entry which opens a Wayland window.
 xdotool key Super_L+Escape
 start_wofi vsp
-xdotool type --delay 25 canvas
+xdotool type --delay 25 "ViWm Integration Canvas Fixture"
 sleep .3
 xdotool key Return
 wait_for test -s "$d/selected.socket"
