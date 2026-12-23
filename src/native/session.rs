@@ -1,6 +1,6 @@
 use super::{
-    confirm_presented, flip_timeout, FrameId, LibSeatSessionNotifier, NativeDevice, RunResult,
-    SeatFd,
+    confirm_presented, flip_timeout, FrameId, LibSeatSessionNotifier, NativeDevice, NativeOutput,
+    RunResult, SeatFd,
 };
 use crate::{
     cursor::CursorRenderer,
@@ -55,20 +55,26 @@ struct PendingFrame {
 // Each active period owns its own DRM descriptor and its own event source.
 // A late flip on the old descriptor cannot acknowledge a new swapchain frame.
 struct Scanout {
+    // Drop scanout buffers before renderer/DRM state and libseat FD.
+    output: OutputScanout,
     device: NativeDevice,
     _fd: SeatFd,
     handle: LoopHandle<'static, ViWm>,
     source: RegistrationToken,
     events: Rc<RefCell<ScanoutEvents>>,
+}
+
+struct OutputScanout {
+    native: NativeOutput,
     pending: Option<PendingFrame>,
 }
 
 impl Scanout {
     fn open(session: &LibSeatSession, handle: &LoopHandle<'static, ViWm>) -> RunResult<Self> {
-        let (fd, device, notifier) = NativeDevice::open(session)?;
+        let (fd, device, native, notifier) = NativeDevice::open(session)?;
         let events = Rc::new(RefCell::new(ScanoutEvents::default()));
         let drm_events = events.clone();
-        let crtc = device.crtc;
+        let crtc = native.crtc;
         let source = handle
             .insert_source(notifier, move |event, _, _| match event {
                 DrmEvent::VBlank(handle) if handle == crtc => {
@@ -79,19 +85,22 @@ impl Scanout {
             })
             .map_err(|err| io::Error::other(err.to_string()))?;
         Ok(Self {
+            output: OutputScanout {
+                native,
+                pending: None,
+            },
             device,
             _fd: fd,
             handle: handle.clone(),
             source,
             events,
-            pending: None,
         })
     }
 
     fn configure_output(&self, output: &Output) {
         let mode = Mode {
-            size: self.device.size().into(),
-            refresh: (self.device.mode.vrefresh() * 1000) as i32,
+            size: self.output.native.size().into(),
+            refresh: (self.output.native.mode.vrefresh() * 1000) as i32,
         };
         if output.current_mode() != Some(mode) {
             output.set_preferred(mode);
@@ -375,8 +384,8 @@ fn run_session(
         drop(events);
         let device = &mut current.device;
         if flipped {
-            if let Some(frame) = current.pending.take() {
-                confirm_presented(frame.id, device.buffered.frame_submitted()?)?;
+            if let Some(frame) = current.output.pending.take() {
+                confirm_presented(frame.id, current.output.native.buffered.frame_submitted()?)?;
                 if let Some(lock) = frame.lock {
                     if let Some(surface) = &lock.surface {
                         smithay::desktop::utils::send_frames_surface_tree(
@@ -404,6 +413,7 @@ fn run_session(
             }
         }
         if current
+            .output
             .pending
             .as_ref()
             .is_some_and(|frame| now >= frame.deadline)
@@ -424,7 +434,7 @@ fn run_session(
             }
         }
         // Retire in-flight scanout before asking the provider to switch seats.
-        if current.pending.is_none() {
+        if current.output.pending.is_none() {
             if let Some(NativeKeyAction::SwitchVt(vt)) = state.native_action.take() {
                 if vt == current_vt || vt_handoff.is_some() {
                     eprintln!("Native session: ignoring redundant VT request for tty{vt}.");
@@ -451,8 +461,8 @@ fn run_session(
             .and_then(|sampler| sampler.tick(now, sample_visible, &mut state));
         state.space.refresh();
         state.popups.cleanup();
-        if current.pending.is_none() && vt_handoff.is_none() {
-            let (mut buffer, age) = device.next_buffer()?;
+        if current.output.pending.is_none() && vt_handoff.is_none() {
+            let (mut buffer, age) = current.output.native.next_buffer()?;
             let mut lock_frame = None;
             let rendered = {
                 let mut target = device.renderer.bind(&mut buffer)?;
@@ -491,10 +501,12 @@ fn run_session(
                 next_frame = next_frame
                     .checked_add(1)
                     .ok_or_else(|| io::Error::other("frame counter exhausted"))?;
-                device
-                    .buffered
-                    .queue_buffer(Some(rendered.sync), Some(damaged.clone()), id)?;
-                current.pending = Some(PendingFrame {
+                current.output.native.buffered.queue_buffer(
+                    Some(rendered.sync),
+                    Some(damaged.clone()),
+                    id,
+                )?;
+                current.output.pending = Some(PendingFrame {
                     id,
                     deadline: Instant::now() + PAGE_FLIP_TIMEOUT,
                     lock: lock_frame,
@@ -515,13 +527,13 @@ fn run_session(
         // Avoid a minute wake while the toolbar is hidden, a VT handoff is
         // pending, or a queued frame already provides the next wakeup.
         let clock_deadline =
-            if !state.desktop_hidden && current.pending.is_none() && vt_handoff.is_none() {
+            if !state.desktop_hidden && current.output.pending.is_none() && vt_handoff.is_none() {
                 toolbar.clock_deadline()
             } else {
                 None
             };
         let deadline = [
-            current.pending.as_ref().map(|frame| frame.deadline),
+            current.output.pending.as_ref().map(|frame| frame.deadline),
             vt_handoff,
             clock_deadline,
             resource_deadline,
