@@ -149,6 +149,11 @@ start_command() {
     xdotool key Return
     wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$command_log"
 }
+start_alt_space() {
+    : >"$command_log"
+    xdotool key Alt_L+space
+    wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$command_log"
+}
 command_reaped() {
     local app_pid
     [[ -s "$command_calls" ]] || return 1
@@ -241,6 +246,8 @@ run_placement() {
     rm -f -- "$XDG_RUNTIME_DIR/placed.pid" "$XDG_RUNTIME_DIR/placed.log" "$XDG_RUNTIME_DIR/placed.socket"
     if [[ ${4:-normal} == direct ]]; then
         start_command "$command" Super_L+Shift_L+semicolon
+    elif [[ ${4:-normal} == alt-space ]]; then
+        start_alt_space
     else
         xdotool key Super_L+Escape
         start_command "$command"
@@ -301,6 +308,33 @@ wait_for client_is_full
 run_placement sp "$host_width" "$((tile_height - tile_height / 2))" direct
 run_placement vsp "$((host_width - host_width / 2))" "$tile_height" direct
 printf 'Super+: directly opened commands; Escape returned to Insert and explicit splits launched correctly.\n'
+
+# Alt+Space uses the same launch route as :app in both modes.
+# Escape preserves the previous mode and does not leak the shortcut or create a tile.
+before_cancel=$(grep -Ec 'wl_keyboard[^]]*\][[:space:]]+enter:' "$client")
+start_alt_space
+xdotool key Escape
+wait_for command_reaped
+wait_for enters "$((before_cancel + 1))"
+xdotool key a
+wait_for grep -Fq "utf8: 'a'" "$client"
+wait_for client_is_full_tile
+xdotool key Super_L+Escape
+before_cancel=$(grep -Ec 'wl_keyboard[^]]*\][[:space:]]+enter:' "$client")
+start_alt_space
+xdotool key Escape
+wait_for command_reaped
+wait_for enters "$((before_cancel + 1))"
+xdotool key j i e
+wait_for grep -Fq "utf8: 'e'" "$client"
+if grep -Fq "utf8: 'j'" "$client"; then
+    echo 'Alt+Space cancellation changed the previous Normal mode.' >&2
+    exit 1
+fi
+run_placement app "$((host_width - host_width / 2))" "$tile_height" alt-space
+xdotool key Super_L+Escape
+run_placement app "$((host_width - host_width / 2))" "$tile_height" alt-space
+printf 'Alt+Space launches and focuses real applications from Insert and Normal, preserving the prior mode on cancel.\n'
 
 if [[ ${VIWM_TEST_PRIVACY_SHIELD:-} == 1 ]]; then
     start_fuzzel

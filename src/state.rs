@@ -36,7 +36,7 @@ use smithay::{
 };
 
 use crate::{
-    input::{InputMode, ModalSequence, NativeKeyAction, NativeMode},
+    input::{InputMode, ModalSequence, NativeKeyAction},
     layout::{Axis, Direction, Layout},
 };
 
@@ -62,7 +62,7 @@ pub struct ViWm {
     pub(crate) loop_handle: LoopHandle<'static, Self>,
     pub(crate) fuzzel_watch: Option<RegistrationToken>,
     pub(crate) launch_routes: crate::launch_route::LaunchRoutes,
-    pub(crate) native_mode: Option<NativeMode>,
+    pub(crate) native: bool,
     pub(crate) battery: Option<crate::power::Battery>,
     pub(crate) bluetooth: Option<crate::bluetooth::Bluetooth>,
     pub(crate) network: Option<crate::network::Network>,
@@ -208,7 +208,7 @@ impl ViWm {
             loop_handle: event_loop.handle(),
             fuzzel_watch: None,
             launch_routes: Default::default(),
-            native_mode: None,
+            native: false,
             battery: None,
             bluetooth: None,
             network: None,

@@ -5,7 +5,7 @@ use super::{
 use crate::{
     cursor::CursorRenderer,
     handlers::session_lock::LockFrame,
-    input::{NativeKeyAction, NativeMode},
+    input::NativeKeyAction,
     toolbar::{DesktopOverlay, Toolbar},
     ViWm,
 };
@@ -14,11 +14,7 @@ use smithay::{
         drm::DrmEvent,
         input::{ButtonState, InputEvent, PointerButtonEvent},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
-        renderer::{
-            damage::OutputDamageTracker,
-            element::{solid::SolidColorRenderElement, Id, Kind},
-            Bind,
-        },
+        renderer::{damage::OutputDamageTracker, Bind},
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
     },
     input::pointer::ButtonEvent,
@@ -28,7 +24,7 @@ use smithay::{
         input::Libinput,
         wayland_server::Display,
     },
-    utils::{Clock, Monotonic, Rectangle, Transform, SERIAL_COUNTER},
+    utils::{Clock, Monotonic, Transform, SERIAL_COUNTER},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -41,7 +37,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const SMOKE_DURATION: Duration = Duration::from_secs(60);
 const PAGE_FLIP_TIMEOUT: Duration = Duration::from_secs(3);
 const VT_HANDOFF_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -166,7 +161,6 @@ fn virtual_console_number(path: &Path) -> Option<i32> {
 
 pub(crate) fn run_native(
     command: &OsStr,
-    mode: NativeMode,
     startup: Option<&OsStr>,
     retain_clipboard: bool,
     keymap: Option<String>,
@@ -215,7 +209,6 @@ pub(crate) fn run_native(
         input.clone(),
         paused,
         current_vt,
-        mode,
         startup,
         retain_clipboard,
         keymap,
@@ -232,7 +225,6 @@ fn run_session(
     mut input: Libinput,
     paused: Rc<Cell<bool>>,
     current_vt: i32,
-    mode: NativeMode,
     startup: Option<&OsStr>,
     retain_clipboard: bool,
     keymap: Option<String>,
@@ -242,11 +234,11 @@ fn run_session(
     let display = Display::new()?;
     let mut state = ViWm::new(&mut event_loop, display, &session.seat());
     state.apply_keymap(keymap)?;
-    state.native_mode = Some(mode);
+    state.native = true;
     state.set_idle_output_active(false);
     state.clipboard = retain_clipboard.then(Box::default);
     let output = Output::new(
-        "native-smoke".into(),
+        "native".into(),
         PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
@@ -257,23 +249,19 @@ fn run_session(
     output.create_global::<ViWm>(&state.display_handle);
     let handle = event_loop.handle();
     handle.register_dispatcher(dispatcher)?;
-    if mode == NativeMode::Session {
-        if let Err(error) = crate::power::watch(&handle, &mut state) {
-            eprintln!("Battery status unavailable: {error}");
-        }
-        if let Err(error) = crate::bluetooth::watch(&handle, &mut state) {
-            eprintln!("Bluetooth radio status unavailable: {error}");
-        }
-        if let Err(error) = crate::network::watch(&handle, &mut state) {
-            eprintln!("Network status unavailable: {error}");
-        }
+    if let Err(error) = crate::power::watch(&handle, &mut state) {
+        eprintln!("Battery status unavailable: {error}");
+    }
+    if let Err(error) = crate::bluetooth::watch(&handle, &mut state) {
+        eprintln!("Bluetooth radio status unavailable: {error}");
+    }
+    if let Err(error) = crate::network::watch(&handle, &mut state) {
+        eprintln!("Network status unavailable: {error}");
     }
     let mut scanout = Some(Scanout::open(&session, &handle)?);
     scanout.as_ref().unwrap().configure_output(&output);
     state.space.map_output(&output, (0, 0));
-    if mode.enables_session_lock() {
-        state.enable_session_lock();
-    }
+    state.enable_session_lock();
     let input_paused = paused.clone();
     let input_ready = Rc::new(Cell::new(false));
     let accepts_input = input_ready.clone();
@@ -301,42 +289,26 @@ fn run_session(
         )
         .map_err(|err| io::Error::other(err.to_string()))?;
 
-    match mode {
-        NativeMode::Smoke => eprintln!(
-            "Native smoke test: tty{current_vt}; F12 or exit; Ctrl+Alt+F1-F12 switches TTY; timeout {} s.",
-            SMOKE_DURATION.as_secs()
-        ),
-        NativeMode::Session => eprintln!(
-            "Experimental native session: tty{current_vt}; Super+Enter reopens the client; Super+Shift+e or :exit exits."
-        ),
-    }
-    if mode.enables_session_lock() {
-        eprintln!("Native session: swaylock support enabled; no automatic lock or suspend is configured by viwm.");
-    }
+    eprintln!(
+        "Native session: tty{current_vt}; Super+Enter reopens the client; Super+Shift+e or :exit exits."
+    );
+    eprintln!("Native session: swaylock support enabled; no automatic lock or suspend is configured by viwm.");
     crate::startup::run_ime(&mut state, ime)?;
     let mut child = Some(spawn_client(command, &state)?);
     crate::startup::run(&state, startup);
-    if mode == NativeMode::Session {
-        if let Err(error) = crate::volume::watch(&handle, &mut state) {
-            eprintln!("Audio status unavailable: {error}");
-        }
+    if let Err(error) = crate::volume::watch(&handle, &mut state) {
+        eprintln!("Audio status unavailable: {error}");
     }
-    let mut sampler = if mode == NativeMode::Session {
-        match crate::resources::Sampler::new(&handle) {
-            Ok(sampler) => Some(sampler),
-            Err(error) => {
-                eprintln!("Resource status unavailable: {error}");
-                None
-            }
+    let mut sampler = match crate::resources::Sampler::new(&handle) {
+        Ok(sampler) => Some(sampler),
+        Err(error) => {
+            eprintln!("Resource status unavailable: {error}");
+            None
         }
-    } else {
-        None
     };
     let mut damage = OutputDamageTracker::from_output(&output);
     let mut toolbar = Toolbar::default();
-    let cursor_id = Id::new();
     let mut cursor = CursorRenderer::default();
-    let timeout = (mode == NativeMode::Smoke).then(|| Instant::now() + SMOKE_DURATION);
     let mut next_frame = 1;
     let mut vt_handoff = None;
     let mut presented = false;
@@ -355,35 +327,16 @@ fn run_session(
             vt_handoff = None;
             state.native_action = None;
             release_input(&mut state, &mut pressed_buttons.borrow_mut());
-            eprintln!("Native smoke test paused: seat deactivated.");
+            eprintln!("Native session paused: seat deactivated.");
         }
 
         let now = Instant::now();
         if state.native_action == Some(NativeKeyAction::Quit) {
-            eprintln!("Native smoke test stopped: quit shortcut.");
-            break;
-        }
-        if timeout.is_some_and(|timeout| now >= timeout) {
-            eprintln!("Native smoke test stopped: timeout.");
+            eprintln!("Native session stopped: quit shortcut.");
             break;
         }
         if let Some(client) = child.as_mut() {
             if let Some(status) = client.0.try_wait()? {
-                if mode == NativeMode::Smoke {
-                    if !status.success() {
-                        return Err(
-                            io::Error::other(format!("Smoke client exited with {status}")).into(),
-                        );
-                    }
-                    if !presented {
-                        return Err(io::Error::other(
-                            "Smoke client exited before the first page flip",
-                        )
-                        .into());
-                    }
-                    eprintln!("Native smoke test stopped: client exited.");
-                    break;
-                }
                 child = None;
                 eprintln!("Native client exited ({status}); Super+Enter reopens it.");
             }
@@ -394,10 +347,7 @@ fn run_session(
                 sampler.tick(now, false, &mut state);
             }
             state.display_handle.flush_clients()?;
-            event_loop.dispatch(
-                timeout.map(|deadline| deadline.saturating_duration_since(Instant::now())),
-                &mut state,
-            )?;
+            event_loop.dispatch(None, &mut state)?;
             continue;
         }
 
@@ -414,7 +364,7 @@ fn run_session(
             scanout = Some(current);
             paused.set(false);
             awaiting_resume_flip = true;
-            eprintln!("Native smoke test resumed: seat activated.");
+            eprintln!("Native session resumed: seat activated.");
         }
         let current = scanout.as_mut().unwrap();
         let mut events = current.events.borrow_mut();
@@ -443,10 +393,10 @@ fn run_session(
                     input
                         .resume()
                         .map_err(|_| io::Error::other("libinput could not resume the seat"))?;
-                    eprintln!("Native smoke test: first page flip after resume.");
+                    eprintln!("Native session: first page flip after resume.");
                     awaiting_resume_flip = false;
                 } else if !presented {
-                    eprintln!("Native smoke test: first page flip received.");
+                    eprintln!("Native session: first page flip received.");
                 }
                 input_ready.set(true);
                 state.set_idle_output_active(true);
@@ -461,7 +411,7 @@ fn run_session(
             return Err(flip_timeout().into());
         }
         if vt_handoff.is_some_and(|deadline| now >= deadline) {
-            eprintln!("Native smoke test: no seat deactivation after VT request.");
+            eprintln!("Native session: no seat deactivation after VT request.");
             vt_handoff = None;
         }
         if state.native_action == Some(NativeKeyAction::LaunchClient) {
@@ -477,15 +427,15 @@ fn run_session(
         if current.pending.is_none() {
             if let Some(NativeKeyAction::SwitchVt(vt)) = state.native_action.take() {
                 if vt == current_vt || vt_handoff.is_some() {
-                    eprintln!("Native smoke test: ignoring redundant VT request for tty{vt}.");
+                    eprintln!("Native session: ignoring redundant VT request for tty{vt}.");
                 } else {
                     match session.change_vt(vt) {
                         Ok(()) => {
-                            eprintln!("Native smoke test: requested switch to tty{vt}.");
+                            eprintln!("Native session: requested switch to tty{vt}.");
                             vt_handoff = Some(Instant::now() + VT_HANDOFF_TIMEOUT);
                         }
                         Err(err) => {
-                            eprintln!("Native smoke test: could not switch to tty{vt}: {err}")
+                            eprintln!("Native session: could not switch to tty{vt}: {err}")
                         }
                     }
                 }
@@ -519,18 +469,7 @@ fn run_session(
                         [0.0, 0.0, 0.0, 1.0],
                     )?
                 } else {
-                    let mut overlays = if mode == NativeMode::Smoke {
-                        let pos = state.seat.get_pointer().unwrap().current_location();
-                        vec![DesktopOverlay::Cursor(SolidColorRenderElement::new(
-                            cursor_id.clone(),
-                            Rectangle::new((pos.x as i32, pos.y as i32).into(), (8, 8).into()),
-                            smithay::backend::renderer::utils::CommitCounter::default(),
-                            [0.95, 0.75, 0.25, 1.0],
-                            Kind::Cursor,
-                        ))]
-                    } else {
-                        cursor.elements(&mut device.renderer, &state)?
-                    };
+                    let mut overlays = cursor.elements(&mut device.renderer, &state)?;
                     let bar = toolbar.elements(&mut device.renderer, size.w, size.h, &state)?;
                     overlays.extend(bar.into_iter().flatten().map(DesktopOverlay::Memory));
                     smithay::desktop::space::render_output(
@@ -563,9 +502,7 @@ fn run_session(
             // An undamaged frame may still carry a client frame request.
             if !state.desktop_hidden {
                 state.launcher_frame(&output);
-                if mode != NativeMode::Smoke {
-                    state.cursor_frame(&output);
-                }
+                state.cursor_frame(&output);
                 state.space.elements().for_each(|window| {
                     window.send_frame(&output, state.start_time.elapsed(), None, |_, _| {
                         Some(output.clone())
@@ -583,7 +520,6 @@ fn run_session(
                 None
             };
         let deadline = [
-            timeout,
             current.pending.as_ref().map(|frame| frame.deadline),
             vt_handoff,
             clock_deadline,

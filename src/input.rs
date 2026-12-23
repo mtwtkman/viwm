@@ -24,18 +24,6 @@ pub(crate) enum NativeKeyAction {
     LaunchClient,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum NativeMode {
-    Smoke,
-    Session,
-}
-
-impl NativeMode {
-    pub(crate) fn enables_session_lock(self) -> bool {
-        self == Self::Session
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum InputMode {
     #[default]
@@ -216,6 +204,10 @@ fn focus_prefix_action(
     }
 }
 
+fn launcher_shortcut(symbol: Keysym, logo: bool, ctrl: bool, alt: bool, shift: bool) -> bool {
+    alt && !logo && !ctrl && !shift && symbol.raw() == keysyms::KEY_space
+}
+
 fn direct_command_shortcut(modified: Keysym, logo: bool, ctrl: bool, alt: bool) -> bool {
     logo && !ctrl && !alt && modified.raw() == keysyms::KEY_colon
 }
@@ -303,13 +295,12 @@ fn modal_action(
     Some(action)
 }
 
-fn smoke_key_action(
+fn vt_key_action(
     symbols: &[Keysym],
     modified: Keysym,
     ctrl: bool,
     alt: bool,
     physical_f: Option<i32>,
-    smoke: bool,
 ) -> Option<NativeKeyAction> {
     let modified = modified.raw();
     if (keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12).contains(&modified) {
@@ -330,11 +321,8 @@ fn smoke_key_action(
         if let Some(vt) = physical_f {
             return Some(NativeKeyAction::SwitchVt(vt));
         }
-        if smoke && symbols.contains(&keysyms::KEY_Escape.into()) {
-            return Some(NativeKeyAction::Quit);
-        }
     }
-    (smoke && symbols.contains(&keysyms::KEY_F12.into())).then_some(NativeKeyAction::Quit)
+    None
 }
 
 fn session_key_action(
@@ -430,7 +418,7 @@ impl ViWm {
                     state.intercepted_keys.insert(code);
                     return FilterResult::Intercept(KeyboardAction::TestPrivacyShield);
                 }
-                let action = if let Some(mode) = state.native_mode {
+                let action = if state.native {
                     let physical_f = physical_function_key(code);
                     let physical = if physical_f.is_some() && !(modifiers.ctrl && modifiers.alt) {
                         physical_vt_modifiers(keyboard.pressed_keys())
@@ -440,33 +428,22 @@ impl ViWm {
                     let ctrl = modifiers.ctrl || physical.0;
                     let alt = modifiers.alt || physical.1;
                     let raw = key.raw_syms();
-                    let action = smoke_key_action(
-                        &raw,
-                        key.modified_sym(),
-                        ctrl,
-                        alt,
-                        physical_f,
-                        mode == NativeMode::Smoke,
-                    )
-                    .or_else(|| {
-                        (mode == NativeMode::Session)
-                            .then(|| {
-                                session_key_action(
-                                    &raw,
-                                    modifiers.logo,
-                                    modifiers.shift,
-                                    modifiers.ctrl,
-                                    modifiers.alt,
-                                )
-                            })
-                            .flatten()
-                    });
+                    let action = vt_key_action(&raw, key.modified_sym(), ctrl, alt, physical_f)
+                        .or_else(|| {
+                            session_key_action(
+                                &raw,
+                                modifiers.logo,
+                                modifiers.shift,
+                                modifiers.ctrl,
+                                modifiers.alt,
+                            )
+                        });
                     // Report only function-key attempts and VT requests, not client text.
                     if let Some(NativeKeyAction::SwitchVt(vt)) = action {
-                        eprintln!("Native smoke test: shortcut recognized for tty{vt}.");
+                        eprintln!("Native session: shortcut recognized for tty{vt}.");
                     } else if let Some(f) = physical_f.filter(|_| ctrl || alt) {
                         eprintln!(
-                            "Native smoke test: F{f} without VT chord (Ctrl={ctrl}, Alt={alt})."
+                            "Native session: F{f} without VT chord (Ctrl={ctrl}, Alt={alt})."
                         );
                     }
                     action.map(KeyboardAction::Native)
@@ -485,9 +462,7 @@ impl ViWm {
                     if state.audio_control.is_none() {
                         return None;
                     }
-                    let physical = (state.native_mode == Some(NativeMode::Session))
-                        .then(|| code.raw().checked_sub(8))
-                        .flatten();
+                    let physical = state.native.then(|| code.raw().checked_sub(8)).flatten();
                     volume_key_action(&key.raw_syms(), key.modified_sym(), physical)
                         .map(KeyboardAction::Audio)
                 });
@@ -500,6 +475,17 @@ impl ViWm {
                     {
                         state.focus_prefix_started = None;
                         return None;
+                    }
+                    if launcher_shortcut(
+                        key.modified_sym(),
+                        modifiers.logo,
+                        modifiers.ctrl,
+                        modifiers.alt,
+                        modifiers.shift,
+                    ) {
+                        state.focus_prefix_started = None;
+                        state.modal_sequence = ModalSequence::Idle;
+                        return Some(KeyboardAction::LaunchFuzzel(None));
                     }
                     if direct_command_shortcut(
                         key.modified_sym(),
@@ -636,7 +622,7 @@ impl ViWm {
             KeyboardAction::Native(action) => {
                 self.focus_prefix_started = None;
                 self.modal_sequence = ModalSequence::Idle;
-                if action == NativeKeyAction::Quit && self.native_mode.is_none() {
+                if action == NativeKeyAction::Quit && !self.native {
                     self.loop_signal.stop();
                 } else if action == NativeKeyAction::Quit || self.native_action.is_none() {
                     self.native_action = Some(action);
@@ -918,12 +904,12 @@ impl ViWm {
 
 #[cfg(test)]
 mod tests {
-    use super::{session_key_action, smoke_key_action, Keysym, NativeKeyAction};
+    use super::{session_key_action, vt_key_action, Keysym, NativeKeyAction};
     use smithay::input::keyboard::keysyms;
 
     fn shortcut(raw: u32, ctrl: bool, alt: bool) -> Option<NativeKeyAction> {
         let symbol = Keysym::from(raw);
-        smoke_key_action(&[symbol], symbol, ctrl, alt, None, true)
+        vt_key_action(&[symbol], symbol, ctrl, alt, None)
     }
 
     #[test]
@@ -1338,25 +1324,25 @@ mod tests {
     }
 
     #[test]
-    fn only_the_persistent_native_session_exposes_lock_by_default() {
-        use super::NativeMode;
-        assert!(NativeMode::Session.enables_session_lock());
-        assert!(!NativeMode::Smoke.enables_session_lock());
-    }
-
-    #[test]
-    fn f12_still_quits_without_the_vt_chord() {
-        assert_eq!(
-            shortcut(keysyms::KEY_F12, false, false),
-            Some(NativeKeyAction::Quit)
-        );
-        assert_eq!(
-            shortcut(keysyms::KEY_Escape, true, true),
-            Some(NativeKeyAction::Quit)
-        );
-        assert_eq!(shortcut(keysyms::KEY_Escape, true, false), None);
-        assert_eq!(shortcut(keysyms::KEY_Escape, false, true), None);
-        assert_eq!(shortcut(keysyms::KEY_a, true, true), None);
+    fn launcher_shortcut_only_matches_plain_alt_space() {
+        use super::launcher_shortcut;
+        let space = keysyms::KEY_space.into();
+        assert!(launcher_shortcut(space, false, false, true, false));
+        for (logo, ctrl, alt, shift) in [
+            (true, false, true, false),
+            (false, true, true, false),
+            (false, false, false, false),
+            (false, false, true, true),
+        ] {
+            assert!(!launcher_shortcut(space, logo, ctrl, alt, shift));
+        }
+        assert!(!launcher_shortcut(
+            keysyms::KEY_a.into(),
+            false,
+            false,
+            true,
+            false
+        ));
     }
 
     #[test]
@@ -1382,14 +1368,11 @@ mod tests {
             assert_eq!(f, Some(vt));
             let (ctrl, alt) = physical_vt_modifiers([37_u32.into(), 108_u32.into()]);
             assert_eq!(
-                smoke_key_action(&[altgr], altgr, ctrl, alt, f, true),
+                vt_key_action(&[altgr], altgr, ctrl, alt, f),
                 Some(NativeKeyAction::SwitchVt(vt))
             );
-            assert_eq!(
-                smoke_key_action(&[altgr], altgr, ctrl, false, f, true),
-                None
-            );
-            assert_eq!(smoke_key_action(&[altgr], altgr, false, alt, f, true), None);
+            assert_eq!(vt_key_action(&[altgr], altgr, ctrl, false, f), None);
+            assert_eq!(vt_key_action(&[altgr], altgr, false, alt, f), None);
         }
         assert_eq!(physical_function_key(0_u32.into()), None);
         assert_eq!(physical_function_key((183_u32 + 8).into()), None);
@@ -1400,14 +1383,11 @@ mod tests {
     }
 
     #[test]
-    fn experimental_session_keeps_normal_f12_and_uses_explicit_controls() {
+    fn native_session_keeps_normal_f12_and_uses_explicit_controls() {
         let f12 = keysyms::KEY_F12.into();
+        assert_eq!(vt_key_action(&[f12], f12, false, false, Some(12)), None);
         assert_eq!(
-            smoke_key_action(&[f12], f12, false, false, Some(12), false),
-            None
-        );
-        assert_eq!(
-            smoke_key_action(&[f12], f12, true, true, Some(12), false),
+            vt_key_action(&[f12], f12, true, true, Some(12)),
             Some(NativeKeyAction::SwitchVt(12))
         );
         let escape = [keysyms::KEY_Escape.into()];

@@ -79,6 +79,7 @@ and cancel with Esc (or Backspace on an empty command).
 | `t`, `gt` / `gT`, `Shift+t` | Create, cycle, or close an empty tab (Normal) |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Move the focused window to the next/previous tab (Normal) |
 | `f` | Toggle fullscreen (Normal) |
+| `Alt+Space` | Launch an app via fuzzel (same as `:app`) |
 | `Super+Enter` | Reopen the startup client (native) |
 | `Ctrl+Alt+F1–F12` | Switch TTY (native) |
 | `Super+Shift+e` | Exit viwm |

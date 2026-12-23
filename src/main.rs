@@ -51,23 +51,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let first = args.peek();
     match first.and_then(|arg| arg.to_str()) {
-        Some("--native-probe") => return native::probe(),
-        Some(flag @ ("--native-smoke" | "--native")) => {
-            let (flag, mode) = if flag == "--native-smoke" {
-                ("--native-smoke", input::NativeMode::Smoke)
-            } else {
-                ("--native", input::NativeMode::Session)
-            };
+        Some("--native") => {
             args.next();
-            let options = session_options(flag, args)?;
+            let options = session_options("--native", args)?;
             appearance::initialize(options.config.as_deref())?;
-            let startup = startup::resolve(
-                options.startup.as_deref(),
-                options.no_startup || mode == input::NativeMode::Smoke,
-            );
+            let startup = startup::resolve(options.startup.as_deref(), options.no_startup);
             return native::run_native(
                 &options.command,
-                mode,
                 startup.as_deref(),
                 options.retain_clipboard,
                 options.load_keymap()?,
@@ -146,27 +136,11 @@ fn session_options(
     mode: &str,
     mut args: impl Iterator<Item = OsString>,
 ) -> io::Result<SessionOptions> {
-    let allow_startup = mode != "--native-smoke";
     let prefix = if mode.is_empty() { "" } else { " " };
-    let suffix = if allow_startup {
-        " [--startup PATH | --no-startup]"
-    } else {
-        ""
-    };
-    let clipboard_suffix = if allow_startup {
-        " [--retain-clipboard]"
-    } else {
-        ""
-    };
-    let ime_suffix = if allow_startup {
-        " [--ime PROGRAM]"
-    } else {
-        ""
-    };
     let usage = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("Usage: viwm{prefix}{mode} [-c PROGRAM] [--xkb-file PATH] [--config PATH]{suffix}{clipboard_suffix}{ime_suffix}"),
+            format!("Usage: viwm{prefix}{mode} [-c PROGRAM] [--xkb-file PATH] [--config PATH] [--startup PATH | --no-startup] [--retain-clipboard] [--ime PROGRAM]"),
         )
     };
     let (mut command, mut startup, mut xkb_file, mut ime) = (None, None, None, None);
@@ -184,14 +158,14 @@ fn session_options(
             continue;
         }
         if flag == "--no-startup" {
-            if !allow_startup || no_startup || startup.is_some() {
+            if no_startup || startup.is_some() {
                 return Err(usage());
             }
             no_startup = true;
             continue;
         }
         if flag == "--retain-clipboard" {
-            if !allow_startup || retain_clipboard {
+            if retain_clipboard {
                 return Err(usage());
             }
             retain_clipboard = true;
@@ -199,10 +173,10 @@ fn session_options(
         }
         let option = match flag.to_str() {
             Some("-c" | "--command") if command.is_none() => &mut command,
-            Some("--startup") if allow_startup && !no_startup && startup.is_none() => &mut startup,
+            Some("--startup") if !no_startup && startup.is_none() => &mut startup,
             Some("--xkb-file") if xkb_file.is_none() => &mut xkb_file,
             Some("--config") if config.is_none() => &mut config,
-            Some("--ime") if allow_startup && ime.is_none() => &mut ime,
+            Some("--ime") if ime.is_none() => &mut ime,
             _ => return Err(usage()),
         };
         *option = Some(
@@ -235,14 +209,13 @@ mod tests {
             parse("--native", &["--ime", "fcitx5"]).unwrap().ime,
             Some(OsString::from("fcitx5"))
         );
-        assert!(parse("--native-smoke", &["--ime", "fcitx5"]).is_err());
         assert!(parse("", &["--ime"]).is_err());
         assert!(parse("", &["--ime", "fcitx5", "--ime", "other"]).is_err());
     }
 
     #[test]
     fn all_compositor_modes_accept_one_optional_config_file() {
-        for mode in ["", "--native", "--native-smoke"] {
+        for mode in ["", "--native"] {
             let parse = |args: &[&str]| session_options(mode, args.iter().map(OsString::from));
             assert!(parse(&[]).unwrap().config.is_none());
             assert_eq!(
@@ -257,7 +230,7 @@ mod tests {
 
     #[test]
     fn all_compositor_modes_accept_one_optional_xkb_file() {
-        for mode in ["", "--native", "--native-smoke"] {
+        for mode in ["", "--native"] {
             let parse = |args: &[&str]| session_options(mode, args.iter().map(OsString::from));
             assert!(parse(&[]).unwrap().xkb_file.is_none());
             assert_eq!(
@@ -277,23 +250,24 @@ mod tests {
     }
 
     #[test]
-    fn native_smoke_has_no_startup_hook() {
-        let parse =
-            |args: &[&str]| session_options("--native-smoke", args.iter().map(OsString::from));
-        assert_eq!(parse(&[]).unwrap().command, "foot");
-        assert_eq!(
-            parse(&["-c", "weston-terminal"]).unwrap().command,
-            "weston-terminal"
-        );
-        for bad in [
-            &["-c"][..],
-            &["-c", ""],
-            &["--oops"],
-            &["-c", "foot", "-L"],
-            &["--startup", "./init"],
-            &["--no-startup"],
-        ] {
-            assert!(parse(bad).is_err(), "{bad:?}");
+    fn desktop_modes_accept_one_startup_client_and_reject_invalid_arguments() {
+        for mode in ["", "--native"] {
+            let parse = |args: &[&str]| session_options(mode, args.iter().map(OsString::from));
+            assert_eq!(parse(&[]).unwrap().command, "foot");
+            assert_eq!(
+                parse(&["-c", "weston-terminal"]).unwrap().command,
+                "weston-terminal"
+            );
+            for bad in [
+                &["-c"][..],
+                &["-c", ""],
+                &["--oops"],
+                &["-c", "foot", "-L"],
+                &["--native-smoke"],
+                &["--native-probe"],
+            ] {
+                assert!(parse(bad).is_err(), "{bad:?}");
+            }
         }
     }
 
@@ -336,7 +310,6 @@ mod tests {
             );
             assert!(parse(mode, &["--retain-clipboard", "--retain-clipboard"]).is_err());
         }
-        assert!(parse("--native-smoke", &["--retain-clipboard"]).is_err());
     }
 
     #[test]
@@ -349,6 +322,5 @@ mod tests {
         assert_eq!(default.retain_clipboard, legacy.retain_clipboard);
         assert!(parse("--native", &["--experimental-lock", "--experimental-lock"]).is_err());
         assert!(parse("", &["--experimental-lock"]).is_err());
-        assert!(parse("--native-smoke", &["--experimental-lock"]).is_err());
     }
 }
