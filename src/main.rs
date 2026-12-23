@@ -1,5 +1,6 @@
 #![allow(irrefutable_let_patterns)]
 
+mod appearance;
 mod bluetooth;
 mod clipboard;
 mod cursor;
@@ -58,6 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             args.next();
             let options = session_options(flag, args)?;
+            appearance::initialize(options.config.as_deref())?;
             return native::run_native(
                 &options.command,
                 mode,
@@ -71,6 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let options = session_options("", args)?;
+    appearance::initialize(options.config.as_deref())?;
     let keymap = options.load_keymap()?;
     let mut event_loop: EventLoop<ViWm> = EventLoop::try_new()?;
     let display = Display::new()?;
@@ -112,6 +115,7 @@ struct SessionOptions {
     startup: Option<OsString>,
     retain_clipboard: bool,
     xkb_file: Option<OsString>,
+    config: Option<OsString>,
     ime: Option<OsString>,
 }
 
@@ -155,10 +159,11 @@ fn session_options(
     let usage = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("Usage: viwm{prefix}{mode} [-c PROGRAM] [--xkb-file PATH]{suffix}{clipboard_suffix}{ime_suffix}"),
+            format!("Usage: viwm{prefix}{mode} [-c PROGRAM] [--xkb-file PATH] [--config PATH]{suffix}{clipboard_suffix}{ime_suffix}"),
         )
     };
     let (mut command, mut startup, mut xkb_file, mut ime) = (None, None, None, None);
+    let mut config = None;
     let mut legacy_lock_flag = false;
     let mut retain_clipboard = false;
     while let Some(flag) = args.next() {
@@ -181,6 +186,7 @@ fn session_options(
             Some("-c" | "--command") if command.is_none() => &mut command,
             Some("--startup") if allow_startup && startup.is_none() => &mut startup,
             Some("--xkb-file") if xkb_file.is_none() => &mut xkb_file,
+            Some("--config") if config.is_none() => &mut config,
             Some("--ime") if allow_startup && ime.is_none() => &mut ime,
             _ => return Err(usage()),
         };
@@ -195,6 +201,7 @@ fn session_options(
         startup,
         retain_clipboard,
         xkb_file,
+        config,
         ime,
     })
 }
@@ -215,6 +222,21 @@ mod tests {
         assert!(parse("--native-smoke", &["--ime", "fcitx5"]).is_err());
         assert!(parse("", &["--ime"]).is_err());
         assert!(parse("", &["--ime", "fcitx5", "--ime", "other"]).is_err());
+    }
+
+    #[test]
+    fn all_compositor_modes_accept_one_optional_config_file() {
+        for mode in ["", "--native", "--native-smoke"] {
+            let parse = |args: &[&str]| session_options(mode, args.iter().map(OsString::from));
+            assert!(parse(&[]).unwrap().config.is_none());
+            assert_eq!(
+                parse(&["--config", "./my file"]).unwrap().config,
+                Some(OsString::from("./my file"))
+            );
+            assert!(parse(&["--config"]).is_err());
+            assert!(parse(&["--config", "-c"]).is_err());
+            assert!(parse(&["--config", "one", "--config", "two"]).is_err());
+        }
     }
 
     #[test]

@@ -54,6 +54,10 @@ jobs:
           bash tests/nested-primary.sh ./target/debug/viwm retained
           bash tests/nested-primary.sh ./target/debug/viwm default
           VIWM_TEST_PRIVACY_SHIELD=1 bash tests/nested-launcher.sh ./target/debug/viwm
+      - name: Verify startup-only toolbar appearance
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 1
+        run: bash tests/nested-appearance.sh ./target/debug/viwm
       - run: cargo +stable test
       - name: Verify event-driven volume against an isolated PulseAudio server
         if: github.event_name == 'pull_request'
