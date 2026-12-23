@@ -324,9 +324,10 @@ impl NativeDevice {
         }
 
         if saw_connected {
-            return Err(
-                std::io::Error::other("Connected outputs could not obtain scanout buffers").into(),
-            );
+            return Err(std::io::Error::other(
+                "Connected outputs could not obtain scanout buffers",
+            )
+            .into());
         }
         Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,

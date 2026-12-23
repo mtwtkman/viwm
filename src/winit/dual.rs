@@ -130,7 +130,13 @@ pub(super) fn init(
                     };
                     configure(state, &outputs[0].output, left_width, size.h, 0);
                     if let Some(right) = outputs.get(1) {
-                        configure(state, &right.output, size.w - left_width, size.h, left_width);
+                        configure(
+                            state,
+                            &right.output,
+                            size.w - left_width,
+                            size.h,
+                            left_width,
+                        );
                     }
                     state.refresh_pointer(
                         smithay::utils::Clock::<smithay::utils::Monotonic>::new()

@@ -213,12 +213,12 @@ impl Scanout {
             tracked.push(native.crtc);
         }
         let source = match handle.insert_source(notifier, move |event, _, _| match event {
-                DrmEvent::VBlank(handle) if tracked.iter().any(|crtc| *crtc == handle) => {
-                    drm_events.borrow_mut().flipped.record(handle)
-                }
-                DrmEvent::Error(err) => drm_events.borrow_mut().drm_error = Some(err.to_string()),
-                _ => {}
-            }) {
+            DrmEvent::VBlank(handle) if tracked.iter().any(|crtc| *crtc == handle) => {
+                drm_events.borrow_mut().flipped.record(handle)
+            }
+            DrmEvent::Error(err) => drm_events.borrow_mut().drm_error = Some(err.to_string()),
+            _ => {}
+        }) {
             Ok(source) => source,
             Err(error) => {
                 if multi_monitor {
