@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+set -euo pipefail
+binary=$(realpath "${1:-target/debug/viwm}")
+tests=$(realpath "$(dirname "$0")")
+xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp -noreset' bash -s -- "$binary" "$tests" <<'INNER'
+set -euo pipefail
+unset WAYLAND_DISPLAY WAYLAND_SOCKET
+export LIBGL_ALWAYS_SOFTWARE=1 VIWM_TEST_DUAL_OUTPUT=1 VIWM_TEST_SESSION_LOCK=1
+export XDG_RUNTIME_DIR
+XDG_RUNTIME_DIR=$(mktemp -d)
+export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config" XDG_CACHE_HOME="$XDG_RUNTIME_DIR/cache"
+d=$XDG_RUNTIME_DIR
+pid= right= locker=
+cleanup() {
+    local result=$?
+    for child in "$locker" "$right" "$pid"; do
+        [[ -z $child ]] || kill "$child" 2>/dev/null || :
+        [[ -z $child ]] || wait "$child" 2>/dev/null || :
+    done
+    if [[ -r $d/client.pid ]]; then kill "$(cat "$d/client.pid")" 2>/dev/null || :; fi
+    if (( result != 0 )); then tail -n 100 "$d/"*.log >&2 || :; fi
+    rm -rf -- "$d"
+}
+trap cleanup EXIT
+cat >"$d/client" <<'CLIENT'
+#!/bin/sh
+echo "$$" > "$XDG_RUNTIME_DIR/client.pid"
+printf '%s\n' "$WAYLAND_DISPLAY" > "$XDG_RUNTIME_DIR/socket"
+exec stdbuf -oL wev > "$XDG_RUNTIME_DIR/left.log" 2>&1
+CLIENT
+chmod +x "$d/client"
+"$1" --no-startup -c "$d/client" >"$d/viwm.log" 2>&1 &
+pid=$!
+wait_for() {
+    local attempt
+    for ((attempt=0; attempt<120; ++attempt)); do
+        if "$@"; then return 0; fi
+        kill -0 "$pid" 2>/dev/null || break
+        sleep .1
+    done
+    printf 'Timed out waiting for: %s\n' "$*" >&2
+    return 1
+}
+host_ready() {
+    local ids
+    ids=$(xdotool search --onlyvisible --pid "$pid" 2>/dev/null) || return 1
+    host=${ids%%$'\n'*}
+    [[ -n $host ]]
+}
+wait_for host_ready
+xdotool windowfocus --sync "$host"
+left=$d/left.log
+rightlog=$d/right.log
+enter_pattern='wl_keyboard[^]]*\][[:space:]]+enter:'
+wait_for grep -Eq "$enter_pattern" "$left"
+host_width=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^WIDTH=//p')
+host_height=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^HEIGHT=//p')
+half=$((host_width / 2))
+height=$((host_height - 24))
+full_tile() {
+    grep -Eq "xdg_toplevel[^]]*\] configure: width: $2; height: $height$" "$1"
+}
+wait_for full_tile "$left" "$half"
+# A click in the empty right output establishes the target for a new app.
+xdotool mousemove --window "$host" "$((half + 50))" 100 click 1
+wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+leave:' "$left"
+WAYLAND_DISPLAY=$(cat "$d/socket") stdbuf -oL wev >"$rightlog" 2>&1 &
+right=$!
+wait_for grep -Eq "$enter_pattern" "$rightlog"
+wait_for full_tile "$rightlog" "$((host_width - half))"
+
+xdotool key Super_L+w h a
+wait_for grep -Fq "utf8: 'a'" "$left"
+xdotool key Super_L+w l b
+wait_for grep -Fq "utf8: 'b'" "$rightlog"
+printf 'Directional focus crosses two adjacent outputs without changing Insert mode.\n'
+
+# A background window closing on the other monitor cannot steal focus.
+xdotool key Super_L+w h
+wait_for grep -Fq "utf8: 'a'" "$left"
+kill "$right"
+wait "$right" || :
+right=
+xdotool key x
+wait_for grep -Fq "utf8: 'x'" "$left"
+xdotool mousemove --window "$host" "$((half + 50))" 100 click 1
+: >"$rightlog"
+WAYLAND_DISPLAY=$(cat "$d/socket") stdbuf -oL wev >"$rightlog" 2>&1 &
+right=$!
+wait_for grep -Eq "$enter_pattern" "$rightlog"
+wait_for full_tile "$rightlog" "$((host_width - half))"
+printf 'Closing a background window on another output preserves keyboard focus.\n'
+
+# Creating an empty tab on right must not unmap or resize the left app.
+xdotool key Super_L+Escape t
+xdotool key Super_L+w h i c
+wait_for grep -Fq "utf8: 'c'" "$left"
+xdotool key Super_L+w l Super_L+Escape g t i d
+wait_for grep -Fq "utf8: 'd'" "$rightlog"
+printf 'Tab switching on one output preserves the other output layout and focus routing.\n'
+
+# At a monitor edge, Shift+h transfers the right tile to the left output.
+xdotool key Super_L+Escape Shift+h i e
+wait_for grep -Fq "utf8: 'e'" "$rightlog"
+split_tile() {
+    local geometry w h
+    geometry=$(sed -nE 's/.*xdg_toplevel[^]]*\] configure: width: ([0-9]+); height: ([0-9]+)$/\1 \2/p' "$1" | tail -n1)
+    read -r w h <<<"$geometry"
+    [[ -n $w && -n $h ]] && (( w > 0 && h > 0 && w <= half && h <= height && (w < half || h < height) ))
+}
+wait_for split_tile "$left"
+wait_for split_tile "$rightlog"
+printf 'Window transfer creates a split on the neighboring output.\n'
+
+# Both advertised outputs must show actual lock surfaces and stay black
+# after the locker exits; this is a nested fixture, not authentication.
+WAYLAND_DISPLAY=$(cat "$d/socket") swaylock --config /dev/null --color 224466 >"$d/lock.log" 2>&1 &
+locker=$!
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel 10 100 224466
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel "$((half + 10))" 100 224466
+kill "$locker"
+wait "$locker" || :
+locker=
+wait_for python3 "$2/toolbar-pixels.py" "$host" black "$host_width" "$host_height"
+xdotool key z
+sleep .2
+if grep -Fq "utf8: 'z'" "$left" "$rightlog"; then
+    echo 'App received input after locker exit.' >&2
+    exit 1
+fi
+printf 'Real swaylock covered both outputs, then both remained black and input-isolated after locker loss.\n'
+INNER

@@ -740,17 +740,13 @@ impl ViWm {
                 event.time_msec(),
             ),
             InputEvent::PointerMotion { event, .. } => {
-                let Some(geo) = self.active_output_geometry() else {
+                let pointer = self.seat.get_pointer().unwrap();
+                let Some(pos) = crate::output::clamp_pointer(
+                    self.pointer_geometry(),
+                    pointer.current_location() + event.delta(),
+                ) else {
                     return;
                 };
-                let pointer = self.seat.get_pointer().unwrap();
-                let mut pos = pointer.current_location() + event.delta();
-                pos.x = pos
-                    .x
-                    .clamp(geo.loc.x as f64, (geo.loc.x + geo.size.w - 1) as f64);
-                pos.y = pos
-                    .y
-                    .clamp(geo.loc.y as f64, (geo.loc.y + geo.size.h - 1) as f64);
                 let under = self.surface_under(pos);
                 pointer.motion(
                     self,
@@ -764,11 +760,16 @@ impl ViWm {
                 pointer.frame(self);
             }
             InputEvent::PointerMotionAbsolute { event, .. } => {
-                let Some(output_geo) = self.active_output_geometry() else {
+                let Some(output_geo) = crate::output::combined_bounds(self.pointer_geometry())
+                else {
                     return;
                 };
-
-                let pos = event.position_transformed(output_geo.size) + output_geo.loc.to_f64();
+                let Some(pos) = crate::output::clamp_pointer(
+                    self.pointer_geometry(),
+                    event.position_transformed(output_geo.size) + output_geo.loc.to_f64(),
+                ) else {
+                    return;
+                };
 
                 let serial = SERIAL_COUNTER.next_serial();
 
@@ -807,6 +808,14 @@ impl ViWm {
                     && self.launcher_focus.is_none()
                     && !self.on_toolbar(pointer.current_location())
                 {
+                    let output = self
+                        .space
+                        .output_under(pointer.current_location())
+                        .next()
+                        .cloned();
+                    if let Some(output) = output {
+                        self.activate_workspace(&output);
+                    }
                     if let Some((window, _loc)) = self
                         .space
                         .element_under(pointer.current_location())

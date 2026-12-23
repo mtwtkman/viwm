@@ -39,7 +39,7 @@ use smithay::{
 use crate::{
     input::{InputMode, ModalSequence, NativeKeyAction},
     layout::Direction,
-    output::{OutputWorkspace, TabPage},
+    output::{OutputWorkspace, OutputWorkspaces, TabPage},
 };
 
 pub struct ViWm {
@@ -48,7 +48,7 @@ pub struct ViWm {
     pub display_handle: DisplayHandle,
 
     pub space: Space<Window>,
-    pub(crate) workspace: OutputWorkspace,
+    pub(crate) workspaces: OutputWorkspaces,
     pub(crate) pending_toplevels: HashMap<WlSurface, PendingToplevel>,
     pub(crate) command_error: Option<&'static str>,
     pub(crate) desktop_hidden: bool,
@@ -170,7 +170,7 @@ impl ViWm {
             display_handle: dh,
 
             space,
-            workspace: OutputWorkspace::default(),
+            workspaces: OutputWorkspaces::default(),
             pending_toplevels: HashMap::new(),
             command_error: None,
             desktop_hidden: false,
@@ -221,16 +221,16 @@ impl ViWm {
         }
     }
 
-    // Bind the workspace explicitly rather than infer the active output from
-    // Smithay's Space iteration order. Both backends currently bind exactly one.
+    // The first output owns the initial workspace; additional outputs are
+    // registered only when a backend explicitly enables them.
     pub(crate) fn register_output(&mut self, output: &Output, location: Point<i32, Logical>) {
-        self.workspace.bind_output(output);
+        self.workspaces.register(output);
         self.space.map_output(output, location);
         self.sync_lock_outputs();
     }
 
     pub(crate) fn active_output(&self) -> Option<&Output> {
-        self.workspace.output()
+        self.workspaces.active.output()
     }
 
     pub(crate) fn active_output_geometry(&self) -> Option<Rectangle<i32, Logical>> {
@@ -239,19 +239,47 @@ impl ViWm {
     }
 
     pub(crate) fn workspace_for_output(&self, output: &Output) -> Option<&OutputWorkspace> {
-        (self.workspace.output() == Some(output)).then_some(&self.workspace)
+        self.workspaces.get(output)
+    }
+
+    pub(crate) fn pointer_geometry(&self) -> impl Iterator<Item = Rectangle<i32, Logical>> + '_ {
+        self.space
+            .outputs()
+            .filter_map(|output| self.space.output_geometry(output))
+    }
+
+    pub(crate) fn activate_workspace(&mut self, output: &Output) -> bool {
+        if self.active_output() == Some(output) {
+            return true;
+        }
+        if self.desktop_hidden
+            || self.launcher_focus.is_some()
+            || self.workspaces.get(output).is_none()
+        {
+            return false;
+        }
+        let previous = self.desktop_return_focus().filter(|surface| {
+            self.window_on_tab(surface)
+                .is_some_and(|(index, _)| index == self.workspaces.active.active_tab)
+        });
+        self.tab_mut().focus = previous;
+        self.last_directional_focus = None;
+        self.focus_prefix_started = None;
+        self.modal_sequence = Default::default();
+        self.command_error = None;
+        self.workspaces.activate(output)
     }
 
     pub(crate) fn tab(&self) -> &TabPage {
-        self.workspace.tab()
+        self.workspaces.active.tab()
     }
 
     pub(crate) fn tab_mut(&mut self) -> &mut TabPage {
-        self.workspace.tab_mut()
+        self.workspaces.active.tab_mut()
     }
 
     pub(crate) fn window_on_tab(&self, root: &WlSurface) -> Option<(usize, &Window)> {
-        self.workspace.window_on_tab(root)
+        self.workspaces.active.window_on_tab(root)
     }
 
     fn init_wayland_listener(display: Display<ViWm>, event_loop: &mut EventLoop<ViWm>) -> OsString {

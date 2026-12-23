@@ -113,10 +113,14 @@ impl XdgActivationHandler for ViWm {
         }
         // Only already mapped toplevels can be selected; new windows follow
         // normal placement and first-buffer activation.
-        let Some((tab, window)) = self.window_on_tab(&surface) else {
+        let Some((output, tab, window)) = self.workspaces.locate_window(&surface) else {
             return;
         };
         let window = window.clone();
+        let output = output.clone();
+        if !self.activate_workspace(&output) {
+            return;
+        }
         let time = Clock::<Monotonic>::new().now().as_millis();
         self.select_tab(tab, time);
         if self

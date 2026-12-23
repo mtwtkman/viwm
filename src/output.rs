@@ -8,6 +8,77 @@ use smithay::{
 
 use crate::layout::{Axis, Layout};
 
+/// Keep the usual single-output workspace inline. Only additional outputs
+/// allocate a second workspace; switching the active output moves ownership
+/// without copying windows, tab trees, or display resources.
+#[derive(Default)]
+pub(crate) struct OutputWorkspaces {
+    pub(crate) active: OutputWorkspace,
+    others: Vec<OutputWorkspace>,
+}
+
+impl OutputWorkspaces {
+    pub(crate) fn register(&mut self, output: &Output) {
+        if self.get(output).is_some() {
+            return;
+        }
+        if self.active.output().is_none() {
+            self.active.bind_output(output);
+        } else {
+            let mut workspace = OutputWorkspace::default();
+            workspace.bind_output(output);
+            self.others.push(workspace);
+        }
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &OutputWorkspace> {
+        std::iter::once(&self.active).chain(&self.others)
+    }
+
+    pub(crate) fn get(&self, output: &Output) -> Option<&OutputWorkspace> {
+        self.iter()
+            .find(|workspace| workspace.output() == Some(output))
+    }
+
+    pub(crate) fn get_mut(&mut self, output: &Output) -> Option<&mut OutputWorkspace> {
+        if self.active.output() == Some(output) {
+            return Some(&mut self.active);
+        }
+        self.others
+            .iter_mut()
+            .find(|workspace| workspace.output() == Some(output))
+    }
+
+    pub(crate) fn activate(&mut self, output: &Output) -> bool {
+        if self.active.output() == Some(output) {
+            return true;
+        }
+        let Some(target) = self
+            .others
+            .iter_mut()
+            .find(|workspace| workspace.output() == Some(output))
+        else {
+            return false;
+        };
+        std::mem::swap(&mut self.active, target);
+        true
+    }
+
+    pub(crate) fn locate_window(&self, root: &WlSurface) -> Option<(&Output, usize, &Window)> {
+        self.iter().find_map(|workspace| {
+            let (tab, window) = workspace.window_on_tab(root)?;
+            Some((workspace.output()?, tab, window))
+        })
+    }
+
+    pub(crate) fn locate_tab(&self, id: u64) -> Option<(&Output, usize)> {
+        self.iter().find_map(|workspace| {
+            let tab = workspace.tabs.iter().position(|page| page.id == id)?;
+            Some((workspace.output()?, tab))
+        })
+    }
+}
+
 pub(crate) struct OutputWorkspace {
     // Bound before the compositor dispatches client or input events.
     output: Option<Output>,
@@ -92,6 +163,38 @@ pub(crate) fn local_pointer(
         .then(|| position - bounds.loc.to_f64())
 }
 
+/// Clamp to the nearest usable output, not the enclosing rectangle (which
+/// can include gaps when outputs differ in size or vertical position).
+pub(crate) fn clamp_pointer(
+    bounds: impl Iterator<Item = Rectangle<i32, Logical>>,
+    position: Point<f64, Logical>,
+) -> Option<Point<f64, Logical>> {
+    bounds
+        .filter(|rect| rect.size.w > 0 && rect.size.h > 0)
+        .map(|rect| {
+            let x = position.x.clamp(
+                f64::from(rect.loc.x),
+                f64::from(rect.loc.x) + f64::from(rect.size.w) - 1.0,
+            );
+            let y = position.y.clamp(
+                f64::from(rect.loc.y),
+                f64::from(rect.loc.y) + f64::from(rect.size.h) - 1.0,
+            );
+            let distance = (x - position.x).powi(2) + (y - position.y).powi(2);
+            ((x, y).into(), distance)
+        })
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map(|(point, _)| point)
+}
+
+pub(crate) fn combined_bounds(
+    bounds: impl Iterator<Item = Rectangle<i32, Logical>>,
+) -> Option<Rectangle<i32, Logical>> {
+    bounds
+        .filter(|rect| rect.size.w > 0 && rect.size.h > 0)
+        .reduce(|a, b| a.merge(b))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,6 +210,64 @@ mod tests {
                 model: "fixture".into(),
             },
         )
+    }
+
+    #[test]
+    fn registry_keeps_single_workspace_inline_and_switches_without_losing_tabs() {
+        let left = output("left");
+        let right = output("right");
+        let unknown = output("unknown");
+        let mut set = OutputWorkspaces::default();
+        set.register(&left);
+        assert_eq!(set.others.capacity(), 0);
+        let left_id = set.active.tab().id;
+        set.active.tabs.push(TabPage::new());
+        set.active.active_tab = 1;
+        let next_id = set.active.tab().id;
+        set.active.focused_title = "left".into();
+
+        set.register(&right);
+        set.register(&right);
+        assert_eq!(set.others.len(), 1);
+        assert!(set.activate(&right));
+        assert_eq!(set.active.tabs.len(), 1);
+        assert!(set.active.focused_title.is_empty());
+        let right_id = set.active.tab().id;
+        assert_ne!(left_id, right_id);
+        assert!(!set.activate(&unknown));
+        assert_eq!(set.active.tab().id, right_id);
+        assert!(set.get_mut(&left).is_some());
+        assert_eq!(set.locate_tab(next_id), Some((&left, 1)));
+        assert!(set.activate(&left));
+        assert_eq!(set.active.tab().id, next_id);
+        assert_eq!(set.active.focused_title, "left");
+        assert_eq!(set.locate_tab(right_id), Some((&right, 0)));
+    }
+
+    #[test]
+    fn global_pointer_crosses_adjacent_outputs_but_not_dead_space() {
+        let left = Rectangle::new((0, 0).into(), (1280, 800).into());
+        let right = Rectangle::new((1280, -140).into(), (1920, 1080).into());
+        assert_eq!(
+            clamp_pointer([left].into_iter(), (1300.0, -10.0).into()),
+            Some((1279.0, 0.0).into())
+        );
+        assert_eq!(
+            clamp_pointer([left, right].into_iter(), (1300.0, -10.0).into()),
+            Some((1300.0, -10.0).into())
+        );
+        assert_eq!(
+            clamp_pointer([left, right].into_iter(), (100.0, -30.0).into()),
+            Some((100.0, 0.0).into())
+        );
+        assert_eq!(
+            clamp_pointer([left, right].into_iter(), (5000.0, 300.0).into()),
+            Some((3199.0, 300.0).into())
+        );
+        assert_eq!(
+            combined_bounds([left, right].into_iter()),
+            Some(Rectangle::new((0, -140).into(), (3200, 1080).into()))
+        );
     }
 
     #[test]
