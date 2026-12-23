@@ -106,6 +106,14 @@ xdotool windowsize --sync "$host" "$width" "$height"
 wait_for python3 "$2/toolbar-pixels.py" "$host" pixel 10 100 224466
 wait_for python3 "$2/toolbar-pixels.py" "$host" pixel "$((half + 10))" 100 224466
 printf 'Re-added monitor received its own lock surface.\n'
+# Also exercise a real lock-surface configure with a different mode size:
+# the locker needs callbacks even while its old-sized buffer is hidden.
+xdotool windowsize --sync "$host" 700 600
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel 10 100 224466
+xdotool windowsize --sync "$host" "$width" "$height"
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel 10 100 224466
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel "$((half + 10))" 100 224466
+printf 'Lock client recovered from a mode-size change.\n'
 kill "$locker"
 wait "$locker" || :
 locker=

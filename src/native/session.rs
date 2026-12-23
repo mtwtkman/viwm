@@ -103,7 +103,7 @@ impl OutputScanout {
         if let Some(frame) = self.pending.take() {
             confirm_presented(frame.id, self.native.buffered.frame_submitted()?)?;
             if let Some(lock) = frame.lock {
-                if let Some(surface) = &lock.surface {
+                if let Some(surface) = &lock.callback_surface {
                     smithay::desktop::utils::send_frames_surface_tree(
                         surface,
                         &self.output,
@@ -177,6 +177,17 @@ impl OutputScanout {
                 deadline: Instant::now() + PAGE_FLIP_TIMEOUT,
                 lock: lock_frame,
             });
+        } else if let Some(surface) = lock_frame.and_then(|frame| frame.callback_surface) {
+            // A frame-paced locker can request another callback while the
+            // output remains black, including during a size transition.
+            // Do not mark any additional lock presentation on this path.
+            smithay::desktop::utils::send_frames_surface_tree(
+                &surface,
+                &self.output,
+                state.start_time.elapsed(),
+                None,
+                |_, _| Some(self.output.clone()),
+            );
         }
         // An undamaged frame may still carry a client frame request.
         if !state.desktop_hidden {

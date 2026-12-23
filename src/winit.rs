@@ -124,7 +124,7 @@ pub fn init_winit(
                     }
                     backend.submit(Some(&[damage])).unwrap();
                     if let Some(frame) = lock_frame {
-                        if let Some(surface) = &frame.surface {
+                        if let Some(surface) = &frame.callback_surface {
                             smithay::desktop::utils::send_frames_surface_tree(
                                 surface,
                                 &output,

@@ -220,7 +220,7 @@ pub(super) fn init(
                     backend.submit(Some(&[Rectangle::from_size(size)])).unwrap();
                     // One successful nested submission contains both outputs.
                     for (output, frame) in lock_frames {
-                        if let Some(surface) = &frame.surface {
+                        if let Some(surface) = &frame.callback_surface {
                             smithay::desktop::utils::send_frames_surface_tree(
                                 surface,
                                 &output,
