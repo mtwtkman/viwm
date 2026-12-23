@@ -12,6 +12,7 @@ use std::{
 };
 
 use smithay::{
+    output::Output,
     reexports::{
         calloop::{
             timer::{TimeoutAction, Timer},
@@ -36,6 +37,7 @@ const MAX_ROUTES: usize = 32;
 
 pub(crate) struct LaunchIntent {
     mode: Mutex<Option<LaunchPlacement>>,
+    output: Option<Output>,
     clients: AtomicUsize,
 }
 
@@ -75,6 +77,7 @@ impl ViWm {
             .map_err(|error| io::Error::other(error.to_string()))?;
         let intent = Arc::new(LaunchIntent {
             mode: Mutex::new(Some(mode)),
+            output: self.active_output().cloned(),
             clients: AtomicUsize::new(0),
         });
         let for_clients = intent.clone();
@@ -150,5 +153,19 @@ pub(crate) fn launch_placement(surface: &WlSurface, consume: bool) -> Option<Lau
         mode.take()
     } else {
         *mode
+    }
+}
+
+/// A route is bound to the originating output until its first toplevel has
+/// consumed placement (or the route expires). Never use the current focus as
+/// a proxy for where a slow-launched application was requested.
+pub(crate) fn launch_origin(surface: &WlSurface) -> Option<Output> {
+    let client = surface.client()?;
+    let intent = client.get_data::<ClientState>()?.launch_intent.as_ref()?;
+    let live = intent.mode.lock().unwrap().is_some();
+    if live {
+        intent.output.clone()
+    } else {
+        None
     }
 }

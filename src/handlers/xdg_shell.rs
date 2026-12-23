@@ -27,7 +27,7 @@ use smithay::{
 };
 
 use crate::{
-    launch_route::{launch_placement, LaunchPlacement},
+    launch_route::{launch_origin, launch_placement, LaunchPlacement},
     layout::{
         focus_neighbor, inset_internal_edges, neighbor, neighbor_from, Axis, Direction, Layout,
         TileRect,
@@ -52,15 +52,33 @@ impl XdgShellHandler for ViWm {
             == Some(root)
         {
             self.refresh_focused_title(Some(root));
+        } else if let Some((output, index, _)) = self.workspaces.locate_window(root) {
+            let output = output.clone();
+            if let Some(workspace) = self.workspaces.get_mut(&output) {
+                if workspace.active_tab == index && workspace.tab().focus.as_ref() == Some(root) {
+                    workspace.focused_title = surface_title(root);
+                }
+            }
         }
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        let output = launch_origin(surface.wl_surface())
+            .or_else(|| {
+                surface.parent().and_then(|parent| {
+                    self.workspaces
+                        .locate_window(&parent)
+                        .map(|(output, _, _)| output.clone())
+                })
+            })
+            .filter(|output| self.workspace_for_output(output).is_some())
+            .or_else(|| self.active_output().cloned());
         self.pending_toplevels.insert(
             surface.wl_surface().clone(),
             PendingToplevel {
                 window: Window::new_wayland_window(surface),
                 previous_tab: None,
+                output,
                 fullscreen: false,
             },
         );
@@ -228,7 +246,8 @@ impl ViWm {
                     .and_then(Window::toplevel)
                     .map(|top| top.wl_surface().clone());
                 if index == workspace.active_tab {
-                    workspace.focused_title.clear();
+                    workspace.focused_title =
+                        page.focus.as_ref().map(surface_title).unwrap_or_default();
                 }
             }
             let visible = workspace.active_tab == index;
@@ -332,6 +351,7 @@ impl ViWm {
                 .workspaces
                 .get(output)
                 .map(|workspace| workspace.tabs[index].id);
+            let output = output.clone();
             self.remove_mapped_toplevel(&top, false);
             if top.is_initial_configure_sent() {
                 top.reset_initial_configure_sent();
@@ -341,6 +361,7 @@ impl ViWm {
                 PendingToplevel {
                     window,
                     previous_tab,
+                    output: Some(output),
                     fullscreen: false,
                 },
             );
@@ -373,21 +394,45 @@ impl ViWm {
         (index == self.workspaces.active.active_tab).then_some(window)
     }
 
+    fn pending_output(&self, pending: &PendingToplevel) -> Option<Output> {
+        pending
+            .output
+            .as_ref()
+            .filter(|output| {
+                self.workspace_for_output(output).is_some()
+                    && self.space.output_geometry(output).is_some()
+            })
+            .or_else(|| self.active_output())
+            .cloned()
+    }
+
     fn configure_pending_toplevel(&self, pending: &PendingToplevel) {
         let top = pending.window.toplevel().unwrap();
-        if let Some(bounds) = self.tile_bounds() {
-            let output = self.active_output().unwrap();
+        if let Some(output) = self.pending_output(pending) {
+            let Some(bounds) = self.tile_bounds_for_output(&output) else {
+                top.send_configure();
+                return;
+            };
+            let workspace = self.workspace_for_output(&output).unwrap();
+            let active = self.active_output() == Some(&output);
             let placement = launch_placement(top.wl_surface(), false);
             let fullscreen = pending.fullscreen
                 && !self.desktop_hidden
                 && matches!(placement, None | Some(LaunchPlacement::Auto));
             if fullscreen {
-                if let Some(full) = self.space.output_geometry(output) {
+                if let Some(full) = self.space.output_geometry(&output) {
                     configure_tile(top, full, true);
                 }
             } else {
                 // Compute a size without splitting the visible layout or taking its pending direction.
-                let page = self.tab();
+                let page = if !active {
+                    pending
+                        .previous_tab
+                        .and_then(|id| workspace.tabs.iter().find(|page| page.id == id))
+                        .unwrap_or_else(|| workspace.tab())
+                } else {
+                    workspace.tab()
+                };
                 let (mut preview, axis) = match placement {
                     Some(LaunchPlacement::Tab) => (Layout::Empty, None),
                     Some(LaunchPlacement::Split(axis)) => (page.layout.clone(), Some(axis)),
@@ -395,7 +440,11 @@ impl ViWm {
                 };
                 preview.insert(
                     pending.window.clone(),
-                    self.placement_anchor(),
+                    if active {
+                        self.placement_anchor()
+                    } else {
+                        remembered_window(page)
+                    },
                     bounds,
                     axis,
                 );
@@ -413,6 +462,12 @@ impl ViWm {
 
     fn map_toplevel(&mut self, pending: PendingToplevel) {
         let time = Clock::<Monotonic>::new().now().as_millis();
+        if let Some(output) = self.pending_output(&pending) {
+            if self.active_output() != Some(&output) {
+                self.map_background_toplevel(pending, &output, time);
+                return;
+            }
+        }
         self.dismiss_popup_grab(time);
         let window = pending.window;
         window.on_commit();
@@ -462,6 +517,77 @@ impl ViWm {
         }
         self.retile();
         self.refresh_pointer(time);
+    }
+
+    fn map_background_toplevel(&mut self, pending: PendingToplevel, output: &Output, time: u32) {
+        let Some(bounds) = self.tile_bounds_for_output(output) else {
+            return;
+        };
+        let window = pending.window;
+        window.on_commit();
+        let root = window.toplevel().unwrap().wl_surface().clone();
+        let placement = launch_placement(&root, true);
+        let can_select = !self.desktop_hidden && !self.seat.get_pointer().unwrap().is_grabbed();
+        let workspace = self.workspaces.get_mut(output).unwrap();
+        let previous_tab = pending
+            .previous_tab
+            .and_then(|id| workspace.tabs.iter().position(|page| page.id == id));
+        let target = if matches!(placement, Some(LaunchPlacement::Tab)) {
+            let index = workspace.active_tab + 1;
+            workspace.tabs.insert(index, TabPage::new());
+            index
+        } else {
+            previous_tab.unwrap_or(workspace.active_tab)
+        };
+        let old_visible = workspace.active_tab;
+        let select = matches!(placement, Some(LaunchPlacement::Tab)) && can_select;
+        if select {
+            workspace.active_tab = target;
+        }
+        let visible = workspace.active_tab == target;
+        let page = &mut workspace.tabs[target];
+        let anchor = remembered_window(page).cloned();
+        if visible && !self.desktop_hidden {
+            page.fullscreen = None;
+        }
+        let axis = match placement {
+            Some(LaunchPlacement::Split(axis)) => Some(axis),
+            Some(LaunchPlacement::Tab) => None,
+            _ if anchor.is_some() => page.next_split.take(),
+            _ => None,
+        };
+        page.layout
+            .insert(window.clone(), anchor.as_ref(), bounds, axis);
+        page.focus = Some(root.clone());
+        if visible {
+            workspace.focused_title = surface_title(&root);
+        }
+        if select {
+            let old: Vec<_> = self
+                .space
+                .elements()
+                .filter(|window| {
+                    window.toplevel().is_some_and(|top| {
+                        self.workspaces
+                            .get(output)
+                            .unwrap()
+                            .window_on_tab(top.wl_surface())
+                            .is_some_and(|(index, _)| index == old_visible)
+                    })
+                })
+                .cloned()
+                .collect();
+            for old in old {
+                self.space.unmap_elem(&old);
+            }
+        }
+        if visible {
+            self.space.map_element(window, bounds.loc, false);
+            self.retile_output(output);
+            self.refresh_pointer(time);
+        }
+        // The user deliberately selected a different monitor while this
+        // client was starting. Preserve their existing keyboard focus/mode.
     }
 
     pub(crate) fn popup_window_root(&self, surface: &WlSurface) -> WlSurface {
@@ -573,11 +699,7 @@ impl ViWm {
                 if index != self.workspaces.active.active_tab {
                     return None;
                 }
-                with_states(&root, |states| {
-                    let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
-                    let state = data.lock().unwrap();
-                    state.title.as_deref().map(crate::toolbar::display_title)
-                })
+                Some(surface_title(&root))
             })
             .unwrap_or_default();
     }
@@ -1198,6 +1320,15 @@ impl ViWm {
             state.geometry = state.positioner.get_unconstrained_geometry(target);
         });
     }
+}
+
+fn surface_title(root: &WlSurface) -> String {
+    with_states(root, |states| {
+        let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
+        let state = data.lock().unwrap();
+        state.title.as_deref().map(crate::toolbar::display_title)
+    })
+    .unwrap_or_default()
 }
 
 fn configure_tile(top: &ToplevelSurface, tile: TileRect, expanded: bool) {

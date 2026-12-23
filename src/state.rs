@@ -103,6 +103,7 @@ pub struct ViWm {
 pub(crate) struct PendingToplevel {
     pub(crate) window: Window,
     pub(crate) previous_tab: Option<u64>,
+    pub(crate) output: Option<Output>,
     pub(crate) fullscreen: bool,
 }
 

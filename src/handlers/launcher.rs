@@ -1,4 +1,4 @@
-//! Single-output, transient layer-shell launcher support.
+//! Transient layer-shell launcher support.
 use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
     desktop::{layer_map_for_output, LayerSurface, WindowSurfaceType},
@@ -12,7 +12,7 @@ use smithay::{
     },
 };
 
-use crate::{input::InputMode, ViWm};
+use crate::{input::InputMode, launch_route::launch_origin, ViWm};
 
 pub(crate) struct LauncherFocus {
     pub(crate) previous: Option<WlSurface>,
@@ -31,7 +31,9 @@ impl WlrLayerShellHandler for ViWm {
         layer: Layer,
         namespace: String,
     ) {
-        let output = self.active_output().cloned();
+        let output = launch_origin(surface.wl_surface())
+            .filter(|output| self.workspace_for_output(output).is_some())
+            .or_else(|| self.active_output().cloned());
         let output = output.filter(|o| {
             requested_output
                 .as_ref()
@@ -45,6 +47,10 @@ impl WlrLayerShellHandler for ViWm {
             surface.send_close();
             return;
         };
+        if self.launcher_layer().is_some() {
+            surface.send_close();
+            return;
+        }
         let mut map = layer_map_for_output(&output);
         if map.layers().next().is_some()
             || map
@@ -68,10 +74,11 @@ smithay::delegate_layer_shell!(ViWm);
 
 impl ViWm {
     fn launcher_layer(&self) -> Option<(Output, LayerSurface)> {
-        let output = self.active_output()?;
-        let map = layer_map_for_output(output);
-        let layer = map.layers().next()?.clone();
-        Some((output.clone(), layer))
+        self.space.outputs().find_map(|output| {
+            let map = layer_map_for_output(output);
+            let layer = map.layers().next()?.clone();
+            Some((output.clone(), layer))
+        })
     }
 
     pub(crate) fn commit_launcher(&mut self, surface: &WlSurface) {
