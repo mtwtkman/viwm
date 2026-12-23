@@ -364,7 +364,7 @@ fn run_session(
             let current = Scanout::open(&session, &handle)?;
             current.configure_output(&output);
             if let Some(mode) = output.current_mode() {
-                state.resize_lock_surface(mode.size.to_logical(1));
+                state.resize_lock_surface(&output, mode.size.to_logical(1));
             }
             state.retile();
             state.arrange_launcher(&output);
@@ -469,7 +469,7 @@ fn run_session(
                 let size = output.current_mode().unwrap().size;
                 if state.desktop_hidden {
                     let (frame, elements) =
-                        state.lock_elements(&mut device.renderer, size.to_logical(1));
+                        state.lock_elements(&mut device.renderer, &output, size.to_logical(1));
                     lock_frame = frame;
                     damage.render_output(
                         &mut device.renderer,

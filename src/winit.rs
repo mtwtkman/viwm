@@ -70,7 +70,7 @@ pub fn init_winit(
                     );
                     state.retile();
                     state.arrange_launcher(&output);
-                    state.resize_lock_surface(size.to_logical(1));
+                    state.resize_lock_surface(&output, size.to_logical(1));
                 }
                 WinitEvent::Input(event) => state.process_input_event(event),
                 WinitEvent::Redraw => {
@@ -84,7 +84,7 @@ pub fn init_winit(
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
                         if state.desktop_hidden {
                             let (frame, elements) =
-                                state.lock_elements(renderer, size.to_logical(1));
+                                state.lock_elements(renderer, &output, size.to_logical(1));
                             damage_tracker
                                 .render_output(
                                     renderer,
