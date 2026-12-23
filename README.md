@@ -163,8 +163,14 @@ not shown. Directional focus and window movement can cross monitor edges;
 launchers target the active monitor.
 
 The default `false` retains the single-output DRM selection path and ignores
-output positions. Live hotplug, mirroring, fractional scale and multiple GPUs
-are not yet supported.
+output positions. With multi-monitor enabled, same-GPU DRM connector events
+rebuild scanout only when the topology changes. A brief black transition is
+expected. Disconnected outputs' tabs migrate to a remaining monitor; when all
+displays are disconnected the session retains its last logical layout until
+a usable connector returns. Reconnecting creates a new output workspace;
+migrated tabs stay where they were moved. An active session lock is preserved
+across topology changes. Mirroring, fractional scale and multiple GPUs are
+outside the scope.
 
 ### Session initialization
 

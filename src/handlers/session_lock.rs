@@ -42,7 +42,10 @@ pub(crate) struct LockFrame {
     owner: ExtSessionLockV1,
     output: Output,
     generation: u64,
-    pub(crate) surface: Option<WlSurface>,
+    // The lock client can need a frame callback before it can commit a
+    // buffer matching a new configure. A callback does not prove visibility.
+    pub(crate) callback_surface: Option<WlSurface>,
+    surface: Option<WlSurface>,
 }
 
 struct ActiveLock {
@@ -256,19 +259,28 @@ impl ViWm {
             owner: lock.resource.clone(),
             output: output.clone(),
             generation: entry.generation,
+            callback_surface: None,
             surface: None,
         };
         // Start with an opaque frame even if the client already committed a
         // surface. On client loss keep drawing black and never restore apps.
-        let Some(surface) = entry.surface.as_ref().filter(|s| {
-            lock.confirmation.is_none()
-                && lock.resource.is_alive()
-                && s.alive()
-                && s.current_state().size == Some((size.w as u32, size.h as u32).into())
-        }) else {
+        let Some(surface) = entry
+            .surface
+            .as_ref()
+            .filter(|surface| lock.resource.is_alive() && surface.alive())
+        else {
             return (Some(frame), vec![]);
         };
         let root = surface.wl_surface();
+        frame.callback_surface = Some(root.clone());
+        // Swaylock and other frame-paced clients may wait for their previous
+        // frame callback before redrawing to match a resize. Keep the old
+        // buffer hidden, but allow that callback even on protected black.
+        if lock.confirmation.is_some()
+            || surface.current_state().size != Some((size.w as u32, size.h as u32).into())
+        {
+            return (Some(frame), vec![]);
+        }
         let elements =
             render_elements_from_surface_tree(renderer, root, (0, 0), 1.0, 1.0, Kind::Unspecified);
         frame.surface = (!elements.is_empty()).then(|| root.clone());

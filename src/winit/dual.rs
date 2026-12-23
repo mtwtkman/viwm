@@ -16,7 +16,7 @@ use smithay::{
     },
     desktop::{space::SpaceRenderElements, Window},
     output::{Mode, Output, PhysicalProperties, Subpixel},
-    reexports::calloop::EventLoop,
+    reexports::{calloop::EventLoop, wayland_server::backend::GlobalId},
     utils::{Logical, Point, Rectangle, Transform},
 };
 
@@ -43,7 +43,13 @@ fn place<T: Element>(element: T, bounds: Rectangle<i32, Logical>) -> Option<Plac
     })
 }
 
-fn new_output(state: &mut ViWm, name: &str) -> Output {
+struct FixtureOutput {
+    output: Output,
+    global: GlobalId,
+    toolbar: Toolbar,
+}
+
+fn new_output(state: &mut ViWm, name: &str) -> FixtureOutput {
     let output = Output::new(
         name.into(),
         PhysicalProperties {
@@ -53,8 +59,12 @@ fn new_output(state: &mut ViWm, name: &str) -> Output {
             model: "nested dual output".into(),
         },
     );
-    output.create_global::<ViWm>(&state.display_handle);
-    output
+    let global = output.create_global::<ViWm>(&state.display_handle);
+    FixtureOutput {
+        output,
+        global,
+        toolbar: Toolbar::default(),
+    }
 }
 
 fn configure(state: &mut ViWm, output: &Output, width: i32, height: i32, x: i32) {
@@ -65,8 +75,8 @@ fn configure(state: &mut ViWm, output: &Output, width: i32, height: i32, x: i32)
     let loc: Point<i32, Logical> = (x, 0).into();
     output.change_current_state(Some(mode), Some(Transform::Normal), None, Some(loc));
     output.set_preferred(mode);
-    state.resize_lock_surface(output, mode.size.to_logical(1));
     state.register_output(output, loc);
+    state.resize_lock_surface(output, mode.size.to_logical(1));
     state.retile_output(output);
     state.arrange_launcher(output);
 }
@@ -77,14 +87,22 @@ pub(super) fn init(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (mut backend, winit) = winit::init()?;
     let size = backend.window_size();
-    let outputs = [
+    let mut outputs = vec![
         new_output(state, "test-left"),
         new_output(state, "test-right"),
     ];
-    configure(state, &outputs[0], size.w / 2, size.h, 0);
-    configure(state, &outputs[1], size.w - size.w / 2, size.h, size.w / 2);
+    configure(state, &outputs[0].output, size.w / 2, size.h, 0);
+    configure(
+        state,
+        &outputs[1].output,
+        size.w - size.w / 2,
+        size.h,
+        size.w / 2,
+    );
+    // Test-only fixture: shrinking the host window simulates removing the
+    // right display; growing it simulates a new Wayland output global.
+    let hotplug = std::env::var_os("VIWM_TEST_OUTPUT_HOTPLUG").is_some();
     let mut damage = OutputDamageTracker::new(size, 1.0, Transform::Flipped180);
-    let mut toolbars = [Toolbar::default(), Toolbar::default()];
     let mut cursor = CursorRenderer::default();
     backend.window().set_cursor_visible(false);
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
@@ -94,12 +112,38 @@ pub(super) fn init(
         .insert_source(winit, move |event, _, state| {
             match event {
                 WinitEvent::Resized { size, .. } if size.w > 1 && size.h > 0 => {
-                    // Retire old presentation generations before either output
-                    // can report a new protected frame.
-                    state.resize_lock_surface(&outputs[0], (size.w / 2, size.h).into());
-                    state.resize_lock_surface(&outputs[1], (size.w - size.w / 2, size.h).into());
-                    configure(state, &outputs[0], size.w / 2, size.h, 0);
-                    configure(state, &outputs[1], size.w - size.w / 2, size.h, size.w / 2);
+                    // A removed output has no pixels in the new host
+                    // framebuffer. Invalidate old presentation proof before
+                    // retiring its global, just as native scanout replacement.
+                    state.invalidate_lock_scanout();
+                    if hotplug && size.w < 900 && outputs.len() == 2 {
+                        let removed = outputs.pop().unwrap();
+                        state.retire_output(&removed.output, &outputs[0].output);
+                        state.display_handle.remove_global::<ViWm>(removed.global);
+                    } else if hotplug && size.w >= 900 && outputs.len() == 1 {
+                        outputs.push(new_output(state, "test-right"));
+                    }
+                    let left_width = if outputs.len() == 1 {
+                        size.w
+                    } else {
+                        size.w / 2
+                    };
+                    configure(state, &outputs[0].output, left_width, size.h, 0);
+                    if let Some(right) = outputs.get(1) {
+                        configure(
+                            state,
+                            &right.output,
+                            size.w - left_width,
+                            size.h,
+                            left_width,
+                        );
+                    }
+                    state.refresh_pointer(
+                        smithay::utils::Clock::<smithay::utils::Monotonic>::new()
+                            .now()
+                            .as_millis(),
+                    );
+                    state.sync_cursor_output();
                     damage = OutputDamageTracker::new(size, 1.0, Transform::Flipped180);
                 }
                 WinitEvent::Input(event) => state.process_input_event(event),
@@ -111,7 +155,9 @@ pub(super) fn init(
                     {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
                         let mut elements = Vec::<FixtureElement>::new();
-                        for (output, toolbar) in outputs.iter().zip(toolbars.iter_mut()) {
+                        for fixture in &mut outputs {
+                            let output = &fixture.output;
+                            let toolbar = &mut fixture.toolbar;
                             let bounds = state.space.output_geometry(output).unwrap();
                             if state.desktop_hidden {
                                 let (frame, lock_elements) =
@@ -174,7 +220,7 @@ pub(super) fn init(
                     backend.submit(Some(&[Rectangle::from_size(size)])).unwrap();
                     // One successful nested submission contains both outputs.
                     for (output, frame) in lock_frames {
-                        if let Some(surface) = &frame.surface {
+                        if let Some(surface) = &frame.callback_surface {
                             smithay::desktop::utils::send_frames_surface_tree(
                                 surface,
                                 &output,
@@ -186,7 +232,8 @@ pub(super) fn init(
                         state.lock_frame_presented(frame);
                     }
                     if !state.desktop_hidden {
-                        for output in &outputs {
+                        for fixture in &outputs {
+                            let output = &fixture.output;
                             state.launcher_frame(output);
                             state.cursor_frame(output);
                             state.space.elements_for_output(output).for_each(|window| {
