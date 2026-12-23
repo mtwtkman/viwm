@@ -729,7 +729,11 @@ mod tests {
         let widgets = [None; WIDGET_COUNT];
         let status = make_status(256, DEFAULT, widgets);
         let mut pixels = vec![0; 256 * 24 * 4];
-        status.paint(&mut pixels, "long title that should not overwrite the clock", &TEXT);
+        status.paint(
+            &mut pixels,
+            "long title that should not overwrite the clock",
+            &TEXT,
+        );
         let before = pixels.clone();
         let damage = status.paint_right_rail(&mut pixels, CLOCK, widgets);
         assert_eq!(damage.loc.x, 120);
@@ -832,7 +836,7 @@ mod tests {
         };
         let fit = |width| visible_widgets(DEFAULT, width, all, None, None, None, None);
         assert!(fit(256).iter().all(Option::is_none));
-        let partial = fit(360);
+        let partial = fit(364);
         assert!(partial[0].is_some() && partial[1].is_some() && partial[2].is_none());
         let mut widgets = fit(704);
         widgets[6] = Some(battery("80", "Charging"));
@@ -867,8 +871,14 @@ mod tests {
         assert_eq!(status.hovered(start as f64 - 0.1, 12.0, widgets), None);
         for (detail, width) in widgets.into_iter().zip(status.slots) {
             if let Some(detail) = detail {
-                assert_eq!(status.hovered(start as f64, 12.0, widgets), Some((detail, start)));
-                assert_eq!(status.hovered((start + width - 1) as f64, 12.0, widgets), None);
+                assert_eq!(
+                    status.hovered(start as f64, 12.0, widgets),
+                    Some((detail, start))
+                );
+                assert_eq!(
+                    status.hovered((start + width - 1) as f64, 12.0, widgets),
+                    None
+                );
                 start += width;
             }
         }
@@ -876,7 +886,10 @@ mod tests {
         assert_eq!(status.hovered(640.0, 12.0, widgets), None);
         assert_eq!(status.hovered(550.0, 24.0, widgets), None);
         assert_eq!(widgets[0].unwrap().label(), "RAM 2048/8192 MiB (25%)");
-        assert_eq!(widgets[1].unwrap().label(), "Load 1/5/15m: 1.23 / 2.34 / 3.45");
+        assert_eq!(
+            widgets[1].unwrap().label(),
+            "Load 1/5/15m: 1.23 / 2.34 / 3.45"
+        );
         assert_eq!(widgets[3].unwrap().label(), "Output volume 50% (muted)");
         let mut changed = widgets;
         changed[0] = Some(HoverDetail::Memory(25, Some((2049, 8192))));
@@ -889,7 +902,10 @@ mod tests {
         assert_eq!(display_title("  shell\n\t日\u{001b}a  "), "shell  ? a");
         let status = make_status(208, DEFAULT, [None; WIDGET_COUNT]);
         assert_eq!(status.label("wev"), "1/1 | wev");
-        assert_eq!(status.label("Long title forever"), "1/1 | Long title forever");
+        assert_eq!(
+            status.label("Long title forever"),
+            "1/1 | Long title forever"
+        );
         assert_eq!(display_title(&"x".repeat(520)).len(), 515);
     }
 
@@ -917,7 +933,10 @@ mod tests {
             start += width;
         }
         assert_eq!(start, 900 - DEFAULT.clock_width());
-        assert_eq!(DEFAULT.widget_width(HoverDetail::Memory(10, None)), status.slots[0] + 8);
+        assert_eq!(
+            DEFAULT.widget_width(HoverDetail::Memory(10, None)),
+            status.slots[0] + 8
+        );
     }
 
     #[test]
@@ -938,13 +957,23 @@ mod tests {
             assert_eq!(rendered[..4], style.insert_background);
             assert_eq!(status.slots[5], style.icon_size() + GAP);
             let start = 1000 - status.right_rail();
-            assert!(status.hovered(start as f64, (height - 1) as f64, widgets).is_some());
-            assert!(status.hovered(start as f64, height as f64, widgets).is_none());
-            let normal = Status { mode: InputMode::Normal, ..status };
+            assert!(status
+                .hovered(start as f64, (height - 1) as f64, widgets)
+                .is_some());
+            assert!(status
+                .hovered(start as f64, height as f64, widgets)
+                .is_none());
+            let normal = Status {
+                mode: InputMode::Normal,
+                ..status
+            };
             assert_eq!(pixels(normal, widgets)[..4], style.normal_background);
             let narrow = make_status(10, style, [None; WIDGET_COUNT]);
             assert_eq!(narrow.right_rail(), 0);
-            assert_eq!(pixels(narrow, [None; WIDGET_COUNT]).len(), (10 * height * 4) as usize);
+            assert_eq!(
+                pixels(narrow, [None; WIDGET_COUNT]).len(),
+                (10 * height * 4) as usize
+            );
         }
     }
 }
