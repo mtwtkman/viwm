@@ -121,6 +121,11 @@ pub(crate) fn launch_fuzzel(state: &mut ViWm, placement: Option<LaunchPlacement>
         return;
     }
     let mut command = wayland_command(state, "fuzzel");
+    if state.space.outputs().count() > 1 {
+        if let Some(output) = state.active_output() {
+            command.arg(format!("--output={}", output.name()));
+        }
+    }
     match state.prepare_launch_route(placement.unwrap_or(LaunchPlacement::Auto)) {
         Ok(socket) => {
             command.env("WAYLAND_DISPLAY", socket);

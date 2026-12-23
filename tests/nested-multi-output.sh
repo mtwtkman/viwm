@@ -9,7 +9,33 @@ export LIBGL_ALWAYS_SOFTWARE=1 VIWM_TEST_DUAL_OUTPUT=1 VIWM_TEST_SESSION_LOCK=1
 export XDG_RUNTIME_DIR
 XDG_RUNTIME_DIR=$(mktemp -d)
 export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config" XDG_CACHE_HOME="$XDG_RUNTIME_DIR/cache"
+export XDG_DATA_HOME="$XDG_RUNTIME_DIR/data" XDG_DATA_DIRS="$XDG_RUNTIME_DIR/system"
 d=$XDG_RUNTIME_DIR
+mkdir -p "$XDG_DATA_HOME/applications" "$XDG_DATA_DIRS" "$d/bin"
+export REAL_FUZZEL
+REAL_FUZZEL=$(command -v fuzzel)
+cat >"$d/bin/fuzzel" <<'FUZZEL'
+#!/bin/sh
+printf '%s\n' "$$" > "$XDG_RUNTIME_DIR/fuzzel.pid"
+printf '%s\n' "$@" > "$XDG_RUNTIME_DIR/fuzzel.args"
+export WAYLAND_DEBUG=client
+exec "$REAL_FUZZEL" "$@" 2>"$XDG_RUNTIME_DIR/fuzzel.log"
+FUZZEL
+cat >"$d/delayed" <<'DELAYED'
+#!/bin/sh
+printf '%s\n' "$$" > "$XDG_RUNTIME_DIR/delayed.pid"
+printf '%s\n' "$WAYLAND_DISPLAY" > "$XDG_RUNTIME_DIR/delayed.socket"
+while [ ! -e "$XDG_RUNTIME_DIR/allow-launch" ]; do sleep .02; done
+exec stdbuf -oL wev > "$XDG_RUNTIME_DIR/delayed.log" 2>&1
+DELAYED
+chmod +x "$d/bin/fuzzel" "$d/delayed"
+cat >"$XDG_DATA_HOME/applications/viwm-delayed.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Delayed Origin Fixture
+Exec=$d/delayed
+DESKTOP
+export PATH="$d/bin:$PATH"
 pid= right= locker=
 cleanup() {
     local result=$?
@@ -17,7 +43,9 @@ cleanup() {
         [[ -z $child ]] || kill "$child" 2>/dev/null || :
         [[ -z $child ]] || wait "$child" 2>/dev/null || :
     done
-    if [[ -r $d/client.pid ]]; then kill "$(cat "$d/client.pid")" 2>/dev/null || :; fi
+    for file in "$d/client.pid" "$d/delayed.pid" "$d/fuzzel.pid"; do
+        if [[ -r $file ]]; then kill "$(cat "$file")" 2>/dev/null || :; fi
+    done
     if (( result != 0 )); then tail -n 100 "$d/"*.log >&2 || :; fi
     rm -rf -- "$d"
 }
@@ -91,6 +119,50 @@ wait_for grep -Eq "$enter_pattern" "$rightlog"
 wait_for full_tile "$rightlog" "$((host_width - half))"
 printf 'Closing a background window on another output preserves keyboard focus.\n'
 
+# A fuzzel route captures the originating monitor even if the application
+# connects after the user has selected another monitor.
+before=$(grep -Ec "$enter_pattern" "$rightlog")
+xdotool key Alt_L+space
+wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$d/fuzzel.log"
+grep -Fxq -- '--output=test-right' "$d/fuzzel.args"
+xdotool type delayed
+xdotool key Return
+wait_for test -s "$d/delayed.socket"
+grep -Eq '^viwm-launch-' "$d/delayed.socket"
+fuzzel_closed() { ! kill -0 "$(cat "$d/fuzzel.pid")" 2>/dev/null; }
+wait_for fuzzel_closed
+right_refocused() { [[ $(grep -Ec "$enter_pattern" "$rightlog" || :) -gt $before ]]; }
+wait_for right_refocused
+xdotool key Super_L+w h f
+wait_for grep -Fq "utf8: 'f'" "$left"
+touch "$d/allow-launch"
+split_current() {
+    local geometry w h
+    [[ -s $1 ]] || return 1
+    geometry=$(sed -nE 's/.*xdg_toplevel[^]]*\] configure: width: ([0-9]+); height: ([0-9]+)$/\1 \2/p' "$1" | tail -n1)
+    read -r w h <<<"$geometry"
+    [[ -n $w && -n $h ]] && (( w > 0 && h > 0 && w <= $2 && h <= height && (w < $2 || h < height) ))
+}
+wait_for split_current "$rightlog" "$((host_width - half))"
+wait_for split_current "$d/delayed.log" "$((host_width - half))"
+xdotool key g
+wait_for grep -Fq "utf8: 'g'" "$left"
+if grep -Eq "$enter_pattern" "$d/delayed.log"; then
+    echo 'A slow background fuzzel launch stole keyboard focus.' >&2
+    exit 1
+fi
+kill "$(cat "$d/delayed.pid")"
+current_full() {
+    local geometry
+    [[ -s $1 ]] || return 1
+    geometry=$(sed -nE 's/.*xdg_toplevel[^]]*\] configure: width: ([0-9]+); height: ([0-9]+)$/\1 \2/p' "$1" | tail -n1)
+    [[ $geometry == "$2 $height" ]]
+}
+wait_for current_full "$rightlog" "$((host_width - half))"
+xdotool key Super_L+w l r
+wait_for grep -Fq "utf8: 'r'" "$rightlog"
+printf 'Delayed real fuzzel launch stayed on its originating output without stealing focus.\n'
+
 # Creating an empty tab on right must not unmap or resize the left app.
 xdotool key Super_L+Escape t
 xdotool key Super_L+w h i c
@@ -104,6 +176,7 @@ xdotool key Super_L+Escape Shift+h i e
 wait_for grep -Fq "utf8: 'e'" "$rightlog"
 split_tile() {
     local geometry w h
+    [[ -s $1 ]] || return 1
     geometry=$(sed -nE 's/.*xdg_toplevel[^]]*\] configure: width: ([0-9]+); height: ([0-9]+)$/\1 \2/p' "$1" | tail -n1)
     read -r w h <<<"$geometry"
     [[ -n $w && -n $h ]] && (( w > 0 && h > 0 && w <= half && h <= height && (w < half || h < height) ))
