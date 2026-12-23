@@ -2,19 +2,16 @@
 
 Track implementation in issue #2 until native MVP; use separate issues for later milestones as needed. CI green is required for each increment. Hardware validation is separate.
 
-- [x] Nested compositor smoke test (maintainer report).
 - [x] Native dependencies, seat discovery, DRM access.
 - [x] KMS resource inspection (merged; hardware validation pending).
 - [x] Select connected output, compatible CRTC and preferred mode (merged; hardware validation pending).
 - [x] Initialize DRM device with atomic/legacy KMS fallback (merged; hardware validation pending).
 - [x] Initialize GBM/EGL/GLES (merged; hardware validation pending).
 - [x] Initialize DRM surface and scanout buffer (merged; hardware validation pending).
-- [x] Implement native test-frame presentation (merged; hardware validation pending).
-- [x] X121e: verify the blue test frame, native foot display, text input and TTY return via `exit` and F12 (maintainer report).
-- [x] Build a downloadable x86-64 glibc smoke binary; verify loading on Void in CI.
+- [x] Publish a downloadable x86-64 glibc release binary.
 - [x] X121e: verify native pointer input and Ctrl+Alt+Fn TTY switching (maintainer report).
 - [ ] Investigate Smithay's atomic KMS restore warning on exit if it recurs.
-- [x] X121e: keep `--native` running past the smoke timeout, close and reopen foot, and verify the intentional exit (maintainer report).
+- [x] X121e: keep `--native` running, close and reopen foot, and verify the intentional exit (maintainer report).
 - [x] Single-output binary tiling: split focused tile, reflow on resize, and expand siblings on close (nested test).
 - [x] Normal/Insert switch and directional h/j/k/l focus (nested test).
 - [x] One-shot v/s split direction override (nested test).
@@ -48,7 +45,7 @@ Track implementation in issue #2 until native MVP; use separate issues for later
   - While pending or locked, never draw regular windows, title text, or popups; route input and selection away from regular applications. If the locker disappears, remain opaque and block application input.
   - Lock lifecycle and input isolation are covered by nested CI. Do not enable automatic suspend based on a timeout alone.
 - [x] X121e: standard native entry point exposes the same lock support without the former opt-in flag (maintainer report).
-- [x] Compare core-only idle CPU/PSS with river+kwm on X121e (maintainer samples on December 21 and 22; README records scope and limitations).
+- [x] Compare core-only idle CPU/PSS with river+kwm on X121e (maintainer samples on December 21 and 22; historical measurements).
 - [ ] Optional follow-up: repeated feature-equivalent whole-session comparison, including persistent helpers, and launcher latency.
 - [ ] Assess remaining compatibility scope separately; XWayland, multi-output and hotplug are not part of the validated single-output MVP.
 

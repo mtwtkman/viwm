@@ -4,16 +4,15 @@ use smithay::backend::{
         gbm::{GbmAllocator, GbmBufferFlags},
         Fourcc,
     },
-    drm::{DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmEvent, GbmBufferedSurface},
+    drm::{DrmDevice, DrmDeviceFd, DrmDeviceNotifier, GbmBufferedSurface},
     egl::{EGLContext, EGLDisplay},
-    renderer::{gles::GlesRenderer, Bind, Color32F, Frame, Renderer},
+    renderer::gles::GlesRenderer,
     session::{
         libseat::{LibSeatSession, LibSeatSessionNotifier},
         Session,
     },
     udev::UdevBackend,
 };
-use smithay::reexports::calloop::EventLoop;
 use smithay::reexports::{
     drm::{
         control::{connector, crtc, Device as ControlDevice, Mode, ModeTypeFlags},
@@ -22,23 +21,22 @@ use smithay::reexports::{
     gbm::Device as GbmDevice,
     rustix::fs::OFlags,
 };
-use smithay::utils::{DeviceFd, Rectangle, Transform};
+use smithay::utils::DeviceFd;
 use std::os::fd::{AsFd, BorrowedFd};
-use std::time::{Duration, Instant};
 
-struct ProbeDevice<'a>(BorrowedFd<'a>);
+struct OutputDevice<'a>(BorrowedFd<'a>);
 
-impl AsFd for ProbeDevice<'_> {
+impl AsFd for OutputDevice<'_> {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.0
     }
 }
 
-impl Device for ProbeDevice<'_> {}
-impl ControlDevice for ProbeDevice<'_> {}
+impl Device for OutputDevice<'_> {}
+impl ControlDevice for OutputDevice<'_> {}
 
 fn select_output(
-    device: &ProbeDevice<'_>,
+    device: &OutputDevice<'_>,
 ) -> std::io::Result<Option<(connector::Handle, crtc::Handle, Mode)>> {
     let resources = device.resource_handles()?;
     println!("  CRTCs: {:?}", resources.crtcs());
@@ -92,7 +90,6 @@ struct NativeDevice {
     buffered: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, FrameId>,
     renderer: GlesRenderer,
     drm: DrmDevice,
-    connector: connector::Handle,
     crtc: crtc::Handle,
     mode: Mode,
 }
@@ -138,7 +135,8 @@ impl NativeDevice {
                 OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
             )?);
             let device = fd.fd.as_ref().unwrap();
-            let Some((connector, crtc, mode)) = select_output(&ProbeDevice(device.as_fd()))? else {
+            let Some((connector, crtc, mode)) = select_output(&OutputDevice(device.as_fd()))?
+            else {
                 continue;
             };
             let drm_fd = DrmDeviceFd::new(DeviceFd::from(device.try_clone()?));
@@ -167,7 +165,6 @@ impl NativeDevice {
                     buffered,
                     renderer,
                     drm,
-                    connector,
                     crtc,
                     mode,
                 },
@@ -192,56 +189,9 @@ impl NativeDevice {
     }
 }
 
-pub fn probe() -> RunResult {
-    let (session, _notifier) = LibSeatSession::new()?;
-    let (_fd, mut device, drm_notifier) = NativeDevice::open(&session)?;
-    let (mut buffer, _) = device.next_buffer()?;
-    let size = device.size().into();
-    let sync = {
-        let mut target = device.renderer.bind(&mut buffer)?;
-        let mut frame = device
-            .renderer
-            .render(&mut target, size, Transform::Normal)?;
-        frame.clear(
-            Color32F::new(0.1, 0.3, 0.6, 1.0),
-            &[Rectangle::from_size(size)],
-        )?;
-        frame.finish()?
-    };
-
-    let crtc = device.crtc;
-    let mut event_loop = EventLoop::<Option<RunResult>>::try_new()?;
-    event_loop
-        .handle()
-        .insert_source(drm_notifier, move |event, _, state| match event {
-            DrmEvent::VBlank(handle) if handle == crtc => *state = Some(Ok(())),
-            DrmEvent::Error(err) => *state = Some(Err(err.into())),
-            _ => {}
-        })
-        .map_err(|err| std::io::Error::other(err.to_string()))?;
-    let frame_id = FrameId(1);
-    device.buffered.queue_buffer(Some(sync), None, frame_id)?;
-    let mut submitted = None;
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while submitted.is_none() && Instant::now() < deadline {
-        event_loop.dispatch(
-            deadline.saturating_duration_since(Instant::now()),
-            &mut submitted,
-        )?;
-    }
-    submitted.ok_or_else(flip_timeout)??;
-    confirm_presented(frame_id, device.buffered.frame_submitted()?)?;
-    println!("  Test frame presented");
-    println!(
-        "Selected output: {:?}, CRTC: {crtc:?}, mode: {:?}",
-        device.connector, device.mode
-    );
-    Ok(())
-}
-
 fn flip_timeout() -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::TimedOut, "No page-flip event received")
 }
 
-mod smoke;
-pub(crate) use smoke::run_native;
+mod session;
+pub(crate) use session::run_native;
