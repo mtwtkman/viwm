@@ -47,7 +47,7 @@ impl Appearance {
     }
 
     fn clock_width(self) -> i32 {
-        16 * self.font_size + PAD
+        16 * self.cell_width + PAD
     }
 
     fn clock_min_width(self) -> i32 {
@@ -61,14 +61,14 @@ impl Appearance {
             + if characters == 0 {
                 0
             } else {
-                GAP + characters * self.font_size
+                GAP + characters * self.cell_width
             }
     }
 }
 
 pub(crate) fn resource_fits(width: i32, output_height: i32) -> bool {
     let style = appearance::current();
-    width >= style.clock_min_width() + style.icon_size() + 2 * GAP + 2 * style.font_size
+    width >= style.clock_min_width() + style.icon_size() + 2 * GAP + 2 * style.cell_width
         && height(output_height) > 0
 }
 
@@ -286,9 +286,28 @@ smithay::backend::renderer::element::render_elements! {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ToolbarMode {
+    Insert,
+    Normal,
+    Command,
+}
+
+impl ToolbarMode {
+    fn current(input: InputMode, command: Option<&str>) -> Self {
+        if command.is_some() {
+            return Self::Command;
+        }
+        match input {
+            InputMode::Insert => Self::Insert,
+            InputMode::Normal => Self::Normal,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Status {
     width: i32,
-    mode: InputMode,
+    mode: ToolbarMode,
     active_tab: usize,
     tabs: usize,
     style: Appearance,
@@ -326,7 +345,7 @@ impl Status {
         let rail = self.right_rail();
         let right_reserve = if rail == 0 { 0 } else { rail + PAD };
         let columns = self.width.saturating_sub(PAD + right_reserve).max(0) as usize
-            / self.style.font_size as usize;
+            / self.style.cell_width as usize;
         let room = columns.saturating_sub(label.len() + 3);
         if !title.is_empty() && room > 0 {
             label.push_str(" | ");
@@ -342,8 +361,9 @@ impl Status {
 
     fn background(self) -> [u8; 4] {
         match self.mode {
-            InputMode::Insert => self.style.insert_background,
-            InputMode::Normal => self.style.normal_background,
+            ToolbarMode::Insert => self.style.insert_background,
+            ToolbarMode::Normal => self.style.normal_background,
+            ToolbarMode::Command => self.style.command_background,
         }
     }
 
@@ -421,6 +441,10 @@ impl Status {
 
     fn paint_text_color(self, pixels: &mut [u8], start: usize, text: &str, color: &[u8; 4]) {
         let width = self.width as usize;
+        if let Some(font) = crate::toolbar_font::current() {
+            font.paint(pixels, width, start, text, color);
+            return;
+        }
         let size = self.style.font_size as usize;
         let y0 = (self.style.height as usize - size) / 2;
         for (column, c) in text.chars().enumerate() {
@@ -517,9 +541,10 @@ impl Toolbar {
             state.battery,
         );
         let widgets_changed = widget_display_changed(widgets, self.widgets);
+        let command = state.modal_sequence.command();
         let status = Status {
             width,
-            mode: state.input_mode,
+            mode: ToolbarMode::current(state.input_mode, command),
             active_tab: state.active_tab,
             tabs: state.tabs.len(),
             style,
@@ -530,7 +555,6 @@ impl Toolbar {
             .seat
             .get_pointer()
             .map(|pointer| pointer.current_location());
-        let command = state.modal_sequence.command();
         // Commands and errors always take precedence over contextual help.
         let hover_detail = if command.is_none() && state.command_error.is_none() {
             pointer.and_then(|position| status.hovered(position.x, position.y, widgets))
@@ -610,7 +634,7 @@ impl Toolbar {
                 .is_some_and(|popup| popup.detail == detail && popup.output_width == width)
             {
                 let label = detail.label();
-                let popup_width = (2 * PAD + label.len() as i32 * style.font_size).min(width);
+                let popup_width = (2 * PAD + label.len() as i32 * style.cell_width).min(width);
                 let area = Rectangle::from_size((popup_width, style.height).into());
                 let mut buffer = MemoryRenderBuffer::new(
                     Fourcc::Abgr8888,
@@ -668,7 +692,7 @@ mod tests {
     fn make_status(width: i32, style: Appearance, widgets: Widgets) -> Status {
         Status {
             width,
-            mode: InputMode::Insert,
+            mode: ToolbarMode::Insert,
             active_tab: 0,
             tabs: 1,
             style,
@@ -940,13 +964,32 @@ mod tests {
     }
 
     #[test]
+    fn command_has_its_own_mode_and_background_from_either_origin() {
+        for input in [InputMode::Insert, InputMode::Normal] {
+            assert_eq!(ToolbarMode::current(input, Some("")), ToolbarMode::Command);
+            assert_eq!(ToolbarMode::current(input, Some("q")), ToolbarMode::Command);
+            assert_ne!(ToolbarMode::current(input, None), ToolbarMode::Command);
+        }
+        let status = Status {
+            mode: ToolbarMode::Command,
+            ..make_status(400, DEFAULT, [None; WIDGET_COUNT])
+        };
+        assert_eq!(
+            pixels(status, [None; WIDGET_COUNT])[..4],
+            DEFAULT.command_background
+        );
+    }
+
+    #[test]
     fn custom_height_font_and_colors_keep_raster_and_hover_in_bounds() {
         for (height, font_size) in [(12, 8), (32, 12), (64, 32)] {
             let style = Appearance {
                 height,
                 font_size,
+                cell_width: font_size,
                 insert_background: [1, 2, 3, 255],
                 normal_background: [4, 5, 6, 255],
+                command_background: [7, 8, 9, 255],
             };
             let mut widgets = [None; WIDGET_COUNT];
             widgets[5] = Some(HoverDetail::Network(Network::Wifi));
@@ -964,7 +1007,7 @@ mod tests {
                 .hovered(start as f64, height as f64, widgets)
                 .is_none());
             let normal = Status {
-                mode: InputMode::Normal,
+                mode: ToolbarMode::Normal,
                 ..status
             };
             assert_eq!(pixels(normal, widgets)[..4], style.normal_background);

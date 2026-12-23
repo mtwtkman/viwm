@@ -11,22 +11,27 @@ use std::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Appearance {
     pub(crate) font_size: i32,
+    pub(crate) cell_width: i32,
     pub(crate) height: i32,
     pub(crate) insert_background: [u8; 4],
     pub(crate) normal_background: [u8; 4],
+    pub(crate) command_background: [u8; 4],
 }
 
 impl Appearance {
     pub(crate) const DEFAULT: Self = Self {
         font_size: 8,
+        cell_width: 8,
         height: 24,
         insert_background: [0x20, 0x2b, 0x43, 0xff],
         normal_background: [0x31, 0x45, 0x33, 0xff],
+        command_background: [0x4a, 0x37, 0x53, 0xff],
     };
 
-    fn parse(text: &str) -> io::Result<Self> {
+    fn parse(text: &str) -> io::Result<(Self, Option<String>)> {
         let mut value = Self::DEFAULT;
         let mut seen = 0u8;
+        let mut font = None;
         for (index, line) in text.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -57,6 +62,17 @@ impl Appearance {
                     value.normal_background = color(field).ok_or_else(invalid)?;
                     8
                 }
+                "command_background" => {
+                    value.command_background = color(field).ok_or_else(invalid)?;
+                    32
+                }
+                "font" => {
+                    if field.is_empty() || field.chars().any(char::is_control) {
+                        return Err(invalid());
+                    }
+                    font = (field != "builtin").then(|| field.to_owned());
+                    16
+                }
                 _ => return Err(invalid()),
             };
             if seen & bit != 0 {
@@ -73,7 +89,8 @@ impl Appearance {
                 "Appearance requires toolbar_height 12..64 and font_size 8..32 (at least 4px smaller than the height)",
             ));
         }
-        Ok(value)
+        value.cell_width = value.font_size;
+        Ok((value, font))
     }
 }
 
@@ -97,7 +114,7 @@ fn default_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
         .map(|path| path.join("viwm/config"))
 }
 
-fn read(path: &Path, required: bool) -> io::Result<Appearance> {
+fn read(path: &Path, required: bool) -> io::Result<(Appearance, Option<String>)> {
     const MAX_BYTES: u64 = 4096;
     let result = (|| {
         let file = match OpenOptions::new()
@@ -107,7 +124,7 @@ fn read(path: &Path, required: bool) -> io::Result<Appearance> {
         {
             Ok(file) => file,
             Err(error) if !required && error.kind() == io::ErrorKind::NotFound => {
-                return Ok(Appearance::DEFAULT);
+                return Ok((Appearance::DEFAULT, None));
             }
             Err(error) => return Err(error),
         };
@@ -138,7 +155,7 @@ fn read(path: &Path, required: bool) -> io::Result<Appearance> {
 static APPEARANCE: OnceLock<Appearance> = OnceLock::new();
 
 pub(crate) fn initialize(explicit: Option<&OsStr>) -> io::Result<()> {
-    let value = if let Some(path) = explicit {
+    let (mut value, font) = if let Some(path) = explicit {
         read(Path::new(path), true)?
     } else if let Some(path) = default_path(
         std::env::var_os("XDG_CONFIG_HOME").as_deref(),
@@ -146,8 +163,11 @@ pub(crate) fn initialize(explicit: Option<&OsStr>) -> io::Result<()> {
     ) {
         read(&path, false)?
     } else {
-        Appearance::DEFAULT
+        (Appearance::DEFAULT, None)
     };
+    if let Some(font) = font {
+        value.cell_width = crate::toolbar_font::initialize(&font, value.font_size, value.height)?;
+    }
     APPEARANCE
         .set(value)
         .map_err(|_| io::Error::other("Appearance already initialized"))?;
@@ -164,18 +184,21 @@ mod tests {
 
     #[test]
     fn partial_config_uses_defaults_and_parses_rgb_colors() {
-        let parsed = Appearance::parse(
-            "# comment\nfont_size = 12\ntoolbar_height=32\nnormal_background=#abcDEF\n",
+        let (parsed, font) = Appearance::parse(
+            "# comment\nfont_size = 12\ntoolbar_height=32\nnormal_background=#abcDEF\ncommand_background=#123456\n",
         )
         .unwrap();
         assert_eq!(parsed.font_size, 12);
+        assert_eq!(parsed.cell_width, 12);
+        assert!(font.is_none());
         assert_eq!(parsed.height, 32);
         assert_eq!(parsed.normal_background, [0xab, 0xcd, 0xef, 255]);
+        assert_eq!(parsed.command_background, [0x12, 0x34, 0x56, 255]);
         assert_eq!(
             parsed.insert_background,
             Appearance::DEFAULT.insert_background
         );
-        assert_eq!(Appearance::parse("").unwrap(), Appearance::DEFAULT);
+        assert_eq!(Appearance::parse("").unwrap(), (Appearance::DEFAULT, None));
     }
 
     #[test]
@@ -191,10 +214,21 @@ mod tests {
             "insert_background=#f00xyz",
             "insert_background=#日abc",
             "unknown=1",
+            "font=",
+            "font=builtin\nfont=DejaVu Sans Mono",
             "normal_background",
         ] {
             assert!(Appearance::parse(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn font_selector_supports_builtin_name_and_path() {
+        for name in ["Hack Nerd Font Mono", "/home/me/Fonts/Hack Regular.ttf"] {
+            let (_, font) = Appearance::parse(&format!("font={name}")).unwrap();
+            assert_eq!(font.as_deref(), Some(name));
+        }
+        assert_eq!(Appearance::parse("font=builtin").unwrap().1, None);
     }
 
     #[test]

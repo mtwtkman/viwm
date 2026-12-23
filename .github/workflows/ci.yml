@@ -32,7 +32,7 @@ jobs:
           fi
       - name: Install nested input test tools
         if: github.event_name == 'pull_request'
-        run: sudo apt-get install -y libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool wev foot fuzzel swayidle swaylock wayland-protocols python3-gi gir1.2-gtk-4.0
+        run: sudo apt-get install -y libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool wev foot fuzzel swayidle swaylock wayland-protocols python3-gi gir1.2-gtk-4.0 fontconfig fonts-dejavu-core
       - name: Check nested Wayland input
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
@@ -56,7 +56,7 @@ jobs:
           VIWM_TEST_PRIVACY_SHIELD=1 bash tests/nested-launcher.sh ./target/debug/viwm
       - name: Verify startup-only toolbar appearance
         if: github.event_name == 'pull_request'
-        timeout-minutes: 1
+        timeout-minutes: 2
         run: bash tests/nested-appearance.sh ./target/debug/viwm
       - run: cargo +stable test
       - name: Verify event-driven volume against an isolated PulseAudio server

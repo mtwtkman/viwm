@@ -477,7 +477,7 @@ xdotool key colon q BackSpace BackSpace
 wait_for toolbar_restored 314533 "$foot_bar"
 
 xdotool key q colon q Escape colon q x Return colon q
-wait_for toolbar_changed 314533 "$foot_bar"
+wait_for toolbar_changed 4A3753 "$foot_bar"
 kill -0 "$foot_pid"
 if grep -Eq 'xdg_toplevel[@#][0-9]+\.close\(' "$test_dir/foot.log"; then
     printf 'The window closed before the exact command was confirmed.\n' >&2
