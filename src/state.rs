@@ -226,6 +226,7 @@ impl ViWm {
     pub(crate) fn register_output(&mut self, output: &Output, location: Point<i32, Logical>) {
         self.workspace.bind_output(output);
         self.space.map_output(output, location);
+        self.sync_lock_outputs();
     }
 
     pub(crate) fn active_output(&self) -> Option<&Output> {
