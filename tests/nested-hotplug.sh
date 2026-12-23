@@ -92,15 +92,20 @@ printf 'Simulated output removal migrated active and hidden tabs; replug preserv
 # Real swaylock: unplug/replug while locked. The new output may initially
 # be black, but once swaylock attaches it must be protected too. Locker loss
 # must leave the entire newly configured framebuffer black.
-WAYLAND_DISPLAY=$(cat "$d/socket") swaylock --config /dev/null --color 224466 >"$d/lock.log" 2>&1 &
+WAYLAND_DEBUG=client WAYLAND_DISPLAY=$(cat "$d/socket") swaylock --config /dev/null --color 224466 >"$d/lock.log" 2>&1 &
 locker=$!
 wait_for python3 "$2/toolbar-pixels.py" "$host" pixel 10 100 224466
 wait_for python3 "$2/toolbar-pixels.py" "$host" pixel "$((half + 10))" 100 224466
-xdotool windowsize --sync "$host" 700 600
+# Keep the surviving monitor's native mode unchanged, as with a physical
+# cable disconnect. The earlier unlocked phase also exercised resizing.
+printf 'Both lock surfaces are visible; removing right output.\n'
+xdotool windowsize --sync "$host" "$half" "$height"
 wait_for python3 "$2/toolbar-pixels.py" "$host" pixel 10 100 224466
+printf 'Surviving monitor remained protected; re-adding right output.\n'
 xdotool windowsize --sync "$host" "$width" "$height"
 wait_for python3 "$2/toolbar-pixels.py" "$host" pixel 10 100 224466
 wait_for python3 "$2/toolbar-pixels.py" "$host" pixel "$((half + 10))" 100 224466
+printf 'Re-added monitor received its own lock surface.\n'
 kill "$locker"
 wait "$locker" || :
 locker=
