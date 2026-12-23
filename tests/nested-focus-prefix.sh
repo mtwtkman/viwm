@@ -94,6 +94,26 @@ xdotool key Super_L+Escape h i f
 wait_for grep -Fq "utf8: 'f'" "$right"
 printf 'Both Normal and Super+w focus wrap across the tab edge without moving tiles.\n'
 
+# Shift following the one-shot prefix is a tile move, not a mode change.
+# The next shifted letter must be ordinary application input.
+xdotool key Super_L+w Shift_L+h Shift_L+l
+wait_for grep -Fq "utf8: 'L'" "$right"
+xdotool mousemove --window "$host" 30 100 click 1
+xdotool key n
+wait_for grep -Fq "utf8: 'n'" "$right"
+# Return the currently focused window to its original tile.
+xdotool key Super_L+w Shift_L+l m
+wait_for grep -Fq "utf8: 'm'" "$right"
+host_width=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^WIDTH=//p')
+xdotool mousemove --window "$host" "$((host_width - 30))" 100 click 1
+xdotool key y
+wait_for grep -Fq "utf8: 'y'" "$right"
+if grep -Fq "utf8: 'H'" "$first" "$right"; then
+    echo 'The intercepted shifted move leaked to a client.' >&2
+    exit 1
+fi
+printf 'Super+w Shift+h/l swapped windows, retained Insert mode and consumed only that move.\n'
+
 # Resize the right tile in Normal, then restore the equal-width pair.
 tile_width() {
     sed -nE 's/.*xdg_toplevel[^]]*\] configure: width: ([0-9]+);.*/\1/p' "$1" | tail -n1

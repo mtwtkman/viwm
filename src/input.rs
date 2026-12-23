@@ -199,8 +199,13 @@ fn focus_prefix_action(
     }
     match modified.raw() {
         keysyms::KEY_equal => Some(KeyboardAction::Equalize),
-        _ if !shift => window_direction(raw).map(KeyboardAction::Focus),
-        _ => None,
+        _ => window_direction(raw).map(|direction| {
+            if shift {
+                KeyboardAction::Move(direction)
+            } else {
+                KeyboardAction::Focus(direction)
+            }
+        }),
     }
 }
 
@@ -1208,6 +1213,60 @@ mod tests {
             key(keysyms::KEY_h, true, true, 2),
             Some(KeyboardAction::Focus(Direction::Left))
         );
+    }
+
+    #[test]
+    fn window_prefix_moves_tiles_with_shift_and_is_one_shot() {
+        use super::{focus_prefix_action, Direction, KeyboardAction, FOCUS_PREFIX_MS};
+        for (raw, shifted, direction) in [
+            (keysyms::KEY_h, keysyms::KEY_H, Direction::Left),
+            (keysyms::KEY_j, keysyms::KEY_J, Direction::Down),
+            (keysyms::KEY_k, keysyms::KEY_K, Direction::Up),
+            (keysyms::KEY_l, keysyms::KEY_L, Direction::Right),
+        ] {
+            let mut started = None;
+            let mut key = |raw: u32, modified: u32, logo, plain, shift, time| {
+                focus_prefix_action(
+                    &mut started,
+                    raw.into(),
+                    modified.into(),
+                    logo,
+                    plain,
+                    shift,
+                    time,
+                )
+            };
+            assert_eq!(key(raw, shifted, false, true, true, 0), None);
+            assert_eq!(
+                key(keysyms::KEY_w, keysyms::KEY_w, true, true, false, 1),
+                Some(KeyboardAction::Swallow)
+            );
+            // Pressing Shift after releasing Super+w must not consume the chord.
+            assert_eq!(
+                key(
+                    keysyms::KEY_Shift_L,
+                    keysyms::KEY_Shift_L,
+                    false,
+                    true,
+                    true,
+                    2
+                ),
+                None
+            );
+            assert_eq!(
+                key(raw, shifted, false, true, true, 3),
+                Some(KeyboardAction::Move(direction))
+            );
+            assert_eq!(key(raw, shifted, false, true, true, 4), None);
+            key(keysyms::KEY_w, keysyms::KEY_w, true, true, false, 5);
+            assert_eq!(
+                key(raw, shifted, false, true, true, 5 + FOCUS_PREFIX_MS),
+                None
+            );
+            key(keysyms::KEY_w, keysyms::KEY_w, true, true, false, 1600);
+            assert_eq!(key(raw, shifted, false, false, true, 1601), None);
+            assert_eq!(key(raw, shifted, false, true, true, 1602), None);
+        }
     }
 
     #[test]

@@ -116,14 +116,100 @@ pub(crate) fn run_ime(state: &mut ViWm, program: Option<&OsStr>) -> io::Result<(
     result.map(|_| ())
 }
 
+/// Parse an executable and argv without invoking a shell. Quotes and backslash
+/// protect argument boundaries; shell expansion, redirection and pipelines are
+/// intentionally not interpreted. This is also used to validate the config.
+pub(crate) fn parse_launcher_command(text: &str) -> io::Result<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut escaped = false;
+    let mut started = false;
+    let invalid = |message| io::Error::new(io::ErrorKind::InvalidInput, message);
+    for ch in text.chars() {
+        if ch == '\0' {
+            return Err(invalid("launcher contains a NUL character"));
+        }
+        if escaped {
+            word.push(ch);
+            escaped = false;
+        } else if ch == '\\' && quote != Some('\'') {
+            escaped = true;
+            started = true;
+        } else if let Some(delimiter) = quote {
+            if ch == delimiter {
+                quote = None;
+            } else {
+                word.push(ch);
+            }
+        } else if matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+            started = true;
+        } else if ch.is_whitespace() {
+            if started {
+                words.push(std::mem::take(&mut word));
+                started = false;
+            }
+        } else {
+            word.push(ch);
+            started = true;
+        }
+    }
+    if escaped || quote.is_some() {
+        return Err(invalid("unterminated launcher quote or escape"));
+    }
+    if started {
+        words.push(word);
+    }
+    if words.first().is_none_or(|program| program.is_empty()) {
+        return Err(invalid("launcher executable is empty"));
+    }
+    Ok(words)
+}
+
+fn launcher_output_arg(program: &str, args: &[String], output: &str) -> Option<String> {
+    // These launchers use distinct names for their documented monitor option.
+    // Never guess switches for arbitrary executables or override an explicit
+    // user-supplied monitor. The launch route still chooses app placement.
+    let option = match std::path::Path::new(program).file_name()?.to_str()? {
+        "fuzzel" => "--output",
+        "wofi" => "--monitor",
+        _ => return None,
+    };
+    if args.iter().any(|arg| {
+        arg == "--"
+            || arg.starts_with("-o") && !arg.starts_with("--")
+            || arg == option
+            || arg
+                .strip_prefix(option)
+                .is_some_and(|suffix| suffix.starts_with('='))
+    }) {
+        return None;
+    }
+    Some(format!("{option}={output}"))
+}
+
 pub(crate) fn launch_fuzzel(state: &mut ViWm, placement: Option<LaunchPlacement>) {
     if state.desktop_hidden || state.fuzzel_watch.is_some() || state.launcher_focus.is_some() {
         return;
     }
-    let mut command = wayland_command(state, "fuzzel");
+    let words = match parse_launcher_command(crate::appearance::launcher_command()) {
+        Ok(words) => words,
+        Err(error) => {
+            state.command_error = Some("Invalid launcher command");
+            eprintln!("Invalid launcher command: {error}");
+            return;
+        }
+    };
+    let (program, args) = words.split_first().expect("validated launcher command");
+    let default = program == "fuzzel" && args.is_empty();
+    let mut command = wayland_command(state, program);
+    command.args(args);
     if state.space.outputs().count() > 1 {
         if let Some(output) = state.active_output() {
-            command.arg(format!("--output={}", output.name()));
+            if let Some(arg) = launcher_output_arg(program, args, &output.name()) {
+                command.arg(arg);
+            }
         }
     }
     match state.prepare_launch_route(placement.unwrap_or(LaunchPlacement::Auto)) {
@@ -140,19 +226,24 @@ pub(crate) fn launch_fuzzel(state: &mut ViWm, placement: Option<LaunchPlacement>
         state.fuzzel_watch = None;
         state.finish_launch_route(result.as_ref().is_ok_and(|status| status.success()));
         if let Err(error) = result {
-            eprintln!("Could not reap fuzzel: {error}");
+            eprintln!("Could not reap launcher: {error}");
         }
     });
     match result {
         Ok(token) => state.fuzzel_watch = Some(token),
         Err(error) => {
             state.finish_launch_route(false);
-            state.command_error = Some(if error.kind() == io::ErrorKind::NotFound {
-                "fuzzel not found"
-            } else {
-                "Could not start fuzzel"
+            state.command_error = Some(match (default, error.kind()) {
+                (true, io::ErrorKind::NotFound) => "fuzzel not found",
+                (true, _) => "Could not start fuzzel",
+                (false, io::ErrorKind::NotFound) => "Launcher not found",
+                (false, _) => "Could not start launcher",
             });
-            eprintln!("Could not start fuzzel from PATH: {error}");
+            if default {
+                eprintln!("Could not start fuzzel from PATH: {error}");
+            } else {
+                eprintln!("Could not start launcher {program:?}: {error}");
+            }
         }
     }
 }
@@ -219,6 +310,52 @@ fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launcher_command_preserves_arguments_without_shell_expansion() {
+        let parse = |text| parse_launcher_command(text).unwrap();
+        assert_eq!(parse("fuzzel"), ["fuzzel"]);
+        assert_eq!(parse("wofi --show drun"), ["wofi", "--show", "drun"]);
+        assert_eq!(
+            parse(
+                r#""/path with spaces/launcher" --prompt "Open an app" 'one\two' escaped\ space "" $HOME '*.desktop'"#
+            ),
+            [
+                "/path with spaces/launcher",
+                "--prompt",
+                "Open an app",
+                "one\\two",
+                "escaped space",
+                "",
+                "$HOME",
+                "*.desktop"
+            ]
+        );
+        for invalid in ["", "   ", "'' a", "'unclosed", "abc\\", "\0"] {
+            assert!(parse_launcher_command(invalid).is_err(), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn launcher_monitor_option_is_specific_to_known_apps_and_respects_explicit_options() {
+        let option = |program, args: &[&str]| {
+            launcher_output_arg(
+                program,
+                &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(),
+                "DP-1",
+            )
+        };
+        assert_eq!(option("fuzzel", &[]).as_deref(), Some("--output=DP-1"));
+        assert_eq!(
+            option("/usr/bin/wofi", &["--show", "drun"]).as_deref(),
+            Some("--monitor=DP-1")
+        );
+        assert_eq!(option("custom-launcher", &[]), None);
+        assert_eq!(option("fuzzel", &["--output=HDMI-1"]), None);
+        assert_eq!(option("wofi", &["--monitor", "HDMI-1"]), None);
+        assert_eq!(option("wofi", &["-oHDMI-1"]), None);
+        assert_eq!(option("wofi", &["--", "literal"]), None);
+    }
 
     #[test]
     fn default_init_follows_xdg_and_home_without_river_fallback() {

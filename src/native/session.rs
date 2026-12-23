@@ -1,6 +1,6 @@
 use super::{
     confirm_presented, flip_timeout,
-    topology::{FlipEvents, InlineList},
+    topology::{output_positions, FlipEvents, InlineList},
     FrameId, LibSeatSessionNotifier, NativeDevice, NativeOutput, RunResult, SeatFd,
 };
 use crate::{
@@ -223,10 +223,16 @@ impl Scanout {
 
         // With opt-in multi-monitor the DRM open first disables all old
         // connectors; register only outputs that obtained a usable scanout.
-        // Initial positions are contiguous left-to-right at native size.
+        // Only opt-in multi-output allocates placement data. Configured
+        // connectors use absolute logical coordinates; missing names are ignored.
+        let positions = multi_monitor.then(|| {
+            output_positions(
+                natives.iter().map(|native| (native.name(), native.size())),
+                crate::appearance::output_position,
+            )
+        });
         let mut outputs = InlineList::default();
-        let mut x = 0i32;
-        for native in natives.into_items() {
+        for (index, native) in natives.into_items().enumerate() {
             let name = native.name();
             let existing = registered
                 .iter()
@@ -255,7 +261,17 @@ impl Scanout {
                 size: native.size().into(),
                 refresh: (native.mode.vrefresh() * 1000) as i32,
             };
-            let location: Point<i32, Logical> = (x, 0).into();
+            let position = positions
+                .as_ref()
+                .map(|positions| positions[index])
+                .unwrap_or((0, 0));
+            let location: Point<i32, Logical> = position.into();
+            if multi_monitor {
+                println!(
+                    "Native output {name}: {}x{} at {},{}",
+                    mode.size.w, mode.size.h, location.x, location.y
+                );
+            }
             if output.current_mode() != Some(mode)
                 || state
                     .space
@@ -272,7 +288,6 @@ impl Scanout {
             }
             state.register_output(&output, location);
             state.resize_lock_surface(&output, mode.size.to_logical(1));
-            x += i32::from(native.mode.size().0);
             outputs.push(OutputScanout::new(native, output));
         }
         // Stable names preserve the Wayland objects and workspaces even
