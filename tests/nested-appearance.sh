@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 binary=$(realpath "${1:-target/debug/viwm}")
-xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp' bash -s -- "$binary" <<'INNER'
+# Multiple compositor processes reconnect to this server. Prevent an X server
+# reset between those connections from racing the next compositor's startup.
+xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp -noreset' bash -s -- "$binary" <<'INNER'
 set -euo pipefail
 unset WAYLAND_DISPLAY WAYLAND_SOCKET
 export XDG_RUNTIME_DIR XDG_CONFIG_HOME LIBGL_ALWAYS_SOFTWARE=1
