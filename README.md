@@ -121,16 +121,16 @@ insert_foreground = #EFF2F6
 normal_foreground = #EFF2F6
 command_foreground = #EFF2F6
 
-# Monitor badges (only shown with two or more outputs)
-monitor_background = #161D2C
-monitor_foreground = #EFF2F6
-active_monitor_background = #507A52
-active_monitor_foreground = #EFF2F6
+# Workspace badges (on each output)
+workspace_background = #161D2C
+workspace_foreground = #EFF2F6
+active_workspace_background = #507A52
+active_workspace_foreground = #EFF2F6
 ```
 
 Use an installed font family (requires `fc-match`) or an absolute TTF/OTF
 file path. Sizes are in pixels: 8–32 for the font, 12–64 for the toolbar,
-with at least four pixels of vertical padding. Colors use `#RRGGBB`.
+with at least four pixels of vertical padding. Status icons use the same font size. Colors use `#RRGGBB`.
 Restart viwm to apply changes.
 
 The launcher is an executable and optional arguments (quotes and backslash
@@ -160,10 +160,7 @@ to the right of configured ones at their native resolutions. Overlapping
 configured rectangles fall back to automatic positioning for the later output.
 No config reload is performed.
 
-Each monitor shows one globally numbered workspace, with its own tiling, fullscreen state and toolbar. Selecting an existing number focuses its owning monitor; a new number belongs to the current monitor. The toolbar shows the workspace number.
-The leftmost square badge shows its number (ordered by x, then y); the
-active monitor is highlighted. With only one usable output the badge is
-not shown. Directional focus and window movement can cross monitor edges;
+Each monitor shows one globally numbered workspace, with its own tiling, fullscreen state and toolbar. Selecting an existing number focuses its owning monitor; a new number belongs to the current monitor. Each toolbar lists the workspaces owned by that output in ascending number order and highlights its visible workspace. The old monitor color keys are accepted as aliases for the workspace color keys. Directional focus and window movement can cross monitor edges;
 launchers target the active monitor.
 
 With `multi_monitor = true`, viwm exposes version 2 of

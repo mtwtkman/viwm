@@ -70,7 +70,7 @@ wait_for title_hash >/dev/null
 baseline=$(title_hash)
 # At 40%, the volume slot is 20px icon + 3px gap + 24px text + 3px gap.
 # It precedes the 136px date/time. The popup is anchored at that slot.
-anchor=$((width - 136 - 50))
+anchor=$((width - 136 - 38))
 xdotool mousemove --window "$host" "$((anchor + 8))" 10
 wait_for python3 tests/toolbar-pixels.py "$host" pixel "$((anchor + 2))" 26 111827
 [[ $(title_hash) == "$baseline" ]]

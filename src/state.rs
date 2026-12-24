@@ -333,26 +333,6 @@ impl ViWm {
         self.workspaces.active.output()
     }
 
-    /// Stable screen number, ordered by absolute x then y. The active
-    /// workspace swaps storage on focus changes, so never use workspace order.
-    pub(crate) fn monitor_number(&self, output: &Output) -> Option<usize> {
-        if self.space.outputs().nth(1).is_none() {
-            return None;
-        }
-        let location = self.space.output_geometry(output)?.loc;
-        Some(
-            1 + self
-                .space
-                .outputs()
-                .filter(|other| {
-                    self.space.output_geometry(other).is_some_and(|bounds| {
-                        (bounds.loc.x, bounds.loc.y) < (location.x, location.y)
-                    })
-                })
-                .count(),
-        )
-    }
-
     pub(crate) fn active_output_geometry(&self) -> Option<Rectangle<i32, Logical>> {
         self.active_output()
             .and_then(|output| self.space.output_geometry(output))

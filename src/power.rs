@@ -1,8 +1,7 @@
 use std::{
     cell::RefCell,
-    ffi::OsStr,
-    io,
-    path::PathBuf,
+    fs, io,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         atomic::{AtomicU64, Ordering::Relaxed},
@@ -54,19 +53,21 @@ impl Battery {
     }
 }
 
-fn battery(get: impl Fn(&str, &str) -> Option<String>) -> Option<Battery> {
-    let field = |prop, attr| get(prop, attr).unwrap_or_default();
+// Read the live kernel attributes rather than falling back to udev's
+// persisted event properties, which may predate the compositor startup.
+fn battery_at(path: &Path) -> Option<Battery> {
+    let field = |attr: &str| {
+        fs::read_to_string(path.join(attr))
+            .map(|value| value.trim().to_owned())
+            .unwrap_or_default()
+    };
     Battery::parse(
-        &field("POWER_SUPPLY_TYPE", "type"),
-        &field("POWER_SUPPLY_SCOPE", "scope"),
-        &field("POWER_SUPPLY_PRESENT", "present"),
-        &field("POWER_SUPPLY_CAPACITY", "capacity"),
-        &field("POWER_SUPPLY_STATUS", "status"),
+        &field("type"),
+        &field("scope"),
+        &field("present"),
+        &field("capacity"),
+        &field("status"),
     )
-}
-
-fn text(value: Option<&OsStr>) -> Option<String> {
-    value?.to_str().map(|value| value.trim().to_owned())
 }
 
 fn snapshot() -> io::Result<Option<Battery>> {
@@ -74,9 +75,7 @@ fn snapshot() -> io::Result<Option<Battery>> {
     scan.match_subsystem("power_supply")?;
     let mut first: Option<(PathBuf, Battery)> = None;
     for device in scan.scan_devices()? {
-        let value = battery(|prop, attr| {
-            text(device.attribute_value(attr)).or_else(|| text(device.property_value(prop)))
-        });
+        let value = battery_at(device.syspath());
         if let Some(value) = value {
             let path = device.syspath();
             if first
@@ -172,11 +171,10 @@ fn read_event_window(
 /// event can precede the driver updating battery attributes, or arrive without
 /// a battery change event. A short-lived worker reads without blocking
 /// calloop, with just one follow-up read and no worker or timer while idle.
-pub(crate) fn watch(handle: &LoopHandle<'_, ViWm>, state: &mut ViWm) -> io::Result<()> {
+pub(crate) fn watch(handle: &LoopHandle<'_, ViWm>) -> io::Result<()> {
     let monitor = MonitorBuilder::new()?
         .match_subsystem("power_supply")?
         .listen()?;
-    let initial = snapshot()?;
     let refresh = Rc::new(RefCell::new(Refresh::default()));
     let (tx, rx) = channel::channel::<Observation>();
     let completion = refresh.clone();
@@ -197,6 +195,8 @@ pub(crate) fn watch(handle: &LoopHandle<'_, ViWm>, state: &mut ViWm) -> io::Resu
             }
         })
         .map_err(|error| io::Error::other(error.error))?;
+    let event_refresh = refresh.clone();
+    let event_tx = tx.clone();
     handle
         .insert_source(
             Generic::new(monitor, Interest::READ, Mode::Level),
@@ -209,21 +209,24 @@ pub(crate) fn watch(handle: &LoopHandle<'_, ViWm>, state: &mut ViWm) -> io::Resu
                     );
                 }
                 if changed {
-                    let mut refresh = refresh.borrow_mut();
+                    let mut refresh = event_refresh.borrow_mut();
                     refresh.notify();
-                    refresh.start(&tx);
+                    refresh.start(&event_tx);
                 }
                 Ok(PostAction::Continue)
             },
         )
         .map_err(|error| io::Error::other(error.error))?;
-    state.battery = initial;
+    // Startup is also an invalidation: a driver may report a stale status
+    // initially and never emit another event until the AC cable changes.
+    // The same bounded immediate + settled worker handles startup and events.
+    refresh.borrow_mut().start(&tx);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{read_event_window, Battery, Observation, Refresh, DRIVER_SETTLE};
+    use super::{battery_at, read_event_window, Battery, Observation, Refresh, DRIVER_SETTLE};
 
     #[test]
     fn valid_system_battery_is_not_confused_with_ac_or_peripherals() {
@@ -267,6 +270,40 @@ mod tests {
         );
         assert_eq!(delay_calls, 1);
         assert_eq!(observed, [(before, false), (after, true)]);
+    }
+
+    #[test]
+    fn startup_reads_live_attributes_twice_without_waiting_for_a_udev_event() {
+        let path = std::env::temp_dir().join(format!("viwm-power-startup-{}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        for (key, value) in [
+            ("type", "Battery\n"),
+            ("scope", "System\n"),
+            ("present", "1\n"),
+            ("capacity", "40\n"),
+            ("status", "Discharging\n"),
+        ] {
+            std::fs::write(path.join(key), value).unwrap();
+        }
+        let mut refresh = Refresh::default();
+        // Production watch() begins an initial generation, without notify().
+        let generation = refresh.begin().unwrap();
+        let mut observed = Vec::new();
+        read_event_window(
+            &generation,
+            || Ok(battery_at(&path)),
+            |_| std::fs::write(path.join("status"), "Charging\n").unwrap(),
+            |sample| {
+                observed.push(sample);
+                true
+            },
+        );
+        std::fs::remove_dir_all(path).unwrap();
+        assert_eq!(observed.len(), 2);
+        assert!(!observed[0].value.as_ref().unwrap().unwrap().is_charging());
+        assert!(observed[1].value.as_ref().unwrap().unwrap().is_charging());
+        assert!(!refresh.complete(&observed[1]));
+        assert!(!refresh.running);
     }
 
     #[test]

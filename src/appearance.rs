@@ -21,10 +21,10 @@ pub(crate) struct Appearance {
     pub(crate) insert_foreground: [u8; 4],
     pub(crate) normal_foreground: [u8; 4],
     pub(crate) command_foreground: [u8; 4],
-    pub(crate) monitor_background: [u8; 4],
-    pub(crate) monitor_foreground: [u8; 4],
-    pub(crate) active_monitor_background: [u8; 4],
-    pub(crate) active_monitor_foreground: [u8; 4],
+    pub(crate) workspace_background: [u8; 4],
+    pub(crate) workspace_foreground: [u8; 4],
+    pub(crate) active_workspace_background: [u8; 4],
+    pub(crate) active_workspace_foreground: [u8; 4],
 }
 
 #[derive(Debug, Default, Eq, PartialEq)]
@@ -47,10 +47,10 @@ impl Appearance {
         insert_foreground: [0xef, 0xf2, 0xf6, 0xff],
         normal_foreground: [0xef, 0xf2, 0xf6, 0xff],
         command_foreground: [0xef, 0xf2, 0xf6, 0xff],
-        monitor_background: [0x16, 0x1d, 0x2c, 0xff],
-        monitor_foreground: [0xef, 0xf2, 0xf6, 0xff],
-        active_monitor_background: [0x50, 0x7a, 0x52, 0xff],
-        active_monitor_foreground: [0xef, 0xf2, 0xf6, 0xff],
+        workspace_background: [0x16, 0x1d, 0x2c, 0xff],
+        workspace_foreground: [0xef, 0xf2, 0xf6, 0xff],
+        active_workspace_background: [0x50, 0x7a, 0x52, 0xff],
+        active_workspace_foreground: [0xef, 0xf2, 0xf6, 0xff],
     };
 
     fn parse(text: &str) -> io::Result<ParsedConfig> {
@@ -160,20 +160,20 @@ impl Appearance {
                     session.launcher = (field != "fuzzel").then(|| field.to_owned());
                     1024
                 }
-                "monitor_background" => {
-                    value.monitor_background = color(field).ok_or_else(invalid)?;
+                "workspace_background" | "monitor_background" => {
+                    value.workspace_background = color(field).ok_or_else(invalid)?;
                     2048
                 }
-                "monitor_foreground" => {
-                    value.monitor_foreground = color(field).ok_or_else(invalid)?;
+                "workspace_foreground" | "monitor_foreground" => {
+                    value.workspace_foreground = color(field).ok_or_else(invalid)?;
                     4096
                 }
-                "active_monitor_background" => {
-                    value.active_monitor_background = color(field).ok_or_else(invalid)?;
+                "active_workspace_background" | "active_monitor_background" => {
+                    value.active_workspace_background = color(field).ok_or_else(invalid)?;
                     8192
                 }
-                "active_monitor_foreground" => {
-                    value.active_monitor_foreground = color(field).ok_or_else(invalid)?;
+                "active_workspace_foreground" | "active_monitor_foreground" => {
+                    value.active_workspace_foreground = color(field).ok_or_else(invalid)?;
                     16384
                 }
                 "font" => {
@@ -490,9 +490,9 @@ mod tests {
     }
 
     #[test]
-    fn output_positions_launcher_and_monitor_palette_parse_once() {
+    fn output_positions_launcher_and_workspace_palette_parse_once() {
         let (style, _, multi, session) = Appearance::parse(
-            "multi_monitor=true\noutput.HDMI-A-1=0 0 # external\noutput.eDP-1=-1366 200\nlauncher=wofi --show drun # command\nmonitor_foreground=#112233\nactive_monitor_background=#445566"
+            "multi_monitor=true\noutput.HDMI-A-1=0 0 # external\noutput.eDP-1=-1366 200\nlauncher=wofi --show drun # command\nworkspace_foreground=#112233\nactive_workspace_background=#445566"
         ).unwrap();
         assert!(multi);
         assert_eq!(
@@ -500,8 +500,8 @@ mod tests {
             vec![("HDMI-A-1".into(), (0, 0)), ("eDP-1".into(), (-1366, 200))]
         );
         assert_eq!(session.launcher.as_deref(), Some("wofi --show drun"));
-        assert_eq!(style.monitor_foreground, [0x11, 0x22, 0x33, 255]);
-        assert_eq!(style.active_monitor_background, [0x44, 0x55, 0x66, 255]);
+        assert_eq!(style.workspace_foreground, [0x11, 0x22, 0x33, 255]);
+        assert_eq!(style.active_workspace_background, [0x44, 0x55, 0x66, 255]);
         assert_eq!(
             Appearance::parse("launcher=custom 'foo # bar' # comment")
                 .unwrap()
@@ -521,6 +521,22 @@ mod tests {
         ] {
             assert!(Appearance::parse(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn old_monitor_palette_names_are_startup_aliases_not_separate_settings() {
+        let old =
+            Appearance::parse("monitor_background=#112233\nactive_monitor_foreground=#334455")
+                .unwrap()
+                .0;
+        let new =
+            Appearance::parse("workspace_background=#112233\nactive_workspace_foreground=#334455")
+                .unwrap()
+                .0;
+        assert_eq!(old, new);
+        assert!(
+            Appearance::parse("monitor_background=#112233\nworkspace_background=#445566").is_err()
+        );
     }
 
     #[test]
