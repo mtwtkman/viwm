@@ -4,6 +4,7 @@ mod idle_inhibit;
 mod ime;
 pub(crate) mod ime_serial;
 pub(crate) mod launcher;
+pub(crate) mod output_control;
 pub(crate) mod session_lock;
 mod xdg_shell;
 
