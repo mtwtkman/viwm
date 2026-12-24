@@ -29,7 +29,7 @@ use crate::{layout::Axis, state::ClientState, ViWm};
 pub(crate) enum LaunchPlacement {
     Auto,
     Split(Axis),
-    Tab,
+    Workspace,
 }
 
 const LAUNCH_GRACE: Duration = Duration::from_secs(30);

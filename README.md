@@ -2,7 +2,7 @@
 
 A lightweight, Vim-inspired modal Wayland compositor written in Rust with Smithay.
 
-viwm provides keyboard-driven tiling, independent tab pages, a built-in status
+viwm provides keyboard-driven tiling, globally numbered tiled workspaces, a built-in status
 bar, and event-driven native rendering. Single-display native Wayland and
 nested sessions are the default. Experimental native multi-monitor support
 is opt-in; XWayland is outside its scope.
@@ -77,7 +77,9 @@ and cancel with Esc (or Backspace on an empty command).
 | `+` / `-`, `>` / `<` | Resize height or width (Normal) |
 | `Super+=` | Equalize splits |
 | `s` / `v` | Select the next top/bottom or side-by-side split (Normal) |
-| `t`, `gt` / `gT`, `Shift+t` | Create, cycle, or close an empty tab (Normal) |
+| `Super+1..9`, `Super+0` | Select workspace 1–10 globally |
+| `Super+Shift+1..9`, `Super+Shift+0` | Move the focused window to workspace 1–10 without following |
+| `t`, `gt` / `gT`, `Shift+t` | Transitional local workspace creation/cycling/close (Normal) |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Move the focused window to the next/previous tab (Normal) |
 | `f` (Normal) / `Super+f` | Toggle fullscreen |
 | `Alt+Space` | Launch an app with the configured launcher (same as `:app`) |
@@ -89,7 +91,9 @@ and cancel with Esc (or Backspace on an empty command).
 | --- | --- |
 | `:app` | Launch an app with automatic placement |
 | `:sp` / `:vsp` | Launch in a top/bottom or side-by-side split |
-| `:tab` | Launch in a new tab |
+| `:ws` | Launch in a new workspace |
+| `:ws N` | Select workspace number N (create if absent) |
+| `:move N` | Move the focused window to workspace N (create if absent) |
 | `:q` | Close the focused window |
 | `:exit` | Exit viwm |
 
@@ -156,7 +160,7 @@ to the right of configured ones at their native resolutions. Overlapping
 configured rectangles fall back to automatic positioning for the later output.
 No config reload is performed.
 
-Each monitor has independent tiling, tabs, fullscreen state and a toolbar.
+Each monitor shows one globally numbered workspace, with its own tiling, fullscreen state and toolbar. Selecting an existing number focuses its owning monitor; a new number belongs to the current monitor. The toolbar shows the workspace number.
 The leftmost square badge shows its number (ordered by x, then y); the
 active monitor is highlighted. With only one usable output the badge is
 not shown. Directional focus and window movement can cross monitor edges;
@@ -195,10 +199,10 @@ is enabled as a fail-safe until the external manager applies its profile.
 The default `false` retains the single-output DRM selection path and ignores
 output positions. With multi-monitor enabled, same-GPU DRM connector events
 rebuild scanout only when the topology changes. A brief black transition is
-expected. Disconnected outputs' tabs migrate to a remaining monitor; when all
+expected. Disconnected outputs' workspaces migrate to a remaining monitor; when all
 displays are disconnected the session retains its last logical layout until
 a usable connector returns. Reconnecting creates a new output workspace;
-migrated tabs stay where they were moved. An active session lock is preserved
+migrated workspaces stay where they were moved. An active session lock is preserved
 across topology changes. Mirroring, fractional scale and multiple GPUs are
 outside the scope.
 
@@ -217,6 +221,7 @@ and an XKB key name. Modifiers match exactly. Unspecified actions retain their
 default direct shortcuts; a customized action's previous direct chord is not
 reserved. Duplicate actions, conflicting chords, and reserved session/mode
 shortcuts are rejected. Choose chords that do not conflict with client typing.
+Use `workspace_1 = Super+1` or `move_to_workspace_1 = Super+Shift+1` to customize numbered workspace actions.
 Supported action names: `focus_{left,down,up,right}`,
 `move_window_{left,down,up,right}`, `resize_{height,width}_{grow,shrink}`,
 `equalize`, `toggle_fullscreen`, `close_window`, `split_horizontal`,

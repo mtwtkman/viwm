@@ -213,11 +213,11 @@ xdotool key i n
 wait_for grep -Fq "utf8: 'n'" "$client"
 printf 'The launcher restored focus to the surviving tile when the previously focused tile exited.\n'
 
-# Full screen before a launch and after cancelling a pending :tab.
+# Full screen before a launch and after cancelling a pending :ws.
 xdotool key Super_L+Escape
 launch_count=$(wc -l <"$command_calls")
 before_cancel=$(grep -Ec 'wl_keyboard[^]]*\][[:space:]]+enter:' "$client")
-start_command tab
+start_command ws
 xdotool key Escape
 wait_for command_reaped
 wait_for enters "$((before_cancel + 1))"
@@ -273,7 +273,7 @@ run_placement() {
     # keyboard re-enter and full height before dispatching the next command.
     wait_for enters "$((before_close + 1))"
     wait_for client_is_full_tile
-    if [[ $command == tab ]]; then
+    if [[ $command == ws ]]; then
         # Closing the last window auto-removes the launched tab and returns
         # to its left neighbor, without a separate Shift+t.
         xdotool key i t
@@ -283,8 +283,8 @@ run_placement() {
 run_placement app "$((host_width - host_width / 2))" "$tile_height"
 run_placement sp "$host_width" "$((tile_height - tile_height / 2))"
 run_placement vsp "$((host_width - host_width / 2))" "$tile_height"
-run_placement tab "$host_width" "$tile_height"
-printf ':app, :sp, :vsp, and :tab focused real fuzzel-launched windows in Insert mode; cancel left the layout unchanged.\n'
+run_placement ws "$host_width" "$tile_height"
+printf ':app, :sp, :vsp, and :ws focused real fuzzel-launched windows in Insert mode; cancel left the layout unchanged.\n'
 
 # From Insert, the command shortcut captures text without a mode switch.
 # Canceling the command line, canceling fuzzel, and successful launch must

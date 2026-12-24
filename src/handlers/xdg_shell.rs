@@ -434,7 +434,7 @@ impl ViWm {
                     workspace.tab()
                 };
                 let (mut preview, axis) = match placement {
-                    Some(LaunchPlacement::Tab) => (Layout::Empty, None),
+                    Some(LaunchPlacement::Workspace) => (Layout::Empty, None),
                     Some(LaunchPlacement::Split(axis)) => (page.layout.clone(), Some(axis)),
                     None | Some(LaunchPlacement::Auto) => (page.layout.clone(), page.next_split),
                 };
@@ -473,16 +473,18 @@ impl ViWm {
         window.on_commit();
         let top = window.toplevel().unwrap().wl_surface().clone();
         let placement = launch_placement(&top, true);
-        if matches!(placement, Some(LaunchPlacement::Tab)) {
+        if matches!(placement, Some(LaunchPlacement::Workspace)) {
             if self.desktop_hidden || self.seat.get_pointer().unwrap().is_grabbed() {
                 // Do not displace an active grab or reveal a desktop under lock.
-                let mut page = TabPage::new();
-                page.layout = Layout::Leaf(window);
-                page.focus = Some(top);
+                let index = self.workspaces.active.active_tab + 1;
+                let number = self.workspaces.next_number();
                 self.workspaces
                     .active
                     .tabs
-                    .insert(self.workspaces.active.active_tab + 1, page);
+                    .insert(index, TabPage::new(number));
+                let page = &mut self.workspaces.active.tabs[index];
+                page.layout = Layout::Leaf(window);
+                page.focus = Some(top);
                 return;
             }
             self.new_tab(time);
@@ -500,7 +502,7 @@ impl ViWm {
         }
         let axis = match placement {
             Some(LaunchPlacement::Split(axis)) => Some(axis),
-            Some(LaunchPlacement::Tab) => None,
+            Some(LaunchPlacement::Workspace) => None,
             None | Some(LaunchPlacement::Auto) if page.layout.last().is_some() => {
                 page.next_split.take()
             }
@@ -528,19 +530,18 @@ impl ViWm {
         let root = window.toplevel().unwrap().wl_surface().clone();
         let placement = launch_placement(&root, true);
         let can_select = !self.desktop_hidden && !self.seat.get_pointer().unwrap().is_grabbed();
+        let new_page = if matches!(placement, Some(LaunchPlacement::Workspace)) {
+            self.workspaces.create_page(output, None)
+        } else {
+            None
+        };
         let workspace = self.workspaces.get_mut(output).unwrap();
         let previous_tab = pending
             .previous_tab
             .and_then(|id| workspace.tabs.iter().position(|page| page.id == id));
-        let target = if matches!(placement, Some(LaunchPlacement::Tab)) {
-            let index = workspace.active_tab + 1;
-            workspace.tabs.insert(index, TabPage::new());
-            index
-        } else {
-            previous_tab.unwrap_or(workspace.active_tab)
-        };
+        let target = new_page.or(previous_tab).unwrap_or(workspace.active_tab);
         let old_visible = workspace.active_tab;
-        let select = matches!(placement, Some(LaunchPlacement::Tab)) && can_select;
+        let select = matches!(placement, Some(LaunchPlacement::Workspace)) && can_select;
         if select {
             workspace.active_tab = target;
         }
@@ -552,7 +553,7 @@ impl ViWm {
         }
         let axis = match placement {
             Some(LaunchPlacement::Split(axis)) => Some(axis),
-            Some(LaunchPlacement::Tab) => None,
+            Some(LaunchPlacement::Workspace) => None,
             _ if anchor.is_some() => page.next_split.take(),
             _ => None,
         };
@@ -708,11 +709,130 @@ impl ViWm {
         if self.seat.get_pointer().unwrap().is_grabbed() {
             return;
         }
-        self.workspaces
-            .active
-            .tabs
-            .insert(self.workspaces.active.active_tab + 1, TabPage::new());
-        self.select_tab(self.workspaces.active.active_tab + 1, time);
+        let Some(output) = self.active_output().cloned() else {
+            return;
+        };
+        if let Some(index) = self.workspaces.create_page(&output, None) {
+            self.select_tab(index, time);
+        }
+    }
+
+    /// Select an existing numbered workspace on its owning output, or
+    /// create an empty workspace on the currently focused output.
+    pub(crate) fn select_workspace_number(&mut self, number: u32, time: u32) {
+        if number == 0
+            || self.desktop_hidden
+            || self.launcher_focus.is_some()
+            || self.seat.get_pointer().unwrap().is_grabbed()
+        {
+            return;
+        }
+        let Some(current) = self.active_output().cloned() else {
+            return;
+        };
+        if let Some((output, index)) = self.workspaces.locate_number(number) {
+            let output = output.clone();
+            if output != current {
+                if !self.activate_workspace(&output) {
+                    return;
+                }
+                if index == self.workspaces.active.active_tab {
+                    self.focus_selected_workspace(time);
+                    return;
+                }
+            }
+            self.select_tab(index, time);
+        } else if let Some(index) = self.workspaces.create_page(&current, Some(number)) {
+            self.select_tab(index, time);
+        }
+    }
+
+    /// Move a focused window to a numbered workspace without following it.
+    /// A hidden workspace stays hidden; a visible destination on another
+    /// output is retiled without stealing the seat's focus.
+    pub(crate) fn move_focused_to_workspace(&mut self, number: u32, time: u32) {
+        if number == 0
+            || self.desktop_hidden
+            || self.launcher_focus.is_some()
+            || self.tab().number == number
+            || self.seat.get_pointer().unwrap().is_grabbed()
+        {
+            return;
+        }
+        let keyboard = self.seat.get_keyboard().unwrap();
+        if keyboard.is_grabbed() && !self.ime_has_grab() {
+            return;
+        }
+        let Some(source) = self.active_output().cloned() else {
+            return;
+        };
+        let Some(surface) = keyboard.current_focus() else {
+            return;
+        };
+        let Some((origin, window)) = self.window_on_tab(&surface) else {
+            return;
+        };
+        if origin != self.workspaces.active.active_tab {
+            return;
+        }
+        let window = window.clone();
+        let (destination, index) =
+            if let Some((output, index)) = self.workspaces.locate_number(number) {
+                (output.clone(), index)
+            } else {
+                let Some(index) = self.workspaces.create_page(&source, Some(number)) else {
+                    return;
+                };
+                (source.clone(), index)
+            };
+        let Some(bounds) = self.tile_bounds_for_output(&destination) else {
+            return;
+        };
+
+        let replacement = self.tab().layout.close_neighbor(&window).cloned();
+        let page = self.tab_mut();
+        page.layout.remove(&window);
+        if page.fullscreen.as_ref() == Some(&surface) {
+            page.fullscreen = None;
+        }
+        let next = replacement.or_else(|| page.layout.last().cloned());
+        let focus = next
+            .as_ref()
+            .and_then(Window::toplevel)
+            .map(|top| top.wl_surface().clone());
+        page.focus = focus.clone();
+        self.space.unmap_elem(&window);
+        window.set_activated(false);
+        if let Some(top) = window
+            .toplevel()
+            .filter(|top| top.is_initial_configure_sent())
+        {
+            top.send_pending_configure();
+        }
+
+        let owner = self.workspaces.get_mut(&destination).unwrap();
+        let visible = owner.active_tab == index;
+        let target = &mut owner.tabs[index];
+        let anchor = remembered_window(target).cloned();
+        target.fullscreen = None;
+        target.layout.insert(window, anchor.as_ref(), bounds, None);
+        target.focus = Some(surface.clone());
+        if visible {
+            owner.focused_title = surface_title(&surface);
+            self.retile_output(&destination);
+        }
+        self.retile_output(&source);
+        if let Some(next) = next {
+            self.space.raise_element(&next, true);
+        }
+        self.set_window_focus(focus, SERIAL_COUNTER.next_serial());
+        self.last_directional_focus = None;
+        for top in self.space.elements().filter_map(Window::toplevel) {
+            if top.is_initial_configure_sent() {
+                top.send_pending_configure();
+            }
+        }
+        self.refresh_pointer(time);
     }
 
     pub(crate) fn cycle_tab(&mut self, backwards: bool, time: u32) {
@@ -831,10 +951,12 @@ impl ViWm {
         if index == self.workspaces.active.active_tab {
             return;
         }
-        self.tab_mut().focus = self.desktop_return_focus().filter(|surface| {
+        if let Some(surface) = self.desktop_return_focus().filter(|surface| {
             self.window_on_tab(surface)
                 .is_some_and(|(owner, _)| owner == self.workspaces.active.active_tab)
-        });
+        }) {
+            self.tab_mut().focus = Some(surface);
+        }
         // Unmap only windows owned by this output. Windows on a different
         // monitor stay mapped even if a popup overlaps the active monitor.
         let old: Vec<_> = self
@@ -859,7 +981,10 @@ impl ViWm {
         }
         self.workspaces.active.active_tab = index;
         self.retile();
+        self.focus_selected_workspace(time);
+    }
 
+    fn focus_selected_workspace(&mut self, time: u32) {
         let focus = self
             .tab()
             .fullscreen
@@ -872,17 +997,20 @@ impl ViWm {
             .and_then(|window| window.toplevel().map(|top| top.wl_surface().clone()));
         if let Some(window) = focus {
             self.space.raise_element(&window, true);
-            if let Some(top) = window
-                .toplevel()
-                .filter(|top| top.is_initial_configure_sent())
-            {
-                top.send_pending_configure();
+        } else {
+            for window in self.space.elements() {
+                window.set_activated(false);
             }
         }
         if self.desktop_hidden {
             self.session_lock.replace_return_focus(surface);
         } else {
             self.set_window_focus(surface, SERIAL_COUNTER.next_serial());
+        }
+        for top in self.space.elements().filter_map(Window::toplevel) {
+            if top.is_initial_configure_sent() {
+                top.send_pending_configure();
+            }
         }
         self.refresh_pointer(time);
     }

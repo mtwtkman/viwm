@@ -141,7 +141,20 @@ pub(super) fn named_action(name: &str) -> Option<KeyboardAction> {
         "close_window" => CloseFocusedWindow,
         "split_horizontal" => Split(Some(Axis::Y)),
         "split_vertical" => Split(Some(Axis::X)),
-        _ => return None,
+        _ => {
+            let (number, move_window) =
+                if let Some(number) = name.strip_prefix("move_to_workspace_") {
+                    (number, true)
+                } else {
+                    (name.strip_prefix("workspace_")?, false)
+                };
+            let number = number.parse::<u32>().ok().filter(|number| *number > 0)?;
+            if move_window {
+                MoveToWorkspace(number)
+            } else {
+                SelectWorkspace(number)
+            }
+        }
     })
 }
 
@@ -225,6 +238,66 @@ const DEFAULT: &[Binding] = &[
     ),
     Binding::new(keysyms::KEY_f, SUPER, KeyboardAction::ToggleFullscreen),
     Binding::new(keysyms::KEY_equal, SUPER, KeyboardAction::Equalize),
+    Binding::new(keysyms::KEY_1, SUPER, KeyboardAction::SelectWorkspace(1)),
+    Binding::new(keysyms::KEY_2, SUPER, KeyboardAction::SelectWorkspace(2)),
+    Binding::new(keysyms::KEY_3, SUPER, KeyboardAction::SelectWorkspace(3)),
+    Binding::new(keysyms::KEY_4, SUPER, KeyboardAction::SelectWorkspace(4)),
+    Binding::new(keysyms::KEY_5, SUPER, KeyboardAction::SelectWorkspace(5)),
+    Binding::new(keysyms::KEY_6, SUPER, KeyboardAction::SelectWorkspace(6)),
+    Binding::new(keysyms::KEY_7, SUPER, KeyboardAction::SelectWorkspace(7)),
+    Binding::new(keysyms::KEY_8, SUPER, KeyboardAction::SelectWorkspace(8)),
+    Binding::new(keysyms::KEY_9, SUPER, KeyboardAction::SelectWorkspace(9)),
+    Binding::new(keysyms::KEY_0, SUPER, KeyboardAction::SelectWorkspace(10)),
+    Binding::new(
+        keysyms::KEY_1,
+        SUPER | SHIFT,
+        KeyboardAction::MoveToWorkspace(1),
+    ),
+    Binding::new(
+        keysyms::KEY_2,
+        SUPER | SHIFT,
+        KeyboardAction::MoveToWorkspace(2),
+    ),
+    Binding::new(
+        keysyms::KEY_3,
+        SUPER | SHIFT,
+        KeyboardAction::MoveToWorkspace(3),
+    ),
+    Binding::new(
+        keysyms::KEY_4,
+        SUPER | SHIFT,
+        KeyboardAction::MoveToWorkspace(4),
+    ),
+    Binding::new(
+        keysyms::KEY_5,
+        SUPER | SHIFT,
+        KeyboardAction::MoveToWorkspace(5),
+    ),
+    Binding::new(
+        keysyms::KEY_6,
+        SUPER | SHIFT,
+        KeyboardAction::MoveToWorkspace(6),
+    ),
+    Binding::new(
+        keysyms::KEY_7,
+        SUPER | SHIFT,
+        KeyboardAction::MoveToWorkspace(7),
+    ),
+    Binding::new(
+        keysyms::KEY_8,
+        SUPER | SHIFT,
+        KeyboardAction::MoveToWorkspace(8),
+    ),
+    Binding::new(
+        keysyms::KEY_9,
+        SUPER | SHIFT,
+        KeyboardAction::MoveToWorkspace(9),
+    ),
+    Binding::new(
+        keysyms::KEY_0,
+        SUPER | SHIFT,
+        KeyboardAction::MoveToWorkspace(10),
+    ),
 ];
 
 pub(super) fn lookup(
@@ -255,6 +328,53 @@ mod tests {
     use super::*;
     fn binding(name: &str, value: &str) -> Binding {
         Binding::parse(name, value).unwrap().unwrap()
+    }
+
+    #[test]
+    fn numbered_workspace_bindings_are_global_configurable_actions() {
+        for number in 1..=10 {
+            let key = keysyms::KEY_0 + number % 10;
+            assert_eq!(
+                lookup(&[], key.into(), true, false, false, false),
+                Some(KeyboardAction::SelectWorkspace(number))
+            );
+            assert_eq!(
+                lookup(&[], key.into(), true, false, false, true),
+                Some(KeyboardAction::MoveToWorkspace(number))
+            );
+        }
+        let configured = Binding::resolve(vec![
+            binding("workspace_7", "Alt+7"),
+            binding("workspace_42", "Super+Ctrl+2"),
+        ])
+        .unwrap();
+        assert_eq!(
+            lookup(
+                &configured,
+                keysyms::KEY_7.into(),
+                true,
+                false,
+                false,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            lookup(
+                &configured,
+                keysyms::KEY_7.into(),
+                false,
+                false,
+                true,
+                false
+            ),
+            Some(KeyboardAction::SelectWorkspace(7))
+        );
+        assert_eq!(
+            lookup(&configured, keysyms::KEY_2.into(), true, true, false, false),
+            Some(KeyboardAction::SelectWorkspace(42))
+        );
+        assert!(Binding::parse("workspace_0", "Super+1").is_none());
     }
 
     #[test]

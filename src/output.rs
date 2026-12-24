@@ -25,7 +25,7 @@ impl OutputWorkspaces {
         if self.active.output().is_none() {
             self.active.bind_output(output);
         } else {
-            let mut workspace = OutputWorkspace::default();
+            let mut workspace = OutputWorkspace::new(self.next_number());
             workspace.bind_output(output);
             self.others.push(workspace);
         }
@@ -97,6 +97,39 @@ impl OutputWorkspaces {
         })
     }
 
+    /// Workspace numbers are global, independent of monitor order or
+    /// local storage index. The separate opaque ID prevents a delayed
+    /// application launch from targeting a recycled workspace number.
+    pub(crate) fn locate_number(&self, number: u32) -> Option<(&Output, usize)> {
+        self.iter().find_map(|owner| {
+            let index = owner.tabs.iter().position(|page| page.number == number)?;
+            Some((owner.output()?, index))
+        })
+    }
+
+    pub(crate) fn next_number(&self) -> u32 {
+        // No persistent index or extra allocation; this is called only on
+        // workspace creation, never in the rendering or ordinary key path.
+        (1..=u32::MAX)
+            .find(|number| {
+                !self
+                    .iter()
+                    .any(|owner| owner.tabs.iter().any(|p| p.number == *number))
+            })
+            .expect("workspace number space exhausted")
+    }
+
+    pub(crate) fn create_page(&mut self, output: &Output, number: Option<u32>) -> Option<usize> {
+        let number = number.unwrap_or_else(|| self.next_number());
+        if number == 0 || self.locate_number(number).is_some() {
+            return None;
+        }
+        let owner = self.get_mut(output)?;
+        let index = owner.active_tab + 1;
+        owner.tabs.insert(index, TabPage::new(number));
+        Some(index)
+    }
+
     pub(crate) fn locate_tab(&self, id: u64) -> Option<(&Output, usize)> {
         self.iter().find_map(|workspace| {
             let tab = workspace.tabs.iter().position(|page| page.id == id)?;
@@ -115,16 +148,20 @@ pub(crate) struct OutputWorkspace {
 
 impl Default for OutputWorkspace {
     fn default() -> Self {
-        Self {
-            output: None,
-            tabs: vec![TabPage::new()],
-            active_tab: 0,
-            focused_title: String::new(),
-        }
+        Self::new(1)
     }
 }
 
 impl OutputWorkspace {
+    fn new(number: u32) -> Self {
+        Self {
+            output: None,
+            tabs: vec![TabPage::new(number)],
+            active_tab: 0,
+            focused_title: String::new(),
+        }
+    }
+
     pub(crate) fn bind_output(&mut self, output: &Output) {
         assert!(self.output.is_none(), "workspace already bound");
         self.output = Some(output.clone());
@@ -157,6 +194,7 @@ impl OutputWorkspace {
 
 pub(crate) struct TabPage {
     pub(crate) id: u64,
+    pub(crate) number: u32,
     pub layout: Layout<Window>,
     pub next_split: Option<Axis>,
     pub fullscreen: Option<WlSurface>,
@@ -164,11 +202,12 @@ pub(crate) struct TabPage {
 }
 
 impl TabPage {
-    pub fn new() -> Self {
+    pub fn new(number: u32) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            number,
             layout: Layout::Empty,
             next_split: None,
             fullscreen: None,
@@ -239,6 +278,34 @@ mod tests {
     }
 
     #[test]
+    fn workspace_numbers_are_global_and_reuse_never_reuses_launch_identity() {
+        let a = output("left");
+        let b = output("right");
+        let mut set = OutputWorkspaces::default();
+        set.register(&a);
+        set.register(&b);
+        assert_eq!(set.locate_number(1), Some((&a, 0)));
+        assert_eq!(set.locate_number(2), Some((&b, 0)));
+        let index = set.create_page(&b, Some(7)).unwrap();
+        let id = set.get(&b).unwrap().tabs[index].id;
+        assert_eq!(set.locate_number(7), Some((&b, index)));
+        assert!(set.create_page(&a, Some(7)).is_none());
+        assert!(set.create_page(&a, Some(0)).is_none());
+        assert_eq!(set.next_number(), 3);
+        assert!(set.activate(&b));
+        assert_eq!(set.locate_number(1), Some((&a, 0)));
+        set.active.tabs.remove(index);
+        assert!(set.locate_tab(id).is_none());
+        let index = set.create_page(&b, Some(7)).unwrap();
+        assert_ne!(set.get(&b).unwrap().tabs[index].id, id);
+        assert!(set.retire(&b, &a));
+        assert_eq!(set.locate_number(2), Some((&a, 1)));
+        assert_eq!(set.locate_number(7), Some((&a, 2)));
+        set.register(&b);
+        assert_eq!(set.locate_number(3), Some((&b, 0)));
+    }
+
+    #[test]
     fn registry_keeps_single_workspace_inline_and_switches_without_losing_tabs() {
         let left = output("left");
         let right = output("right");
@@ -247,7 +314,7 @@ mod tests {
         set.register(&left);
         assert_eq!(set.others.capacity(), 0);
         let left_id = set.active.tab().id;
-        set.active.tabs.push(TabPage::new());
+        set.create_page(&left, None).unwrap();
         set.active.active_tab = 1;
         let next_id = set.active.tab().id;
         set.active.focused_title = "left".into();
@@ -278,7 +345,7 @@ mod tests {
         set.register(&a);
         set.register(&b);
         let left = set.active.tab().id;
-        set.active.tabs.push(TabPage::new());
+        set.create_page(&a, None).unwrap();
         set.active.active_tab = 1;
         let current = set.active.tab().id;
         let right = set.get(&b).unwrap().tab().id;
@@ -385,7 +452,7 @@ mod tests {
     #[test]
     fn workspace_keeps_explicit_output_identity_and_independent_tabs() {
         let mut left = OutputWorkspace::default();
-        let mut right = OutputWorkspace::default();
+        let mut right = OutputWorkspace::new(2);
         assert!(left.output().is_none());
         assert!(right.output().is_none());
         let a = output("left");
@@ -395,7 +462,7 @@ mod tests {
         assert!(left.output() == Some(&a));
         assert!(right.output() == Some(&b));
         assert_ne!(left.tab().id, right.tab().id);
-        left.tabs.push(TabPage::new());
+        left.tabs.push(TabPage::new(3));
         left.active_tab = 1;
         left.tab_mut().next_split = Some(Axis::Y);
         left.focused_title = "left title".into();

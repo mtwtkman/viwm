@@ -121,7 +121,7 @@ try:
         if argv[2] == "notice":
             raise SystemExit(not any(
                 get_pixel(image, x, y) & 0xFFFFFF == 0xFFB49D
-                for x in range(56, width) for y in range(height)
+                for x in range(40, width) for y in range(height)
             ))
         if clock:
             # YYYY-mm-dd HH:MM occupies sixteen glyph cells; the space at
@@ -144,8 +144,8 @@ try:
         if colors[0] != int(argv[2], 16) or 0xEFF2F6 not in colors:
             raise SystemExit(1)
         if len(argv) > 3:
-            # Single-digit tab counts put the window title at column 56.
-            drawn = any(colors[y * width + x] == 0xEFF2F6 for y in range(24) for x in range(56, width))
+            # A single-digit workspace number puts the window title at x=40.
+            drawn = any(colors[y * width + x] == 0xEFF2F6 for y in range(24) for x in range(40, width))
             if drawn != (argv[3] == "title"):
                 raise SystemExit(1)
         print(sha256(b"".join(color.to_bytes(3, "big") for color in colors)).hexdigest())

@@ -80,6 +80,10 @@ jobs:
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
         run: bash tests/nested-edge-move.sh ./target/debug/viwm
+      - name: Verify global numbered workspaces
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 2
+        run: bash tests/nested-workspaces.sh ./target/debug/viwm
       - name: Verify nested output removal and reconnection
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
