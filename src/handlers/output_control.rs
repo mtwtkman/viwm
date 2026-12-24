@@ -33,26 +33,50 @@ const VERSION: u32 = 2;
 const MAX_COORDINATE: i32 = 1_000_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HeadInfo {
+    pub(crate) name: String,
+    pub(crate) make: String,
+    pub(crate) model: String,
+    pub(crate) serial: String,
+    // Preferred mode first; other modes are native advertised modes only.
+    pub(crate) modes: Vec<Mode>,
+}
+
+impl HeadInfo {
+    fn description(&self) -> String {
+        format!("{} {} {}", self.make, self.model, self.serial)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct HeadState {
-    name: String,
-    description: String,
-    make: String,
-    model: String,
+    info: HeadInfo,
     mode: Mode,
     position: (i32, i32),
     enabled: bool,
+}
+
+impl std::ops::Deref for HeadState {
+    type Target = HeadInfo;
+    fn deref(&self) -> &HeadInfo {
+        &self.info
+    }
 }
 
 impl HeadState {
     fn from_output(state: &ViWm, output: &Output) -> Option<Self> {
         let bounds = state.space.output_geometry(output)?;
         let physical = output.physical_properties();
+        let mode = output.current_mode()?;
         Some(Self {
-            name: output.name(),
-            description: output.description(),
-            make: physical.make,
-            model: physical.model,
-            mode: output.current_mode()?,
+            info: HeadInfo {
+                name: output.name(),
+                make: physical.make,
+                model: physical.model,
+                serial: "Unknown".into(),
+                modes: vec![mode],
+            },
+            mode,
             position: (bounds.loc.x, bounds.loc.y),
             enabled: true,
         })
@@ -65,10 +89,16 @@ struct HeadTag {
     name: String,
 }
 
+#[derive(Clone)]
+struct ModeTag {
+    head: HeadTag,
+    mode: Mode,
+}
+
 struct Advertised {
     info: HeadState,
     head: ZwlrOutputHeadV1,
-    mode: ZwlrOutputModeV1,
+    modes: Vec<(Mode, ZwlrOutputModeV1)>,
 }
 
 impl Advertised {
@@ -87,33 +117,58 @@ impl Advertised {
             .ok()?;
         manager.head(&head);
         head.name(info.name.clone());
-        head.description(info.description.clone());
+        head.description(info.description());
         if head.version() >= 2 {
             head.make(info.make.clone());
             head.model(info.model.clone());
+            head.serial_number(info.serial.clone());
         }
-        let mode = client
-            .create_resource::<ZwlrOutputModeV1, _, ViWm>(dh, manager.version(), tag)
-            .ok()?;
-        head.mode(&mode);
-        mode.size(info.mode.size.w, info.mode.size.h);
-        mode.refresh(info.mode.refresh);
-        mode.preferred();
-        head.enabled(i32::from(info.enabled));
-        if info.enabled {
-            head.current_mode(&mode);
-            head.position(info.position.0, info.position.1);
-            head.transform(wl_output::Transform::Normal);
-            head.scale(1.0);
+        let mut modes = Vec::new();
+        for (i, &value) in info.modes.iter().enumerate() {
+            let mode = client
+                .create_resource::<ZwlrOutputModeV1, _, ViWm>(
+                    dh,
+                    manager.version(),
+                    ModeTag {
+                        head: tag.clone(),
+                        mode: value,
+                    },
+                )
+                .ok()?;
+            head.mode(&mode);
+            mode.size(value.size.w, value.size.h);
+            mode.refresh(value.refresh);
+            if i == 0 {
+                mode.preferred();
+            }
+            modes.push((value, mode));
         }
-        Some(Self { info, head, mode })
+        let advertised = Self { info, head, modes };
+        advertised.head.enabled(i32::from(advertised.info.enabled));
+        if advertised.info.enabled {
+            advertised.send_current(advertised.info.mode);
+            advertised
+                .head
+                .position(advertised.info.position.0, advertised.info.position.1);
+            advertised.head.transform(wl_output::Transform::Normal);
+            advertised.head.scale(1.0);
+        }
+        Some(advertised)
+    }
+
+    fn send_current(&self, value: Mode) {
+        if let Some((_, mode)) = self.modes.iter().find(|(m, _)| *m == value) {
+            self.head.current_mode(mode);
+        }
     }
 
     fn finish(self, dh: &DisplayHandle) {
-        self.mode.finished();
+        for (_, mode) in self.modes {
+            mode.finished();
+            let _ = dh.backend_handle().destroy_object::<ViWm>(&mode.id());
+        }
         self.head.finished();
         // v1/v2 clients have no release request for these server objects.
-        let _ = dh.backend_handle().destroy_object::<ViWm>(&self.mode.id());
         let _ = dh.backend_handle().destroy_object::<ViWm>(&self.head.id());
     }
 }
@@ -124,18 +179,20 @@ struct Connection {
 }
 
 // Connected connectors are distinct from enabled wl_output objects.
-pub(crate) type HeadInventory = Vec<(String, (u16, u16), u32)>;
+pub(crate) type HeadInventory = Vec<HeadInfo>;
 
 #[derive(Clone, Default)]
 pub(crate) struct OutputPolicy {
     positions: BTreeMap<String, (i32, i32)>,
     disabled: BTreeSet<String>,
+    modes: BTreeMap<String, Mode>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct OutputPlan {
     pub(crate) positions: BTreeMap<String, (i32, i32)>,
     pub(crate) disabled: BTreeSet<String>,
+    pub(crate) modes: BTreeMap<String, Mode>,
 }
 
 pub(crate) struct PendingApply {
@@ -189,6 +246,10 @@ impl OutputControl {
         &self.policy.disabled
     }
 
+    pub(crate) fn modes(&self) -> &BTreeMap<String, Mode> {
+        &self.policy.modes
+    }
+
     pub(crate) fn has_pending(&self) -> bool {
         self.pending.is_some()
     }
@@ -206,6 +267,9 @@ impl OutputControl {
             self.policy.disabled.remove(name);
         }
         self.policy.disabled.extend(plan.disabled.iter().cloned());
+        self.policy
+            .modes
+            .extend(plan.modes.iter().map(|(name, mode)| (name.clone(), *mode)));
         old
     }
 
@@ -241,11 +305,10 @@ impl OutputControl {
                 .heads
                 .iter()
                 .filter(|(name, advertised)| {
-                    !self.heads.iter().any(|head| {
-                        head.name == **name
-                            && head.mode == advertised.info.mode
-                            && head.description == advertised.info.description
-                    })
+                    !self
+                        .heads
+                        .iter()
+                        .any(|head| head.name == **name && head.info == advertised.info.info)
                 })
                 .map(|(name, _)| name.clone())
                 .collect();
@@ -257,13 +320,18 @@ impl OutputControl {
                     if advertised.info.enabled != info.enabled {
                         advertised.head.enabled(i32::from(info.enabled));
                         if info.enabled {
-                            advertised.head.current_mode(&advertised.mode);
+                            advertised.send_current(info.mode);
                             advertised.head.position(info.position.0, info.position.1);
                             advertised.head.transform(wl_output::Transform::Normal);
                             advertised.head.scale(1.0);
                         }
-                    } else if info.enabled && advertised.info.position != info.position {
-                        advertised.head.position(info.position.0, info.position.1);
+                    } else if info.enabled {
+                        if advertised.info.mode != info.mode {
+                            advertised.send_current(info.mode);
+                        }
+                        if advertised.info.position != info.position {
+                            advertised.head.position(info.position.0, info.position.1);
+                        }
                     }
                     advertised.info = info.clone();
                 } else if let Some(advertised) =
@@ -322,7 +390,7 @@ impl OutputControl {
 
 #[derive(Clone, Copy)]
 enum ModeRequest {
-    Advertised,
+    Advertised(Mode),
     Custom(i32, i32, i32),
 }
 
@@ -371,6 +439,7 @@ fn placements(
     }
     let mut result = BTreeMap::new();
     let mut disabled = BTreeSet::new();
+    let mut modes = BTreeMap::new();
     let mut occupied = Vec::<(i32, i32, i32, i32)>::new();
     let mut automatic = Vec::new();
     for head in heads {
@@ -386,15 +455,23 @@ fn placements(
         {
             return Err(Rejection::Unsupported);
         }
-        if let Some(ModeRequest::Custom(width, height, refresh)) = request.mode {
-            if width != head.mode.size.w
-                || height != head.mode.size.h
-                || (refresh != 0 && refresh != head.mode.refresh)
-            {
-                return Err(Rejection::Unsupported);
-            }
+        let mode = match request.mode {
+            Some(ModeRequest::Advertised(mode)) => head.modes.iter().copied().find(|m| *m == mode),
+            Some(ModeRequest::Custom(width, height, refresh)) => head
+                .modes
+                .iter()
+                .copied()
+                .filter(|m| {
+                    m.size.w == width
+                        && m.size.h == height
+                        && (refresh == 0 || m.refresh == refresh)
+                })
+                .max_by_key(|m| m.refresh),
+            None => Some(head.mode),
         }
-        let (w, h) = (head.mode.size.w, head.mode.size.h);
+        .ok_or(Rejection::Unsupported)?;
+        modes.insert(head.name.clone(), mode);
+        let (w, h) = (mode.size.w, mode.size.h);
         let Some((x, y)) = request.position.or(head.enabled.then_some(head.position)) else {
             automatic.push(head);
             continue;
@@ -420,7 +497,7 @@ fn placements(
             return Err(Rejection::Unsupported);
         }
         result.insert(head.name.clone(), (x, 0));
-        x += head.mode.size.w;
+        x += modes[&head.name].size.w;
     }
     if result.is_empty() {
         return Err(Rejection::Unsupported);
@@ -428,6 +505,7 @@ fn placements(
     Ok(OutputPlan {
         positions: result,
         disabled,
+        modes,
     })
 }
 
@@ -453,26 +531,22 @@ impl ViWm {
             .collect();
         if let Some(inventory) = &control.inventory {
             // Disabled but connected outputs continue to be advertised.
-            heads.retain(|head| inventory.iter().any(|(name, _, _)| name == &head.name));
-            for (name, (width, height), refresh) in inventory {
-                if !heads.iter().any(|head| head.name == *name) {
-                    let model = if self.native {
-                        "DRM/KMS"
-                    } else {
-                        "nested dual output"
-                    };
+            heads.retain(|head| inventory.iter().any(|info| info.name == head.name));
+            for info in inventory {
+                if let Some(head) = heads.iter_mut().find(|head| head.name == info.name) {
+                    head.info = info.clone();
+                } else {
                     heads.push(HeadState {
-                        name: name.clone(),
-                        description: format!("viwm - {model} - {name}"),
-                        make: "viwm".into(),
-                        model: model.into(),
-                        mode: Mode {
-                            size: (i32::from(*width), i32::from(*height)).into(),
-                            refresh: (*refresh * 1000) as i32,
-                        },
-                        position: control.position(name).unwrap_or((0, 0)),
+                        info: info.clone(),
+                        mode: control
+                            .modes()
+                            .get(&info.name)
+                            .copied()
+                            .filter(|m| info.modes.contains(m))
+                            .unwrap_or(info.modes[0]),
+                        position: control.position(&info.name).unwrap_or((0, 0)),
                         enabled: false,
-                    })
+                    });
                 }
             }
         }
@@ -585,13 +659,13 @@ impl Dispatch<ZwlrOutputHeadV1, HeadTag> for ViWm {
     }
 }
 
-impl Dispatch<ZwlrOutputModeV1, HeadTag> for ViWm {
+impl Dispatch<ZwlrOutputModeV1, ModeTag> for ViWm {
     fn request(
         _: &mut Self,
         _: &Client,
         _: &ZwlrOutputModeV1,
         _: mode::Request,
-        _: &HeadTag,
+        _: &ModeTag,
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
@@ -697,11 +771,15 @@ impl Dispatch<ZwlrOutputConfigurationV1, Configuration> for ViWm {
                             resource.succeeded();
                             return;
                         }
-                        let enabled_changed = control
-                            .heads
-                            .iter()
-                            .any(|head| head.enabled != plan.positions.contains_key(&head.name));
-                        if enabled_changed {
+                        let scanout_changed = control.heads.iter().any(|head| {
+                            head.enabled != plan.positions.contains_key(&head.name)
+                                || (head.enabled
+                                    && plan
+                                        .modes
+                                        .get(&head.name)
+                                        .is_some_and(|mode| *mode != head.mode))
+                        });
+                        if scanout_changed {
                             let control = state.output_control.as_mut().unwrap();
                             control.busy = true;
                             control.pending = Some(PendingApply {
@@ -780,17 +858,20 @@ impl Dispatch<ZwlrOutputConfigurationHeadV1, HeadConfiguration> for ViWm {
         let mut duplicate = false;
         match request {
             config_head::Request::SetMode { mode } => {
-                if !mode
-                    .data::<HeadTag>()
-                    .is_some_and(|tag| tag.name == *name && tag.manager == owner)
-                {
+                let Some(tag) = mode
+                    .data::<ModeTag>()
+                    .filter(|tag| tag.head.name == *name && tag.head.manager == owner)
+                else {
                     resource.post_error(
                         config_head::Error::InvalidMode,
                         "Mode belongs to another head",
                     );
                     return;
-                }
-                duplicate = entry.mode.replace(ModeRequest::Advertised).is_some();
+                };
+                duplicate = entry
+                    .mode
+                    .replace(ModeRequest::Advertised(tag.mode))
+                    .is_some();
             }
             config_head::Request::SetCustomMode {
                 width,
@@ -839,15 +920,19 @@ mod tests {
     use super::*;
 
     fn fixture(name: &str, x: i32) -> HeadState {
+        let mode = Mode {
+            size: (100, 100).into(),
+            refresh: 60_000,
+        };
         HeadState {
-            name: name.into(),
-            description: name.into(),
-            make: "test".into(),
-            model: "test".into(),
-            mode: Mode {
-                size: (100, 100).into(),
-                refresh: 60_000,
+            info: HeadInfo {
+                name: name.into(),
+                make: "test".into(),
+                model: "test".into(),
+                serial: "Unknown".into(),
+                modes: vec![mode],
             },
+            mode,
             position: (x, 0),
             enabled: true,
         }
@@ -889,5 +974,42 @@ mod tests {
         assert_eq!(placements(&heads, &requests), Err(Rejection::Unsupported));
         requests.remove("b");
         assert_eq!(placements(&heads, &requests), Err(Rejection::Incomplete));
+    }
+    #[test]
+    fn selected_modes_drive_geometry_and_reject_unadvertised_timings() {
+        let mut a = fixture("a", 0);
+        let smaller = Mode {
+            size: (50, 100).into(),
+            refresh: 59_940,
+        };
+        a.info.modes.push(smaller);
+        let heads = vec![a, fixture("b", 100)];
+        let mut requests = BTreeMap::from([
+            (
+                "a".into(),
+                RequestedHead {
+                    enabled: true,
+                    position: Some((0, 0)),
+                    mode: Some(ModeRequest::Advertised(smaller)),
+                    ..Default::default()
+                },
+            ),
+            (
+                "b".into(),
+                RequestedHead {
+                    enabled: true,
+                    position: Some((50, 0)),
+                    ..Default::default()
+                },
+            ),
+        ]);
+        let plan = placements(&heads, &requests).unwrap();
+        assert_eq!(plan.modes["a"], smaller);
+        requests.get_mut("a").unwrap().mode = Some(ModeRequest::Custom(50, 100, 59_940));
+        assert_eq!(placements(&heads, &requests).unwrap(), plan);
+        requests.get_mut("a").unwrap().mode = Some(ModeRequest::Custom(50, 100, 60_000));
+        assert_eq!(placements(&heads, &requests), Err(Rejection::Unsupported));
+        requests.get_mut("a").unwrap().mode = Some(ModeRequest::Advertised(heads[0].mode));
+        assert_eq!(placements(&heads, &requests), Err(Rejection::Unsupported));
     }
 }

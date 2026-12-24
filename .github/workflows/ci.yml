@@ -15,7 +15,7 @@ jobs:
     runs-on: ${{ github.ref == 'refs/heads/main' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev libegl1-mesa-dev libgles2-mesa-dev libgbm-dev libudev-dev libinput-dev libseat-dev libpulse-dev pkg-config
+      - run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev libegl1-mesa-dev libgles2-mesa-dev libgbm-dev libudev-dev libinput-dev libseat-dev libpulse-dev libdisplay-info-dev pkg-config
       - run: rustup toolchain install stable --profile minimal --component rustfmt
       - uses: Swatinem/rust-cache@v2
       - run: cargo +stable fmt --check
@@ -76,7 +76,7 @@ jobs:
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
         run: bash tests/nested-appearance.sh ./target/debug/viwm
-      - run: cargo +stable test
+      - run: VIWM_REQUIRE_EDID_TEST=1 cargo +stable test
       - name: Install isolated PulseAudio test dependencies
         if: github.event_name == 'pull_request'
         timeout-minutes: 8

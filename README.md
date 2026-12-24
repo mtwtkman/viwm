@@ -166,9 +166,13 @@ With `multi_monitor = true`, viwm exposes version 2 of
 `wlr-output-management-unstable-v1` for connected heads with independently
 usable CRTCs. External tools such as kanshi can set positions and enable or
 disable outputs, including disabled heads that remain connected. At least one
-output must remain enabled. Enabling changes rebuild native scanout and
+output must remain enabled. Enable and mode changes rebuild native scanout and
 report success after presentation; on failure viwm restores the former
-output policy. Native preferred modes only, unit scale, normal transform.
+output policy. All connector-advertised modes (including their refresh rates)
+are selectable; unit scale and normal transform only. For kanshi profiles
+matching make/model/serial rather than connector names, install the runtime
+libdisplay-info library (the same EDID decoder used by wlroots). It is loaded
+only when multi-monitor is enabled; missing EDID fields use `Unknown`.
 Unsupported configurations fail. The protocol is not exposed in default
 single-output sessions.
 
