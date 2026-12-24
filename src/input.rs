@@ -48,6 +48,8 @@ enum KeyboardAction {
     Equalize,
     Split(Option<SplitAxis>),
     NewTab,
+    SelectWorkspace(u32),
+    MoveToWorkspace(u32),
     CycleTab {
         backwards: bool,
     },
@@ -129,9 +131,22 @@ impl ModalSequence {
                                 "vsp" => KeyboardAction::LaunchFuzzel(Some(
                                     LaunchPlacement::Split(SplitAxis::X),
                                 )),
-                                "tab" => KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Tab)),
+                                "ws" => {
+                                    KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Workspace))
+                                }
                                 "" => KeyboardAction::Swallow,
-                                _ => bindings::named_action(text)
+                                _ => text
+                                    .strip_prefix("ws ")
+                                    .and_then(|number| number.trim().parse::<u32>().ok())
+                                    .filter(|number| *number > 0)
+                                    .map(KeyboardAction::SelectWorkspace)
+                                    .or_else(|| {
+                                        text.strip_prefix("move ")
+                                            .and_then(|number| number.trim().parse::<u32>().ok())
+                                            .filter(|number| *number > 0)
+                                            .map(KeyboardAction::MoveToWorkspace)
+                                    })
+                                    .or_else(|| bindings::named_action(text))
                                     .unwrap_or(KeyboardAction::UnknownCommand),
                             };
                             *self = Self::Idle;
@@ -636,6 +651,8 @@ impl ViWm {
             KeyboardAction::Equalize => self.equalize_tiles(time),
             KeyboardAction::Split(axis) => self.tab_mut().next_split = axis,
             KeyboardAction::NewTab => self.new_tab(time),
+            KeyboardAction::SelectWorkspace(number) => self.select_workspace_number(number, time),
+            KeyboardAction::MoveToWorkspace(number) => self.move_focused_to_workspace(number, time),
             KeyboardAction::CycleTab { backwards } => self.cycle_tab(backwards, time),
             KeyboardAction::MoveToTab { backwards } => self.move_focused_to_tab(backwards, time),
             KeyboardAction::CloseEmptyTab => self.close_empty_tab(time),
@@ -1133,6 +1150,48 @@ mod tests {
         key(bad);
         assert_eq!(key(enter), Some(KeyboardAction::UnknownCommand));
         assert_eq!(key(enter), None);
+    }
+
+    #[test]
+    fn workspace_commands_distinguish_new_launch_and_numbered_selection() {
+        use super::{KeyboardAction, ModalSequence};
+        let command = |text: &str| {
+            let mut sequence = ModalSequence::default();
+            sequence.handle(
+                keysyms::KEY_colon.into(),
+                keysyms::KEY_colon.into(),
+                true,
+                false,
+            );
+            for ch in text.chars() {
+                let sym = (ch as u32).into();
+                sequence.handle(sym, sym, true, false);
+            }
+            sequence.handle(
+                keysyms::KEY_Return.into(),
+                keysyms::KEY_Return.into(),
+                true,
+                false,
+            )
+        };
+        assert_eq!(
+            command("ws"),
+            Some(KeyboardAction::LaunchFuzzel(Some(
+                crate::launch_route::LaunchPlacement::Workspace
+            )))
+        );
+        assert_eq!(command("ws 42"), Some(KeyboardAction::SelectWorkspace(42)));
+        assert_eq!(
+            command("move 42"),
+            Some(KeyboardAction::MoveToWorkspace(42))
+        );
+        assert_eq!(
+            command("workspace_7"),
+            Some(KeyboardAction::SelectWorkspace(7))
+        );
+        for invalid in ["ws 0", "ws -1", "ws x", "ws 4294967296", "tab"] {
+            assert_eq!(command(invalid), Some(KeyboardAction::UnknownCommand));
+        }
     }
 
     #[test]

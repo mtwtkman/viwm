@@ -334,8 +334,7 @@ impl MonitorIndicator {
 struct Status {
     width: i32,
     mode: ToolbarMode,
-    active_tab: usize,
-    tabs: usize,
+    workspace_number: u32,
     monitor: Option<MonitorIndicator>,
     style: Appearance,
     slots: [i32; WIDGET_COUNT],
@@ -376,7 +375,7 @@ impl Status {
     }
 
     fn label(self, title: &str) -> String {
-        let mut label = format!("{}/{}", self.active_tab + 1, self.tabs);
+        let mut label = self.workspace_number.to_string();
         let rail = self.right_rail();
         let right_reserve = if rail == 0 { 0 } else { rail + PAD };
         let columns = self
@@ -637,8 +636,7 @@ impl Toolbar {
         let status = Status {
             width,
             mode: ToolbarMode::current(state.input_mode, command),
-            active_tab: workspace.active_tab,
-            tabs: workspace.tabs.len(),
+            workspace_number: workspace.tab().number,
             monitor,
             style,
             slots: widgets.map(|detail| detail.map_or(0, |detail| style.widget_width(detail))),
@@ -788,8 +786,7 @@ mod tests {
         Status {
             width,
             mode: ToolbarMode::Insert,
-            active_tab: 0,
-            tabs: 1,
+            workspace_number: 1,
             monitor: None,
             style,
             slots: widgets.map(|detail| detail.map_or(0, |detail| style.widget_width(detail))),
@@ -821,13 +818,12 @@ mod tests {
     }
 
     #[test]
-    fn labels_use_one_based_tab_numbers_and_fit_a_clipped_output() {
+    fn labels_use_global_workspace_numbers_and_fit_a_clipped_output() {
         let status = Status {
-            active_tab: 2,
-            tabs: 5,
+            workspace_number: 3,
             ..make_status(17, DEFAULT, [None; WIDGET_COUNT])
         };
-        assert_eq!(status.label("not enough room"), "3/5");
+        assert_eq!(status.label("not enough room"), "3");
         let pixels = pixels(status, [None; WIDGET_COUNT]);
         assert_eq!(pixels[..4], DEFAULT.insert_background);
         assert!(pixels.chunks_exact(4).any(|pixel| pixel == TEXT));
@@ -1115,14 +1111,11 @@ mod tests {
     }
 
     #[test]
-    fn titles_are_single_line_and_truncated_after_the_tab_status() {
+    fn titles_are_single_line_and_truncated_after_the_workspace_number() {
         assert_eq!(display_title("  shell\n\t日\u{001b}a  "), "shell  ? a");
         let status = make_status(208, DEFAULT, [None; WIDGET_COUNT]);
-        assert_eq!(status.label("wev"), "1/1 | wev");
-        assert_eq!(
-            status.label("Long title forever"),
-            "1/1 | Long title forever"
-        );
+        assert_eq!(status.label("wev"), "1 | wev");
+        assert_eq!(status.label("Long title forever"), "1 | Long title forever");
         assert_eq!(display_title(&"x".repeat(520)).len(), 515);
     }
 

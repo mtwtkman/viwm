@@ -77,14 +77,14 @@ wait_for current_tile "$rightlog" 700 576
 wait_for python3 "$2/toolbar-pixels.py" "$host" pixel 0 0 202B43
 xdotool key a
 wait_for grep -Fq "utf8: 'a'" "$rightlog"
-xdotool key Super_L+Escape g t i b
+xdotool key Super_L+1 b
 wait_for grep -Fq "utf8: 'b'" "$left"
 wait_for current_tile "$left" 700 576
 
 # Replug creates a new output; migrated tabs stay on their surviving monitor.
 xdotool windowsize --sync "$host" "$width" "$height"
 wait_for current_tile "$left" "$half" "$((height - 24))"
-xdotool key Super_L+Escape g t i c
+xdotool key Super_L+2 c
 wait_for grep -Fq "utf8: 'c'" "$rightlog"
 wait_for current_tile "$rightlog" "$half" "$((height - 24))"
 printf 'Simulated output removal migrated active and hidden tabs; replug preserved both clients.\n'
