@@ -163,7 +163,8 @@ impl ViWm {
         } else {
             repeat_delay
         };
-        seat.add_keyboard(Default::default(), repeat_delay, 25).unwrap();
+        seat.add_keyboard(Default::default(), repeat_delay, 25)
+            .unwrap();
 
         // Notify clients that we have a pointer (mouse)
         // Here we assume that there is always pointer plugged in
