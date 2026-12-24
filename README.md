@@ -225,6 +225,9 @@ The former Super+w prefix remains temporarily compatible during migration.
 Directional moves swap aligned tiles but reparent a window across an asymmetric
 split, preserving the surviving dividers. At an output edge, the window enters
 the adjacent output on the near side, splitting along the movement axis.
+If neither a local neighbor nor another output exists in that direction, move
+the focused tile to a full outer row/column on that edge, preserving the
+remaining split tree. A tile already spanning the requested edge is unchanged.
 A pending split for the next application launch is unchanged.
 
 ### Session initialization
