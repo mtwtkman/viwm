@@ -64,7 +64,7 @@ exec foot -c /dev/null -e sh -c '
 ' >"$XDG_RUNTIME_DIR/foot.log" 2>&1
 CLIENT
 chmod +x "$d/ime" "$d/client"
-"$1" --ime "$d/ime" -c "$d/client" >"$d/wm.log" 2>&1 &
+VIWM_TEST_IME_TAPS=1 "$1" --ime "$d/ime" -c "$d/client" >"$d/wm.log" 2>&1 &
 pid=$!
 wait_for() {
     local attempt
@@ -88,6 +88,9 @@ wait_for test -s "$d/socket"
 export WAYLAND_DISPLAY
 WAYLAND_DISPLAY=$(cat "$d/socket")
 wait_for grep -Eq 'zwp_input_method_keyboard_grab_v2#[0-9]+\.keymap' "$d/ime.log"
+# This test verifies single taps and real conversions, not held-key cadence.
+# Assert the test-only delay is in effect; exact output assertions stay intact.
+wait_for grep -Eq 'zwp_input_method_keyboard_grab_v2#[0-9]+\.repeat_info\(25, 2000\)' "$d/ime.log"
 # The public display must expose only the normal text-input global.
 wayland-info >"$d/globals.log" 2>&1
 grep -Fq 'zwp_text_input_manager_v3' "$d/globals.log"
