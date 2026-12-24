@@ -655,7 +655,7 @@ fn run_session(
     state.clipboard = retain_clipboard.then(Box::default);
     let handle = event_loop.handle();
     handle.register_dispatcher(dispatcher)?;
-    if let Err(error) = crate::power::watch(&handle, &mut state) {
+    if let Err(error) = crate::power::watch(&handle) {
         eprintln!("Battery status unavailable: {error}");
     }
     if let Err(error) = crate::bluetooth::watch(&handle, &mut state) {

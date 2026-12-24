@@ -13,10 +13,10 @@ export XDG_DATA_HOME="$XDG_RUNTIME_DIR/data" XDG_DATA_DIRS="$XDG_RUNTIME_DIR/sys
 d=$XDG_RUNTIME_DIR
 mkdir -p "$XDG_DATA_HOME/applications" "$XDG_DATA_DIRS" "$d/bin" "$XDG_CONFIG_HOME/viwm"
 cat >"$XDG_CONFIG_HOME/viwm/config" <<'CONFIG'
-monitor_background = #243148
-monitor_foreground = #FAE29C
-active_monitor_background = #467A58
-active_monitor_foreground = #F4F0D0
+workspace_background = #243148
+workspace_foreground = #FAE29C
+active_workspace_background = #467A58
+active_workspace_foreground = #F4F0D0
 CONFIG
 export REAL_FUZZEL
 REAL_FUZZEL=$(command -v fuzzel)
@@ -102,13 +102,13 @@ WAYLAND_DISPLAY=$(cat "$d/socket") stdbuf -oL wev >"$rightlog" 2>&1 &
 right=$!
 wait_for grep -Eq "$enter_pattern" "$rightlog"
 wait_for full_tile "$rightlog" "$((host_width - half))"
-wait_for python3 "$2/toolbar-pixels.py" "$host" monitor 0 24 243148 fae29c
-wait_for python3 "$2/toolbar-pixels.py" "$host" monitor "$half" 24 467a58 f4f0d0
+wait_for python3 "$2/toolbar-pixels.py" "$host" workspace 8 24 467a58 f4f0d0
+wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 8))" 24 467a58 f4f0d0
 
 xdotool key Super_L+w h a
 wait_for grep -Fq "utf8: 'a'" "$left"
-wait_for python3 "$2/toolbar-pixels.py" "$host" monitor 0 24 467a58 f4f0d0
-wait_for python3 "$2/toolbar-pixels.py" "$host" monitor "$half" 24 243148 fae29c
+wait_for python3 "$2/toolbar-pixels.py" "$host" workspace 8 24 467a58 f4f0d0
+wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 8))" 24 467a58 f4f0d0
 xdotool key Super_L+w l b
 wait_for grep -Fq "utf8: 'b'" "$rightlog"
 printf 'Directional focus crosses two adjacent outputs without changing Insert mode.\n'
@@ -175,10 +175,16 @@ printf 'Delayed real fuzzel launch stayed on its originating output without stea
 
 # Creating an empty tab on right must not unmap or resize the left app.
 xdotool key Super_L+Escape t
+wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 8))" 24 243148 fae29c
+wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 32))" 24 467a58 f4f0d0
+wait_for python3 "$2/toolbar-pixels.py" "$host" workspace 8 24 467a58 f4f0d0
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel 32 0 314533
 xdotool key Super_L+w h i c
 wait_for grep -Fq "utf8: 'c'" "$left"
 xdotool key Super_L+w l Super_L+Escape g t i d
 wait_for grep -Fq "utf8: 'd'" "$rightlog"
+wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 8))" 24 467a58 f4f0d0
+wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 32))" 24 243148 fae29c
 printf 'Tab switching on one output preserves the other output layout and focus routing.\n'
 
 # At a monitor edge, the Super+w Shift+h chord transfers the right tile

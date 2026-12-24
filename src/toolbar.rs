@@ -43,7 +43,7 @@ type Widgets = [Option<HoverDetail>; WIDGET_COUNT];
 
 impl Appearance {
     fn icon_size(self) -> i32 {
-        (BATTERY_ICON_SIZE as i32).min(self.height - 4)
+        self.font_size
     }
 
     fn clock_width(self) -> i32 {
@@ -305,27 +305,27 @@ impl ToolbarMode {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct MonitorIndicator {
-    number: usize,
+struct WorkspaceIndicator {
+    number: u32,
     active: bool,
 }
 
-impl MonitorIndicator {
+impl WorkspaceIndicator {
     fn width(self, style: Appearance) -> i32 {
         let digits = self.number.checked_ilog10().unwrap_or(0) as i32 + 1;
         // A square at ordinary font sizes; accommodate wider custom fonts
-        // and multi-digit output numbers rather than clipping their labels.
+        // and multi-digit workspace numbers rather than clipping their labels.
         style.height.max(digits * style.cell_width + 4)
     }
 
     fn colors(self, style: Appearance) -> ([u8; 4], [u8; 4]) {
         if self.active {
             (
-                style.active_monitor_background,
-                style.active_monitor_foreground,
+                style.active_workspace_background,
+                style.active_workspace_foreground,
             )
         } else {
-            (style.monitor_background, style.monitor_foreground)
+            (style.workspace_background, style.workspace_foreground)
         }
     }
 }
@@ -334,23 +334,19 @@ impl MonitorIndicator {
 struct Status {
     width: i32,
     mode: ToolbarMode,
-    workspace_number: u32,
-    monitor: Option<MonitorIndicator>,
+    workspace_width: i32,
     style: Appearance,
     slots: [i32; WIDGET_COUNT],
 }
 
 impl Status {
-    fn monitor_width(self) -> i32 {
-        self.monitor.map_or(0, |monitor| monitor.width(self.style))
-    }
-
     fn label_start(self) -> i32 {
-        PAD + self.monitor_width()
+        PAD.saturating_add(self.workspace_width)
+            .saturating_add(if self.workspace_width > 0 { PAD } else { 0 })
     }
 
     fn right_rail(self) -> i32 {
-        if self.width - self.monitor_width() < self.style.clock_min_width() {
+        if self.width.saturating_sub(self.workspace_width) < self.style.clock_min_width() {
             0
         } else {
             self.style.clock_width() + self.slots.iter().sum::<i32>()
@@ -375,25 +371,19 @@ impl Status {
     }
 
     fn label(self, title: &str) -> String {
-        let mut label = self.workspace_number.to_string();
         let rail = self.right_rail();
         let right_reserve = if rail == 0 { 0 } else { rail + PAD };
-        let columns = self
+        let room = self
             .width
-            .saturating_sub(self.label_start() + right_reserve)
+            .saturating_sub(self.label_start())
+            .saturating_sub(right_reserve)
             .max(0) as usize
             / self.style.cell_width as usize;
-        let room = columns.saturating_sub(label.len() + 3);
-        if !title.is_empty() && room > 0 {
-            label.push_str(" | ");
-            if title.len() > room && room >= 4 {
-                label.push_str(&title[..room - 3]);
-                label.push_str("...");
-            } else {
-                label.push_str(&title[..title.len().min(room)]);
-            }
+        if title.len() > room && room >= 4 {
+            format!("{}...", &title[..room - 3])
+        } else {
+            title[..title.len().min(room)].to_owned()
         }
-        label
     }
 
     fn background(self) -> [u8; 4] {
@@ -412,9 +402,18 @@ impl Status {
         }
     }
 
-    fn paint(self, pixels: &mut [u8], title: &str, color: &[u8; 4]) {
+    fn paint(self, pixels: &mut [u8], badges: &[WorkspaceIndicator], title: &str, color: &[u8; 4]) {
         for pixel in pixels.chunks_exact_mut(4) {
             pixel.copy_from_slice(&self.background());
+        }
+        let mut start = PAD;
+        for badge in badges {
+            let width = badge.width(self.style);
+            if start >= self.width {
+                break;
+            }
+            self.paint_workspace(pixels, *badge, start, width);
+            start += width;
         }
         self.paint_text_color(
             pixels,
@@ -422,24 +421,21 @@ impl Status {
             &self.label(title),
             color,
         );
-        if let Some(monitor) = self.monitor {
-            self.paint_monitor(pixels, monitor);
-        }
     }
 
-    fn paint_monitor(self, pixels: &mut [u8], monitor: MonitorIndicator) {
-        let slot = self.monitor_width().min(self.width);
-        let (background, foreground) = monitor.colors(self.style);
+    fn paint_workspace(self, pixels: &mut [u8], badge: WorkspaceIndicator, start: i32, width: i32) {
+        let end = start.saturating_add(width).min(self.width);
+        let (background, foreground) = badge.colors(self.style);
         for row in pixels.chunks_exact_mut(self.width as usize * 4) {
-            for pixel in row[..slot as usize * 4].chunks_exact_mut(4) {
+            for pixel in row[start as usize * 4..end as usize * 4].chunks_exact_mut(4) {
                 pixel.copy_from_slice(&background);
             }
         }
-        let number = monitor.number.to_string();
+        let number = badge.number.to_string();
         let text_width = number.len() as i32 * self.style.cell_width;
         self.paint_text_color(
             pixels,
-            ((slot - text_width).max(0) / 2) as usize,
+            (start + (width - text_width).max(0) / 2) as usize,
             &number,
             &foreground,
         );
@@ -496,12 +492,35 @@ impl Status {
         let size = self.style.icon_size() as usize;
         let foreground = self.foreground();
         let y0 = (self.style.height as usize - size) / 2;
+        // Coverage-weighted scaling retains thin strokes (e.g. the battery
+        // outline and charging bolt) at small font sizes. Only run on paint.
+        let source = BATTERY_ICON_SIZE;
+        let background = self.background();
+        let area = source * source;
         for y in 0..size {
-            let row = rows[y * BATTERY_ICON_SIZE / size];
+            let y0_src = y * source;
+            let y1_src = (y + 1) * source;
             for x in 0..size {
-                if row & (1 << (x * BATTERY_ICON_SIZE / size)) != 0 {
+                let x0_src = x * source;
+                let x1_src = (x + 1) * source;
+                let mut coverage = 0;
+                for sy in y0_src / size..y1_src.div_ceil(size) {
+                    let dy = y1_src.min((sy + 1) * size) - y0_src.max(sy * size);
+                    for sx in x0_src / size..x1_src.div_ceil(size) {
+                        if rows[sy] & (1 << sx) != 0 {
+                            let dx = x1_src.min((sx + 1) * size) - x0_src.max(sx * size);
+                            coverage += dx * dy;
+                        }
+                    }
+                }
+                if coverage != 0 {
                     let offset = ((y0 + y) * self.width as usize + start + x) * 4;
-                    pixels[offset..offset + 4].copy_from_slice(&foreground);
+                    for channel in 0..4 {
+                        pixels[offset + channel] = ((foreground[channel] as usize * coverage
+                            + background[channel] as usize * (area - coverage)
+                            + area / 2)
+                            / area) as u8;
+                    }
                 }
             }
         }
@@ -551,6 +570,7 @@ const POPUP_BG: [u8; 4] = [0x11, 0x18, 0x27, 0xff];
 #[derive(Default)]
 pub(crate) struct Toolbar {
     status: Option<Status>,
+    workspaces: Vec<WorkspaceIndicator>,
     title: String,
     command: Option<String>,
     command_error: Option<&'static str>,
@@ -617,12 +637,31 @@ impl Toolbar {
         };
         let command_error = if active { state.command_error } else { None };
         let style = appearance::current();
-        let monitor = state
-            .monitor_number(output)
-            .map(|number| MonitorIndicator { number, active });
-        // The left badge occupies space only on multiple outputs. Keep
-        // existing narrow-output widget selection and clock behavior.
-        let content_width = width - monitor.map_or(0, |monitor| monitor.width(style));
+        // Each output lists only its own workspaces, ordered by global number.
+        // Reuse the cached badge vector; do not allocate on ordinary frames.
+        let active_number = workspace.tab().number;
+        let badges_changed = self.workspaces.len() != workspace.tabs.len()
+            || workspace.tabs.iter().any(|page| {
+                self.workspaces
+                    .binary_search_by_key(&page.number, |b| b.number)
+                    .ok()
+                    .is_none_or(|index| {
+                        self.workspaces[index].active != (page.number == active_number)
+                    })
+            });
+        if badges_changed {
+            self.workspaces.clear();
+            self.workspaces
+                .extend(workspace.tabs.iter().map(|page| WorkspaceIndicator {
+                    number: page.number,
+                    active: page.number == active_number,
+                }));
+            self.workspaces.sort_unstable_by_key(|b| b.number);
+        }
+        let workspace_width = self.workspaces.iter().fold(0i32, |width, badge| {
+            width.saturating_add(badge.width(style))
+        });
+        let content_width = width.saturating_sub(workspace_width);
         let widgets = visible_widgets(
             style,
             content_width,
@@ -636,8 +675,7 @@ impl Toolbar {
         let status = Status {
             width,
             mode: ToolbarMode::current(state.input_mode, command),
-            workspace_number: workspace.tab().number,
-            monitor,
+            workspace_width,
             style,
             slots: widgets.map(|detail| detail.map_or(0, |detail| style.widget_width(detail))),
         };
@@ -664,7 +702,8 @@ impl Toolbar {
                 Some(vec![area]),
             )
         });
-        let full_repaint = Some(status) != self.status
+        let full_repaint = badges_changed
+            || Some(status) != self.status
             || self.title != workspace.focused_title
             || self.command.as_deref() != command
             || self.command_error != command_error;
@@ -678,11 +717,21 @@ impl Toolbar {
                 .draw::<_, std::convert::Infallible>(|pixels| {
                     if full_repaint {
                         if let Some(command) = command {
-                            status.paint(pixels, &format!(":{command}"), &status.foreground());
+                            status.paint(
+                                pixels,
+                                &self.workspaces,
+                                &format!(":{command}"),
+                                &status.foreground(),
+                            );
                         } else if let Some(error) = command_error {
-                            status.paint(pixels, error, &ERROR_TEXT);
+                            status.paint(pixels, &self.workspaces, error, &ERROR_TEXT);
                         } else {
-                            status.paint(pixels, &workspace.focused_title, &status.foreground());
+                            status.paint(
+                                pixels,
+                                &self.workspaces,
+                                &workspace.focused_title,
+                                &status.foreground(),
+                            );
                         }
                     }
                     let clock_damage = (status.right_rail() != 0).then(|| {
@@ -786,8 +835,7 @@ mod tests {
         Status {
             width,
             mode: ToolbarMode::Insert,
-            workspace_number: 1,
-            monitor: None,
+            workspace_width: 0,
             style,
             slots: widgets.map(|detail| detail.map_or(0, |detail| style.widget_width(detail))),
         }
@@ -795,7 +843,7 @@ mod tests {
 
     fn pixels(status: Status, widgets: Widgets) -> Vec<u8> {
         let mut pixels = vec![0; (status.width * status.style.height * 4) as usize];
-        status.paint(&mut pixels, "example", &status.foreground());
+        status.paint(&mut pixels, &[], "example", &status.foreground());
         if status.right_rail() > 0 {
             status.paint_right_rail(&mut pixels, CLOCK, widgets);
         }
@@ -818,114 +866,80 @@ mod tests {
     }
 
     #[test]
-    fn labels_use_global_workspace_numbers_and_fit_a_clipped_output() {
-        let status = Status {
-            workspace_number: 3,
-            ..make_status(17, DEFAULT, [None; WIDGET_COUNT])
-        };
-        assert_eq!(status.label("not enough room"), "3");
-        let pixels = pixels(status, [None; WIDGET_COUNT]);
-        assert_eq!(pixels[..4], DEFAULT.insert_background);
-        assert!(pixels.chunks_exact(4).any(|pixel| pixel == TEXT));
-        assert_eq!(height(24), 0);
-        assert_eq!(height(25), 24);
-    }
-
-    #[test]
-    fn monitor_badge_is_optional_and_focus_changes_only_its_square() {
+    fn workspace_badges_highlight_the_visible_workspace_and_keep_labels_separate() {
         let style = Appearance {
-            monitor_background: [1, 2, 3, 255],
-            monitor_foreground: [4, 5, 6, 255],
-            active_monitor_background: [7, 8, 9, 255],
-            active_monitor_foreground: [10, 11, 12, 255],
+            workspace_background: [1, 2, 3, 255],
+            workspace_foreground: [4, 5, 6, 255],
+            active_workspace_background: [7, 8, 9, 255],
+            active_workspace_foreground: [10, 11, 12, 255],
             ..DEFAULT
         };
-        let widgets = [None; WIDGET_COUNT];
-        let single = make_status(440, style, widgets);
-        let inactive = Status {
-            monitor: Some(MonitorIndicator {
-                number: 1,
+        let badges = [
+            WorkspaceIndicator {
+                number: 2,
                 active: false,
-            }),
-            ..single
-        };
-        let active = Status {
-            monitor: Some(MonitorIndicator {
-                number: 1,
+            },
+            WorkspaceIndicator {
+                number: 12,
                 active: true,
-            }),
-            ..inactive
+            },
+        ];
+        let status = Status {
+            workspace_width: 48,
+            ..make_status(440, style, [None; WIDGET_COUNT])
         };
-        let other = Status {
-            monitor: Some(MonitorIndicator {
+        assert_eq!(status.label_start(), 64);
+        let mut rendered = vec![0; 440 * 24 * 4];
+        status.paint(&mut rendered, &badges, "title", &status.foreground());
+        let before = rendered.clone();
+        let switched = [
+            WorkspaceIndicator {
                 number: 2,
                 active: true,
-            }),
-            ..active
-        };
-        assert_eq!(single.monitor_width(), 0);
-        assert_eq!(single.label_start(), PAD);
-        assert_eq!(inactive.monitor_width(), style.height);
-        assert_eq!(inactive.label_start(), PAD + style.height);
-        assert_ne!(inactive, active);
-        assert_eq!(pixels(single, widgets)[..4], style.insert_background);
-        let before = pixels(inactive, widgets);
-        let after = pixels(active, widgets);
-        changed_only_in(&before, &after, 440, 0, style.height);
-        changed_only_in(&after, &pixels(other, widgets), 440, 0, style.height);
-        for (pixels, background, foreground) in [
-            (&before, style.monitor_background, style.monitor_foreground),
-            (
-                &after,
-                style.active_monitor_background,
-                style.active_monitor_foreground,
-            ),
-        ] {
-            let rows = pixels.chunks_exact(440 * 4);
-            let mut has_foreground = false;
-            for row in rows {
-                for pixel in row[..(style.height as usize * 4)].chunks_exact(4) {
-                    assert!(pixel == background || pixel == foreground);
-                    has_foreground |= pixel == foreground;
-                }
-                assert_eq!(
-                    row[style.height as usize * 4..style.height as usize * 4 + 4],
-                    style.insert_background
-                );
-            }
-            assert_eq!(pixels[..4], background);
-            assert!(has_foreground);
+            },
+            WorkspaceIndicator {
+                number: 12,
+                active: false,
+            },
+        ];
+        status.paint(&mut rendered, &switched, "title", &status.foreground());
+        changed_only_in(&before, &rendered, 440, PAD, PAD + 48);
+        for (index, badge) in badges.iter().enumerate() {
+            let (bg, fg) = badge.colors(style);
+            let start = PAD as usize + index * 24;
+            assert_eq!(&before[start * 4..start * 4 + 4], &bg);
+            assert!(before
+                .chunks_exact(440 * 4)
+                .any(|row| row[start * 4..(start + 24) * 4]
+                    .chunks_exact(4)
+                    .any(|p| p == fg)));
         }
+        assert_eq!(&before[..4], &style.insert_background);
+        assert_eq!(status.label("title"), "title");
     }
 
     #[test]
-    fn monitor_badge_reserves_title_and_clock_space_and_clips_on_narrow_outputs() {
-        let widgets = [None; WIDGET_COUNT];
-        let single = make_status(256, DEFAULT, widgets);
-        let badge = Status {
-            monitor: Some(MonitorIndicator {
-                number: 12,
-                active: true,
-            }),
-            ..single
+    fn workspace_badges_reserve_title_and_clock_space_and_clip_on_narrow_outputs() {
+        let badges = [WorkspaceIndicator {
+            number: 12,
+            active: true,
+        }];
+        let status = Status {
+            workspace_width: 24,
+            ..make_status(256, DEFAULT, [None; WIDGET_COUNT])
         };
-        assert_ne!(single.right_rail(), 0);
-        assert_eq!(badge.right_rail(), 0);
-        assert_eq!(badge.monitor_width(), DEFAULT.height);
-        let narrow = Status { width: 7, ..badge };
-        assert_eq!(
-            pixels(narrow, widgets).len(),
-            7 * DEFAULT.height as usize * 4
-        );
+        assert_eq!(status.right_rail(), 0);
+        let narrow = Status { width: 7, ..status };
+        let mut rendered = vec![0; 7 * 24 * 4];
+        narrow.paint(&mut rendered, &badges, "title", &TEXT);
+        assert_eq!(narrow.label("title"), "");
         let wide_font = Appearance {
             cell_width: 24,
             ..DEFAULT
         };
-        let wide_badge = Status {
-            style: wide_font,
-            ..badge
-        };
-        assert_eq!(wide_badge.monitor_width(), 52);
+        assert_eq!(badges[0].width(wide_font), 52);
+        assert_eq!(height(24), 0);
+        assert_eq!(height(25), 24);
     }
 
     #[test]
@@ -944,6 +958,7 @@ mod tests {
         let mut pixels = vec![0; 256 * 24 * 4];
         status.paint(
             &mut pixels,
+            &[],
             "long title that should not overwrite the clock",
             &TEXT,
         );
@@ -975,13 +990,56 @@ mod tests {
         let before = pixels(status, widgets);
         widgets[6] = Some(battery("100", "Discharging"));
         let after = pixels(status, widgets);
-        let start = 440 - 136 - (20 + 3 + 32 + 3);
-        assert_eq!(status.right_rail(), 194);
-        changed_only_in(&before, &after, 440, start, start + 20);
-        assert!((8..16).any(|y| (start + 23..start + 55).any(|x| {
+        let start = 440 - 136 - (8 + 3 + 32 + 3);
+        assert_eq!(status.right_rail(), 182);
+        changed_only_in(&before, &after, 440, start, start + 8);
+        assert!((8..16).any(|y| (start + 11..start + 43).any(|x| {
             let offset = ((440 * y + x) * 4) as usize;
             after[offset..offset + 4] == TEXT
         })));
+    }
+
+    #[test]
+    fn font_size_scales_every_icon_and_keeps_charge_states_distinct() {
+        for font_size in [8, 12, 20, 32] {
+            let style = Appearance {
+                font_size,
+                cell_width: font_size,
+                height: 64,
+                ..DEFAULT
+            };
+            let status = make_status(100, style, [None; WIDGET_COUNT]);
+            for icon in [
+                &BATTERY_OUTLINE,
+                &BATTERY_CHARGING,
+                &NETWORK_WIFI,
+                &NETWORK_WIRED,
+                &NETWORK_OFFLINE,
+                &VOLUME_HIGH,
+                &VOLUME_OFF,
+                &BLUETOOTH_ON,
+                &BLUETOOTH_OFF,
+                &RESOURCE_MEMORY,
+                &RESOURCE_LOAD,
+                &RESOURCE_TEMPERATURE,
+            ] {
+                let mut rendered = vec![0; 100 * 64 * 4];
+                status.paint(&mut rendered, &[], "", &TEXT);
+                let before = rendered.clone();
+                status.paint_icon(&mut rendered, 8, icon);
+                changed_only_in(&before, &rendered, 100, 8, 8 + font_size);
+                for (y, row) in rendered.chunks_exact(100 * 4).enumerate() {
+                    if y < ((64 - font_size) / 2) as usize || y >= ((64 + font_size) / 2) as usize {
+                        assert_eq!(row, &before[y * 400..(y + 1) * 400]);
+                    }
+                }
+            }
+            let mut charging = vec![0; 100 * 64 * 4];
+            let mut outline = charging.clone();
+            status.paint_icon(&mut charging, 8, &BATTERY_CHARGING);
+            status.paint_icon(&mut outline, 8, &BATTERY_OUTLINE);
+            assert_ne!(charging, outline);
+        }
     }
 
     #[test]
@@ -990,18 +1048,18 @@ mod tests {
         widgets[5] = Some(HoverDetail::Network(Network::Wifi));
         widgets[6] = Some(battery("80", "Charging"));
         let status = make_status(464, DEFAULT, widgets);
-        assert_eq!(status.slots[5], 23);
+        assert_eq!(status.slots[5], 11);
         let wifi = pixels(status, widgets);
         widgets[5] = Some(HoverDetail::Network(Network::Wired));
         let wired = pixels(status, widgets);
         widgets[5] = Some(HoverDetail::Network(Network::Offline));
         let offline = pixels(status, widgets);
         let start = 464 - status.right_rail();
-        changed_only_in(&wifi, &wired, 464, start, start + 20);
-        changed_only_in(&wired, &offline, 464, start, start + 20);
+        changed_only_in(&wifi, &wired, 464, start, start + 8);
+        changed_only_in(&wired, &offline, 464, start, start + 8);
         widgets[5] = None;
         let without = make_status(464, DEFAULT, widgets);
-        assert_eq!(status.right_rail() - without.right_rail(), 23);
+        assert_eq!(status.right_rail() - without.right_rail(), 11);
     }
 
     #[test]
@@ -1015,10 +1073,10 @@ mod tests {
         widgets[3] = Some(HoverDetail::Volume(Volume::from_pulse(32768, true)));
         let after = pixels(status, widgets);
         let start = 536 - status.right_rail();
-        changed_only_in(&before, &after, 536, start, start + 20);
+        changed_only_in(&before, &after, 536, start, start + 8);
         widgets[3] = None;
         let without = make_status(536, DEFAULT, widgets);
-        assert_eq!(status.right_rail() - without.right_rail(), 50);
+        assert_eq!(status.right_rail() - without.right_rail(), 38);
     }
 
     #[test]
@@ -1033,10 +1091,10 @@ mod tests {
         widgets[4] = Some(HoverDetail::Bluetooth(Bluetooth::Blocked));
         let after = pixels(status, widgets);
         let start = 560 - status.right_rail() + status.slots[3];
-        changed_only_in(&before, &after, 560, start, start + 20);
+        changed_only_in(&before, &after, 560, start, start + 8);
         widgets[4] = None;
         let without = make_status(560, DEFAULT, widgets);
-        assert_eq!(status.right_rail() - without.right_rail(), 23);
+        assert_eq!(status.right_rail() - without.right_rail(), 11);
     }
 
     #[test]
@@ -1114,8 +1172,8 @@ mod tests {
     fn titles_are_single_line_and_truncated_after_the_workspace_number() {
         assert_eq!(display_title("  shell\n\t日\u{001b}a  "), "shell  ? a");
         let status = make_status(208, DEFAULT, [None; WIDGET_COUNT]);
-        assert_eq!(status.label("wev"), "1 | wev");
-        assert_eq!(status.label("Long title forever"), "1 | Long title forever");
+        assert_eq!(status.label("wev"), "wev");
+        assert_eq!(status.label("Long title forever"), "Long title forever");
         assert_eq!(display_title(&"x".repeat(520)).len(), 515);
     }
 
@@ -1188,11 +1246,18 @@ mod tests {
             let rendered = pixels(status, widgets);
             // Title and right rail (icon, numeric value, and clock) all
             // use the selected color. No stale default text color remains.
-            assert!(rendered
-                .chunks_exact(4)
-                .all(|p| p == fg || p == status.background()));
             let rail = 440 - status.right_rail();
-            for (start, end) in [(8, 56), (rail, rail + 20), (rail + 23, 304), (304, 440)] {
+            for (i, p) in rendered.chunks_exact(4).enumerate() {
+                let x = i % 440;
+                if (rail as usize..(rail + status.style.icon_size()) as usize).contains(&x) {
+                    for (channel, bg) in status.background().iter().enumerate() {
+                        assert!((fg[channel].min(*bg)..=fg[channel].max(*bg)).contains(&p[channel]));
+                    }
+                } else {
+                    assert!(p == fg || p == status.background());
+                }
+            }
+            for (start, end) in [(8, 56), (rail + 11, 304), (304, 440)] {
                 assert!((0..style.height).any(|y| (start..end).any(|x| {
                     let offset = ((440 * y + x) * 4) as usize;
                     rendered[offset..offset + 4] == fg
@@ -1220,7 +1285,8 @@ mod tests {
             let rendered = pixels(status, widgets);
             assert_eq!(rendered.len(), (1000 * height * 4) as usize);
             assert_eq!(rendered[..4], style.insert_background);
-            assert_eq!(status.slots[5], style.icon_size() + GAP);
+            assert_eq!(style.icon_size(), font_size);
+            assert_eq!(status.slots[5], font_size + GAP);
             let start = 1000 - status.right_rail();
             assert!(status
                 .hovered(start as f64, (height - 1) as f64, widgets)

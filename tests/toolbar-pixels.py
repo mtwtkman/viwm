@@ -37,14 +37,14 @@ try:
             raise SystemExit(matches == expected.startswith("!"))
         finally:
             destroy_image(image)
-    if argv[2] == "monitor":
-        # The built-in font draws a square, opaque monitor badge at each
-        # output's left edge. The corners must be its own configured color.
+    if argv[2] == "workspace":
+        # The built-in font draws a square, opaque workspace badge at each
+        # output's workspace strip. The corners must be its own configured color.
         x0, height = map(int, argv[3:5])
         bg, fg = (int(value, 16) for value in argv[5:7])
         image = get_image(display, int(argv[1]), x0, 0, height, height, c_ulong(-1).value, 2)
         if not image:
-            raise SystemExit("Could not read the monitor badge")
+            raise SystemExit("Could not read the workspace badge")
         try:
             colors = {get_pixel(image, x, y) & 0xFFFFFF
                       for x in range(height) for y in range(height)}
@@ -56,7 +56,7 @@ try:
     if argv[2] == "foreground":
         height = int(argv[3])
         bg, fg = (int(value, 16) for value in argv[4:6])
-        image = get_image(display, int(argv[1]), 0, 0, 180, height, c_ulong(-1).value, 2)
+        image = get_image(display, int(argv[1]), height + 16, 0, 180, height, c_ulong(-1).value, 2)
         if not image:
             raise SystemExit("Could not read the text strip")
         try:
@@ -70,7 +70,7 @@ try:
         # outline font must produce coverage-blended text in the title strip.
         height = int(argv[3])
         bg = int(argv[4], 16)
-        image = get_image(display, int(argv[1]), 8, 0, 180, height, c_ulong(-1).value, 2)
+        image = get_image(display, int(argv[1]), height + 16, 0, 180, height, c_ulong(-1).value, 2)
         if not image:
             raise SystemExit("Could not read the font strip")
         try:
@@ -144,8 +144,13 @@ try:
         if colors[0] != int(argv[2], 16) or 0xEFF2F6 not in colors:
             raise SystemExit(1)
         if len(argv) > 3:
-            # A single-digit workspace number puts the window title at x=40.
-            drawn = any(colors[y * width + x] == 0xEFF2F6 for y in range(24) for x in range(40, width))
+            # The top row contains only badge backgrounds and mode background;
+            # skip every workspace badge, not just the first.
+            start = 8
+            while start < width and colors[start] != colors[0]:
+                start += 1
+            start += 8
+            drawn = any(colors[y * width + x] == 0xEFF2F6 for y in range(24) for x in range(start, width))
             if drawn != (argv[3] == "title"):
                 raise SystemExit(1)
         print(sha256(b"".join(color.to_bytes(3, "big") for color in colors)).hexdigest())
