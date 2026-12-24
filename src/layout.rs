@@ -23,6 +23,17 @@ pub(crate) enum Direction {
 }
 
 impl Direction {
+    fn axis(self) -> Axis {
+        match self {
+            Self::Left | Self::Right => Axis::X,
+            Self::Up | Self::Down => Axis::Y,
+        }
+    }
+
+    fn before(self) -> bool {
+        matches!(self, Self::Left | Self::Up)
+    }
+
     pub(crate) fn opposite(self) -> Self {
         match self {
             Self::Left => Self::Right,
@@ -53,6 +64,36 @@ pub(crate) fn neighbor_from<'a, T: PartialEq>(
     preferred: Option<&T>,
 ) -> Option<&'a T> {
     rank_neighbors(placements, origin, direction, 0, preferred, None)
+}
+
+/// Choose an entry-edge tile on the destination output. The edge takes
+/// priority over perpendicular alignment, then prefer the aligned tile
+/// closest to the source center. Focus history must not affect a move.
+pub(crate) fn entry_neighbor<T>(
+    placements: &[(T, TileRect)],
+    origin: TileRect,
+    direction: Direction,
+) -> Option<&T> {
+    placements
+        .iter()
+        .min_by_key(|(_, tile)| {
+            let (x, y) = (i64::from(tile.loc.x), i64::from(tile.loc.y));
+            let (w, h) = (i64::from(tile.size.w), i64::from(tile.size.h));
+            let edge = match direction {
+                Direction::Right => x,
+                Direction::Left => -(x + w),
+                Direction::Down => y,
+                Direction::Up => -(y + h),
+            };
+            let (a, b) = match direction.axis() {
+                Axis::X => ((i64::from(origin.loc.y), i64::from(origin.size.h)), (y, h)),
+                Axis::Y => ((i64::from(origin.loc.x), i64::from(origin.size.w)), (x, w)),
+            };
+            let off_axis = a.0.max(b.0) >= (a.0 + a.1).min(b.0 + b.1);
+            let offset = (2 * a.0 + a.1 - 2 * b.0 - b.1).abs();
+            (edge, off_axis, offset)
+        })
+        .map(|(tile, _)| tile)
 }
 
 fn rank_neighbors<'a, T: PartialEq>(
@@ -284,17 +325,77 @@ impl<T: Clone + PartialEq> Layout<T> {
         bounds: TileRect,
         axis: Option<Axis>,
     ) {
-        if focused.is_some_and(|target| self.split_leaf(target, &item, bounds, axis)) {
+        if focused.is_some_and(|target| self.split_leaf(target, &item, bounds, axis, false)) {
             return;
         }
         if let Some(last) = self.last().cloned() {
-            self.split_leaf(&last, &item, bounds, axis);
+            self.split_leaf(&last, &item, bounds, axis, false);
         } else {
             *self = Self::Leaf(item);
         }
     }
 
-    fn split_leaf(&mut self, target: &T, item: &T, bounds: TileRect, axis: Option<Axis>) -> bool {
+    /// Insert on the specified edge of the target tile with an explicit
+    /// axis. Unlike a new app, directional moves never infer a split axis
+    /// from the destination aspect ratio or consume a pending launch split.
+    pub(crate) fn insert_at_edge(
+        &mut self,
+        item: T,
+        target: Option<&T>,
+        bounds: TileRect,
+        side: Direction,
+    ) {
+        if let Some(target) = target {
+            if self.split_leaf(target, &item, bounds, Some(side.axis()), side.before()) {
+                return;
+            }
+        }
+        // Empty output, or a stale target: pick the actual entering edge.
+        let fallback = entry_neighbor(&self.placements(bounds), bounds, side.opposite()).cloned();
+        if let Some(target) = fallback {
+            self.split_leaf(&target, &item, bounds, Some(side.axis()), side.before());
+        } else {
+            *self = Self::Leaf(item);
+        }
+    }
+
+    /// Move across a local divider without exchanging tiles of different
+    /// perpendicular spans. Exchanging such leaves moves an entire logical
+    /// row/column into the wrong branch, so a subsequent removal can collapse
+    /// an unrelated divider. Reparent only the moving leaf instead. Equal
+    /// spans retain the existing swap semantics and their exact ratios.
+    pub(crate) fn move_toward(
+        &mut self,
+        item: &T,
+        target: &T,
+        bounds: TileRect,
+        origin: TileRect,
+        destination: TileRect,
+        direction: Direction,
+    ) {
+        if item == target {
+            return;
+        }
+        let same_span = match direction.axis() {
+            Axis::X => origin.loc.y == destination.loc.y && origin.size.h == destination.size.h,
+            Axis::Y => origin.loc.x == destination.loc.x && origin.size.w == destination.size.w,
+        };
+        if same_span {
+            self.swap_leaves(item, target);
+        } else {
+            self.remove(item);
+            self.insert_at_edge(item.clone(), Some(target), bounds, direction);
+        }
+    }
+
+    fn split_leaf(
+        &mut self,
+        target: &T,
+        item: &T,
+        bounds: TileRect,
+        axis: Option<Axis>,
+        before: bool,
+    ) -> bool {
         match self {
             Self::Leaf(current) if current == target => {
                 let axis = axis.unwrap_or_else(|| {
@@ -304,11 +405,16 @@ impl<T: Clone + PartialEq> Layout<T> {
                         Axis::Y
                     }
                 });
+                let (first, second) = if before {
+                    (item.clone(), current.clone())
+                } else {
+                    (current.clone(), item.clone())
+                };
                 *self = Self::Split {
                     axis,
                     first_ratio: SplitRatio::HALF,
-                    first: Box::new(Self::Leaf(current.clone())),
-                    second: Box::new(Self::Leaf(item.clone())),
+                    first: Box::new(Self::Leaf(first)),
+                    second: Box::new(Self::Leaf(second)),
                 };
                 true
             }
@@ -319,7 +425,8 @@ impl<T: Clone + PartialEq> Layout<T> {
                 second,
             } => {
                 let (a, b) = branch_axis.split(bounds, *first_ratio);
-                first.split_leaf(target, item, a, axis) || second.split_leaf(target, item, b, axis)
+                first.split_leaf(target, item, a, axis, before)
+                    || second.split_leaf(target, item, b, axis, before)
             }
             _ => false,
         }
@@ -705,6 +812,160 @@ mod tests {
         assert_eq!(layout.close_neighbor(&99), None);
         layout.remove(&3);
         assert_eq!(layout.close_neighbor(&1), Some(&2));
+    }
+
+    #[test]
+    fn entering_all_four_edges_of_portrait_and_landscape_outputs() {
+        use super::{entry_neighbor, Direction::*};
+        for bounds in [rect(-1000, 120, 1200, 600), rect(500, -200, 600, 1200)] {
+            for direction in [Left, Right, Up, Down] {
+                let mut layout = Layout::Leaf(1);
+                let (x, y, w, h) = (bounds.loc.x, bounds.loc.y, bounds.size.w, bounds.size.h);
+                let origin = match direction {
+                    Right => rect(x - 100, y, 100, h),
+                    Left => rect(x + w, y, 100, h),
+                    Down => rect(x, y - 100, w, 100),
+                    Up => rect(x, y + h, w, 100),
+                };
+                let target = entry_neighbor(&layout.placements(bounds), origin, direction).copied();
+                layout.insert_at_edge(2, target.as_ref(), bounds, direction.opposite());
+                let expected = match direction {
+                    Right => [(2, rect(x, y, w / 2, h)), (1, rect(x + w / 2, y, w / 2, h))],
+                    Left => [(1, rect(x, y, w / 2, h)), (2, rect(x + w / 2, y, w / 2, h))],
+                    Down => [(2, rect(x, y, w, h / 2)), (1, rect(x, y + h / 2, w, h / 2))],
+                    Up => [(1, rect(x, y, w, h / 2)), (2, rect(x, y + h / 2, w, h / 2))],
+                };
+                assert_eq!(layout.placements(bounds), expected, "{direction:?}");
+                layout.remove(&2);
+                assert_eq!(layout.placements(bounds), [(1, bounds)]);
+                let mut empty = Layout::Empty;
+                empty.insert_at_edge(2, None, bounds, direction.opposite());
+                assert_eq!(empty.placements(bounds), [(2, bounds)]);
+            }
+        }
+    }
+
+    #[test]
+    fn entering_edge_beats_interior_alignment_and_prefers_aligned_edge_tile() {
+        use super::{entry_neighbor, Direction::*};
+        let bounds = rect(1000, 100, 600, 800);
+        let mut layout = Layout::Leaf(1);
+        layout.insert(2, Some(&1), bounds, Some(Axis::Y));
+        layout.insert(3, Some(&1), bounds, Some(Axis::X));
+        // Top-left is the actual entry edge. The source aligns to the top,
+        // and an offset source below the monitor aligns to the bottom.
+        let placed = layout.placements(bounds);
+        assert_eq!(
+            entry_neighbor(&placed, rect(700, 120, 300, 150), Right),
+            Some(&1)
+        );
+        assert_eq!(
+            entry_neighbor(&placed, rect(700, 700, 300, 150), Right),
+            Some(&2)
+        );
+        assert_eq!(
+            entry_neighbor(&placed, rect(1600, 120, 300, 150), Left),
+            Some(&3)
+        );
+        layout.insert_at_edge(4, Some(&1), bounds, Left);
+        assert_eq!(
+            layout.placements(bounds),
+            [
+                (4, rect(1000, 100, 150, 400)),
+                (1, rect(1150, 100, 150, 400)),
+                (3, rect(1300, 100, 300, 400)),
+                (2, rect(1000, 500, 600, 400))
+            ]
+        );
+        // An entering edge wins even if a hypothetical interior candidate
+        // has better perpendicular alignment.
+        let candidates = [(1, rect(1000, 0, 100, 100)), (2, rect(1100, 200, 100, 100))];
+        assert_eq!(
+            entry_neighbor(&candidates, rect(700, 200, 300, 100), Right),
+            Some(&1)
+        );
+    }
+
+    #[test]
+    fn asymmetric_move_out_and_back_preserves_surviving_divider_in_all_directions() {
+        use super::{entry_neighbor, neighbor, Direction::*};
+        // Build the same T junction in each orientation, with a non-50/50
+        // outer ratio. Move the short tile across the long tile, then out.
+        // Previously this swapped the leaves and collapsed the outer axis.
+        for direction in [Left, Right, Up, Down] {
+            let b = rect(1000, 1000, 800, 800);
+            let a = match direction {
+                Left => rect(200, 1000, 800, 800),
+                Right => rect(1800, 1000, 800, 800),
+                Up => rect(1000, 200, 800, 800),
+                Down => rect(1000, 1800, 800, 800),
+            };
+            let axis = direction.axis();
+            let perpendicular = if axis == Axis::X { Axis::Y } else { Axis::X };
+            let mut source = Layout::Leaf(1);
+            source.insert_at_edge(2, Some(&1), b, direction.opposite());
+            source.insert(3, Some(&2), b, Some(perpendicular));
+            assert!(source.resize_size(&1, axis, true));
+            let original = source.placements(b);
+            let long = original.iter().find(|(id, _)| *id == 1).unwrap().1;
+            let small = original.iter().find(|(id, _)| *id == 2).unwrap().1;
+            assert_eq!(neighbor(&original, Some(&2), direction), Some(&1));
+            source.move_toward(&2, &1, b, small, long, direction);
+            let moved = source.placements(b);
+            let edge_tile = moved.iter().find(|(id, _)| *id == 2).unwrap().1;
+            assert_eq!(neighbor(&moved, Some(&2), direction), None);
+            source.remove(&2);
+            let surviving = source.placements(b);
+            assert_eq!(surviving.iter().find(|(id, _)| *id == 1).unwrap().1, long);
+            let remaining = surviving.iter().find(|(id, _)| *id == 3).unwrap().1;
+            match axis {
+                Axis::X => assert_eq!(remaining.size.h, b.size.h),
+                Axis::Y => assert_eq!(remaining.size.w, b.size.w),
+            }
+            let mut other = Layout::Leaf(4);
+            other.insert_at_edge(2, Some(&4), a, direction.opposite());
+            let other_placed = other.placements(a);
+            let moved_rect = other_placed.iter().find(|(id, _)| *id == 2).unwrap().1;
+            assert_eq!(
+                neighbor(&other_placed, Some(&2), direction.opposite()),
+                None
+            );
+            let back = entry_neighbor(&surviving, moved_rect, direction.opposite()).copied();
+            assert_eq!(back, Some(1));
+            other.remove(&2);
+            source.insert_at_edge(2, back.as_ref(), b, direction);
+            let returned = source.placements(b);
+            let tile = returned.iter().find(|(id, _)| *id == 2).unwrap().1;
+            match direction {
+                Left => assert_eq!(tile.loc.x, b.loc.x),
+                Right => assert_eq!(tile.loc.x + tile.size.w, b.loc.x + b.size.w),
+                Up => assert_eq!(tile.loc.y, b.loc.y),
+                Down => assert_eq!(tile.loc.y + tile.size.h, b.loc.y + b.size.h),
+            }
+            assert_eq!(
+                returned.iter().find(|(id, _)| *id == 3).unwrap().1,
+                remaining
+            );
+            assert_eq!(other.placements(a), [(4, a)]);
+            assert!(edge_tile.size.w > 0 && edge_tile.size.h > 0);
+        }
+    }
+
+    #[test]
+    fn aligned_moves_keep_existing_ratio_and_tile_count() {
+        use super::Direction::*;
+        let bounds = rect(0, 0, 900, 600);
+        let mut layout = Layout::Leaf(1);
+        layout.insert(2, Some(&1), bounds, Some(Axis::X));
+        layout.resize_size(&1, Axis::X, true);
+        let original = layout.placements(bounds);
+        layout.move_toward(&2, &1, bounds, original[1].1, original[0].1, Left);
+        assert_eq!(
+            layout.placements(bounds),
+            [(2, original[0].1), (1, original[1].1)]
+        );
+        layout.move_toward(&2, &1, bounds, original[0].1, original[1].1, Right);
+        assert_eq!(layout.placements(bounds), original);
     }
 
     #[test]

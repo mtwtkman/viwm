@@ -29,8 +29,8 @@ use smithay::{
 use crate::{
     launch_route::{launch_origin, launch_placement, LaunchPlacement},
     layout::{
-        focus_neighbor, inset_internal_edges, neighbor, neighbor_from, Axis, Direction, Layout,
-        TileRect,
+        entry_neighbor, focus_neighbor, inset_internal_edges, neighbor, neighbor_from, Axis,
+        Direction, Layout, TileRect,
     },
     output::TabPage,
     state::PendingToplevel,
@@ -1040,7 +1040,16 @@ impl ViWm {
         };
         if swap {
             if let Some(focused) = focused {
-                self.tab_mut().layout.swap_leaves(focused, target);
+                let origin_rect = placed.iter().find(|(w, _)| w == focused).unwrap().1;
+                let target_rect = placed.iter().find(|(w, _)| w == target).unwrap().1;
+                self.tab_mut().layout.move_toward(
+                    focused,
+                    target,
+                    bounds,
+                    origin_rect,
+                    target_rect,
+                    direction,
+                );
                 // Keyboard focus follows the moved window; the pointer stays
                 // over the tile now occupying the same screen position.
                 self.retile();
@@ -1131,7 +1140,9 @@ impl ViWm {
                 })
             })
             .map(|(window, _)| window);
-        let target = if let Some(fullscreen) = workspace.tab().fullscreen.as_ref() {
+        let target = if move_window {
+            entry_neighbor(&dest_placed, origin, direction)
+        } else if let Some(fullscreen) = workspace.tab().fullscreen.as_ref() {
             dest_placed
                 .iter()
                 .find(|(window, _)| {
@@ -1154,13 +1165,12 @@ impl ViWm {
             let workspace = self.workspaces.get_mut(&destination).unwrap();
             let page = workspace.tab_mut();
             page.fullscreen = None;
-            let axis = if page.layout.last().is_some() {
-                page.next_split.take()
-            } else {
-                None
-            };
-            page.layout
-                .insert(window.clone(), target.as_ref(), dest_bounds, axis);
+            page.layout.insert_at_edge(
+                window.clone(),
+                target.as_ref(),
+                dest_bounds,
+                direction.opposite(),
+            );
             page.focus = from.clone();
             self.retile_output(&destination);
             if !self.activate_workspace(&destination) {
