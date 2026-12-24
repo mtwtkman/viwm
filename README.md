@@ -73,7 +73,7 @@ and cancel with Esc (or Backspace on an empty command).
 | `hjkl` | Focus a neighboring window (Normal) |
 | `Super+hjkl` | Focus without switching to Normal |
 | `Super+Shift+hjkl` | Move a window without switching to Normal |
-| `Shift+hjkl` | Swap windows (Normal) |
+| `Shift+hjkl` | Move windows (Normal) |
 | `+` / `-`, `>` / `<` | Resize height or width (Normal) |
 | `Super+=` | Equalize splits |
 | `s` / `v` | Select the next top/bottom or side-by-side split (Normal) |
@@ -222,6 +222,10 @@ Supported action names: `focus_{left,down,up,right}`,
 `equalize`, `toggle_fullscreen`, `close_window`, `split_horizontal`,
 and `split_vertical`. The same named actions can be entered as Ex commands.
 The former Super+w prefix remains temporarily compatible during migration.
+Directional moves swap aligned tiles but reparent a window across an asymmetric
+split, preserving the surviving dividers. At an output edge, the window enters
+the adjacent output on the near side, splitting along the movement axis.
+A pending split for the next application launch is unchanged.
 
 ### Session initialization
 

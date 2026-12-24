@@ -72,6 +72,10 @@ jobs:
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
         run: bash tests/nested-multi-output.sh ./target/debug/viwm
+      - name: Verify directional moves across adjacent outputs
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 2
+        run: bash tests/nested-monitor-move.sh ./target/debug/viwm
       - name: Verify nested output removal and reconnection
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
