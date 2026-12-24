@@ -6,19 +6,28 @@ type Parse = unsafe extern "C" fn(*const c_void, usize) -> *mut c_void;
 type Destroy = unsafe extern "C" fn(*mut c_void);
 type Get = unsafe extern "C" fn(*const c_void) -> *mut c_char;
 
-pub(super) struct DisplayInfo(*mut c_void);
+pub(super) struct DisplayInfo {
+    handle: *mut c_void,
+    #[cfg(test)]
+    soname: &'static CStr,
+}
 
 impl DisplayInfo {
     pub(super) fn open() -> Option<Self> {
-        // Compatible stable high-level EDID API across these sonames.
+        // The high-level EDID API is available in libdisplay-info 0.1–0.4.
         for name in [
+            c"libdisplay-info.so.4",
             c"libdisplay-info.so.3",
             c"libdisplay-info.so.2",
             c"libdisplay-info.so.1",
         ] {
             let handle = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_LOCAL | libc::RTLD_NOW) };
             if !handle.is_null() {
-                return Some(Self(handle));
+                return Some(Self {
+                    handle,
+                    #[cfg(test)]
+                    soname: name,
+                });
             }
         }
         None
@@ -26,11 +35,11 @@ impl DisplayInfo {
 
     pub(super) fn identity(&self, edid: &[u8]) -> Option<(String, String, String)> {
         unsafe {
-            let parse = libc::dlsym(self.0, c"di_info_parse_edid".as_ptr());
-            let destroy = libc::dlsym(self.0, c"di_info_destroy".as_ptr());
-            let make = libc::dlsym(self.0, c"di_info_get_make".as_ptr());
-            let model = libc::dlsym(self.0, c"di_info_get_model".as_ptr());
-            let serial = libc::dlsym(self.0, c"di_info_get_serial".as_ptr());
+            let parse = libc::dlsym(self.handle, c"di_info_parse_edid".as_ptr());
+            let destroy = libc::dlsym(self.handle, c"di_info_destroy".as_ptr());
+            let make = libc::dlsym(self.handle, c"di_info_get_make".as_ptr());
+            let model = libc::dlsym(self.handle, c"di_info_get_model".as_ptr());
+            let serial = libc::dlsym(self.handle, c"di_info_get_serial".as_ptr());
             if [parse, destroy, make, model, serial]
                 .iter()
                 .any(|p| p.is_null())
@@ -67,7 +76,7 @@ impl DisplayInfo {
 impl Drop for DisplayInfo {
     fn drop(&mut self) {
         unsafe {
-            libc::dlclose(self.0);
+            libc::dlclose(self.handle);
         }
     }
 }
@@ -103,6 +112,9 @@ mod tests {
             );
             return;
         };
+        if let Some(expected) = std::env::var_os("VIWM_REQUIRE_EDID_SONAME") {
+            assert_eq!(lib.soname.to_str().unwrap(), expected.to_str().unwrap());
+        }
         let mut bytes = edid();
         checksum(&mut bytes);
         let (make, model, serial) = lib.identity(&bytes).unwrap();
