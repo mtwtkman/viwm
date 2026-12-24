@@ -388,6 +388,64 @@ impl<T: Clone + PartialEq> Layout<T> {
         }
     }
 
+    /// When there is no neighbor in the requested direction (on this
+    /// output or another), promote the moving leaf to an outer row/column.
+    /// The remaining tree becomes the opposite side of the new divider,
+    /// retaining all its internal split axes, order and ratios.
+    pub(crate) fn move_to_outer_edge(
+        &mut self,
+        item: &T,
+        bounds: TileRect,
+        origin: TileRect,
+        direction: Direction,
+    ) -> bool {
+        if !matches!(self, Self::Split { .. }) || self.find(&|tile| tile == item).is_none() {
+            return false;
+        }
+        let full_edge = match direction {
+            Direction::Left => {
+                origin.loc.x == bounds.loc.x
+                    && origin.loc.y == bounds.loc.y
+                    && origin.size.h == bounds.size.h
+            }
+            Direction::Right => {
+                origin.loc.x + origin.size.w == bounds.loc.x + bounds.size.w
+                    && origin.loc.y == bounds.loc.y
+                    && origin.size.h == bounds.size.h
+            }
+            Direction::Up => {
+                origin.loc.y == bounds.loc.y
+                    && origin.loc.x == bounds.loc.x
+                    && origin.size.w == bounds.size.w
+            }
+            Direction::Down => {
+                origin.loc.y + origin.size.h == bounds.loc.y + bounds.size.h
+                    && origin.loc.x == bounds.loc.x
+                    && origin.size.w == bounds.size.w
+            }
+        };
+        // Already spans that edge: repeating the move is a no-op, and
+        // must not reset a manually adjusted split ratio.
+        if full_edge {
+            return false;
+        }
+        self.remove(item);
+        let remainder = std::mem::replace(self, Self::Empty);
+        let moved = Self::Leaf(item.clone());
+        let (first, second) = if direction.before() {
+            (moved, remainder)
+        } else {
+            (remainder, moved)
+        };
+        *self = Self::Split {
+            axis: direction.axis(),
+            first_ratio: SplitRatio::HALF,
+            first: Box::new(first),
+            second: Box::new(second),
+        };
+        true
+    }
+
     fn split_leaf(
         &mut self,
         target: &T,
@@ -812,6 +870,93 @@ mod tests {
         assert_eq!(layout.close_neighbor(&99), None);
         layout.remove(&3);
         assert_eq!(layout.close_neighbor(&1), Some(&2));
+    }
+
+    #[test]
+    fn outer_edge_moves_rotate_a_two_tile_split_in_four_directions() {
+        use super::{neighbor, Direction::*};
+        let bounds = rect(-200, 24, 1000, 600);
+        let mut layout = Layout::Leaf(1);
+        layout.insert(2, Some(&1), bounds, Some(Axis::X));
+        for (direction, expected) in [
+            (
+                Down,
+                [
+                    (1, rect(-200, 24, 1000, 300)),
+                    (2, rect(-200, 324, 1000, 300)),
+                ],
+            ),
+            (
+                Left,
+                [(2, rect(-200, 24, 500, 600)), (1, rect(300, 24, 500, 600))],
+            ),
+            (
+                Up,
+                [
+                    (2, rect(-200, 24, 1000, 300)),
+                    (1, rect(-200, 324, 1000, 300)),
+                ],
+            ),
+            (
+                Right,
+                [(1, rect(-200, 24, 500, 600)), (2, rect(300, 24, 500, 600))],
+            ),
+        ] {
+            let prior = layout.placements(bounds);
+            assert_eq!(neighbor(&prior, Some(&2), direction), None);
+            let origin = prior.iter().find(|(id, _)| *id == 2).unwrap().1;
+            assert!(layout.move_to_outer_edge(&2, bounds, origin, direction));
+            assert_eq!(layout.placements(bounds), expected);
+            assert!(layout.resize_size(&2, direction.axis(), true));
+            let resized = layout.placements(bounds);
+            let origin = resized.iter().find(|(id, _)| *id == 2).unwrap().1;
+            assert!(!layout.move_to_outer_edge(&2, bounds, origin, direction));
+            assert_eq!(layout.placements(bounds), resized);
+            layout.equalize();
+        }
+    }
+
+    #[test]
+    fn outer_edge_promotion_preserves_nested_remainder_and_resize_ratios() {
+        use super::{neighbor, Direction::*};
+        let bounds = rect(100, -50, 1000, 800);
+        let mut layout = Layout::Leaf(1);
+        layout.insert(2, Some(&1), bounds, Some(Axis::X));
+        layout.insert(3, Some(&2), bounds, Some(Axis::Y));
+        layout.insert(4, Some(&1), bounds, Some(Axis::Y));
+        assert!(layout.resize_size(&1, Axis::X, true));
+        assert!(layout.resize_size(&4, Axis::Y, true));
+        let before = layout.placements(bounds);
+        let origin = before.iter().find(|(id, _)| *id == 3).unwrap().1;
+        assert_eq!(neighbor(&before, Some(&3), Down), None);
+        let mut expected_remainder = layout.clone();
+        expected_remainder.remove(&3);
+        let mut expected = expected_remainder.placements(rect(100, -50, 1000, 400));
+        expected.push((3, rect(100, 350, 1000, 400)));
+        assert!(layout.move_to_outer_edge(&3, bounds, origin, Down));
+        assert_eq!(layout.placements(bounds), expected);
+        // Independent expected coordinates verify ancestor ratios and order.
+        let placed = layout.placements(bounds);
+        assert_eq!(placed[0], (1, rect(100, -50, 550, 180)));
+        assert_eq!(placed[1], (4, rect(100, 130, 550, 220)));
+        assert_eq!(placed[2], (2, rect(650, -50, 450, 400)));
+    }
+
+    #[test]
+    fn outer_edge_move_does_not_duplicate_a_single_or_missing_tile() {
+        use super::Direction::*;
+        let bounds = rect(0, 0, 800, 600);
+        for direction in [Left, Right, Up, Down] {
+            let mut empty: Layout<u32> = Layout::Empty;
+            assert!(!empty.move_to_outer_edge(&1, bounds, bounds, direction));
+            let mut single = Layout::Leaf(1);
+            assert!(!single.move_to_outer_edge(&1, bounds, bounds, direction));
+            assert_eq!(single.placements(bounds), [(1, bounds)]);
+            single.insert(2, Some(&1), bounds, Some(Axis::X));
+            let original = single.placements(bounds);
+            assert!(!single.move_to_outer_edge(&99, bounds, bounds, direction));
+            assert_eq!(single.placements(bounds), original);
+        }
     }
 
     #[test]

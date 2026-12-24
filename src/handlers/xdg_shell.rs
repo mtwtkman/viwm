@@ -1006,7 +1006,7 @@ impl ViWm {
             .and_then(Window::toplevel)
             .map(|top| top.wl_surface().clone());
         // A real neighbor within this monitor takes priority. At its edge,
-        // try another output before the existing local wrap behavior.
+        // try another output before local edge promotion or focus wrapping.
         if neighbor(&placed, focused, direction).is_none()
             && self.move_or_focus_output(&placed, focused, direction, swap, time)
         {
@@ -1035,28 +1035,40 @@ impl ViWm {
                     });
             focus_neighbor(&placed, focused, direction, preferred)
         };
-        let Some(target) = target else {
-            return;
-        };
         if swap {
             if let Some(focused) = focused {
                 let origin_rect = placed.iter().find(|(w, _)| w == focused).unwrap().1;
-                let target_rect = placed.iter().find(|(w, _)| w == target).unwrap().1;
-                self.tab_mut().layout.move_toward(
-                    focused,
-                    target,
-                    bounds,
-                    origin_rect,
-                    target_rect,
-                    direction,
-                );
-                // Keyboard focus follows the moved window; the pointer stays
-                // over the tile now occupying the same screen position.
-                self.retile();
-                self.refresh_pointer(time);
+                let changed = if let Some(target) = target {
+                    let target_rect = placed.iter().find(|(w, _)| w == target).unwrap().1;
+                    self.tab_mut().layout.move_toward(
+                        focused,
+                        target,
+                        bounds,
+                        origin_rect,
+                        target_rect,
+                        direction,
+                    );
+                    true
+                } else {
+                    self.tab_mut().layout.move_to_outer_edge(
+                        focused,
+                        bounds,
+                        origin_rect,
+                        direction,
+                    )
+                };
+                // Keyboard focus follows the moved window, and the pointer
+                // is retargeted to whichever tile is under it.
+                if changed {
+                    self.retile();
+                    self.refresh_pointer(time);
+                }
             }
             return;
         }
+        let Some(target) = target else {
+            return;
+        };
         self.space.raise_element(target, true);
         let destination = target.toplevel().map(|top| top.wl_surface().clone());
         self.set_window_focus(destination.clone(), SERIAL_COUNTER.next_serial());

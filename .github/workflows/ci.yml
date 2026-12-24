@@ -76,6 +76,10 @@ jobs:
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
         run: bash tests/nested-monitor-move.sh ./target/debug/viwm
+      - name: Verify outer-edge window moves
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 2
+        run: bash tests/nested-edge-move.sh ./target/debug/viwm
       - name: Verify nested output removal and reconnection
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
