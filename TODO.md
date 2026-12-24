@@ -1,5 +1,17 @@
 # Development roadmap
 
+## Next: slim modal Sway-like WM
+
+Goal: retain Sway workflows actually used by the maintainer while keeping independent modal control, Ex commands, simple startup-only config + init, and low idle overhead. These are planned changes, not current capabilities.
+
+- [ ] Replace mandatory Super+w prefix for frequently used focus/move operations with direct Super+hjkl / Super+Shift+hjkl bindings; preserve Normal/Insert/Command and command entry. Confirm shortcut behavior and keep modal actions independent of clients.
+- [ ] Design a single global workspace model (Sway-style numbered workspaces, one visible workspace per enabled output, remembered focus, switching/moving windows between workspaces). Replace the independent tab model rather than stacking an additional workspace system on it. Plan the transition of existing tab commands and toolbar indicators before changing them. Preserve windows, lock isolation, and output association through hotplug/disable/re-enable. Validate primary/initial output UX as part of workspace startup, with graceful fallback if a preferred output is absent.
+- [ ] Add stacking layout alongside existing splits, and convenient fullscreen toggling; settle the exact stacking UI/keys against real Sway workflows. Fullscreen already exists in Normal mode; preserve correct restoration of the prior layout.
+- [ ] Add minimal floating support: explicit toggle, focus/move/resize, and startup-config exact app_id rules for applications that should default to floating. Preserve window state when switching layouts; avoid a general rule engine.
+- [ ] Verify the new model in nested CI (focus, workspace switching/moving, stacking, fullscreen, float rules, lock, output hotplug) and on real machines. Repeat feature-equivalent single-output idle CPU/PSS measurement on X121e; retain event-driven rendering, no background polling/extra worker for unused features, and multi-monitor opt-in.
+
+## Historical native MVP milestones
+
 Track implementation in issue #2 until native MVP; use separate issues for later milestones as needed. CI green is required for each increment. Hardware validation is separate.
 
 - [x] Native dependencies, seat discovery, DRM access.
