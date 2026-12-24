@@ -9,13 +9,27 @@ concurrency:
   group: ci-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 jobs:
+  # PR caches cannot be reused by other PRs until populated on main.
+  # Warm the full integration profile on the same Ubuntu version as PR CI.
+  warm-apt-cache:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/apt-archives
+        with:
+          profile: full
+          download-only: 'true'
   rust:
     # Main already builds a release binary. Use a generic glibc 2.39
     # runner for that build so maintainers can test it without compiling.
     runs-on: ${{ github.ref == 'refs/heads/main' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev libegl1-mesa-dev libgles2-mesa-dev libgbm-dev libudev-dev libinput-dev libseat-dev libpulse-dev libdisplay-info-dev pkg-config
+      - name: Prepare build and test dependencies
+        uses: ./.github/actions/apt-archives
+        with:
+          profile: ${{ github.event_name == 'pull_request' && 'full' || 'dev' }}
       - run: rustup toolchain install stable --profile minimal --component rustfmt
       - uses: Swatinem/rust-cache@v2
       - run: cargo +stable fmt --check
@@ -32,9 +46,6 @@ jobs:
           if ./target/debug/viwm --version --native >/dev/null 2>&1; then
             exit 1
           fi
-      - name: Install nested input test tools
-        if: github.event_name == 'pull_request'
-        run: sudo apt-get install -y libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool wev foot fuzzel wofi shared-mime-info kanshi wlr-randr swayidle swaylock wayland-protocols python3-gi gir1.2-gtk-4.0 fontconfig fonts-dejavu-core
       - name: Check nested Wayland input
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
@@ -77,10 +88,6 @@ jobs:
         timeout-minutes: 2
         run: bash tests/nested-appearance.sh ./target/debug/viwm
       - run: VIWM_REQUIRE_EDID_TEST=1 cargo +stable test
-      - name: Install isolated PulseAudio test dependencies
-        if: github.event_name == 'pull_request'
-        timeout-minutes: 8
-        run: sudo apt-get install -y pulseaudio pulseaudio-utils
       - name: Verify event-driven volume against an isolated PulseAudio server
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
@@ -88,10 +95,6 @@ jobs:
           cargo +stable test volume::tests::monitor_tracks_default_sink_and_server_restart -- --ignored --nocapture
           cargo +stable build --features test-privacy-shield
           bash tests/nested-volume.sh ./target/debug/viwm
-      - name: Install input method test dependencies
-        if: github.event_name == 'pull_request'
-        timeout-minutes: 8
-        run: sudo apt-get install -y fcitx5 fcitx5-mozc dbus-x11 wayland-utils
       - name: Verify real Fcitx5 and Mozc Japanese input
         if: github.event_name == 'pull_request'
         timeout-minutes: 3

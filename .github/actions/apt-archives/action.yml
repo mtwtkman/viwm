@@ -1,0 +1,81 @@
+name: viwm APT archives
+description: Cache only Debian archives; resolve signed package indexes on every run.
+inputs:
+  profile:
+    description: dev for release/unit tests, full for nested integration tests
+    required: true
+  download-only:
+    description: Populate the default-branch cache without installing the packages
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Resolve APT package plan
+      id: plan
+      shell: bash
+      env:
+        PROFILE: ${{ inputs.profile }}
+      run: |
+        set -euo pipefail
+        packages=(libwayland-dev libxkbcommon-dev libegl1-mesa-dev libgles2-mesa-dev
+          libgbm-dev libudev-dev libinput-dev libseat-dev libpulse-dev libdisplay-info-dev pkg-config)
+        if [[ "$PROFILE" == full ]]; then
+          packages+=(libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool wev foot
+            fuzzel wofi shared-mime-info kanshi wlr-randr swayidle swaylock wayland-protocols
+            python3-gi gir1.2-gtk-4.0 fontconfig fonts-dejavu-core pulseaudio pulseaudio-utils
+            fcitx5 fcitx5-mozc dbus-x11 wayland-utils)
+        elif [[ "$PROFILE" != dev ]]; then
+          echo "Unknown package profile: $PROFILE" >&2
+          exit 1
+        fi
+        mkdir -p /tmp/viwm-apt-archives
+        start=$SECONDS
+        sudo apt-get -o Acquire::Retries=3 update
+        # The exact package plan includes dependencies, versions, and changes
+        # in the runner image. Never restore packages across Ubuntu versions.
+        plan=$(sudo env LC_ALL=C apt-get --simulate install "${packages[@]}")
+        . /etc/os-release
+        digest=$( { printf '%s\n' "${packages[@]}"; printf '%s\n' "$plan" | sed -n '/^Inst /p' | sort; } | sha256sum | cut -d' ' -f1)
+        printf 'key=viwm-apt-v1-%s-%s-%s-%s-%s\n' "$ID" "$VERSION_ID" "$(dpkg --print-architecture)" "$PROFILE" "$digest" >> "$GITHUB_OUTPUT"
+        printf 'packages=%s\n' "${packages[*]}" >> "$GITHUB_OUTPUT"
+        printf 'APT index/plan: %ss\n' "$((SECONDS - start))"
+    - name: Restore APT archives
+      id: archives
+      uses: actions/cache/restore@v4
+      continue-on-error: true
+      with:
+        path: /tmp/viwm-apt-archives/*.deb
+        key: ${{ steps.plan.outputs.key }}
+    - name: Download missing APT archives
+      shell: bash
+      env:
+        PACKAGES: ${{ steps.plan.outputs.packages }}
+      run: |
+        set -euo pipefail
+        read -r -a packages <<< "$PACKAGES"
+        start=$SECONDS
+        # Preserve the downloaded .deb files prior to installation. APT
+        # checks the requested versions against the freshly updated indexes.
+        sudo apt-get -o Dir::Cache::archives=/tmp/viwm-apt-archives -o Acquire::Retries=3 \
+          --download-only install -y "${packages[@]}"
+        # APT's private partial/ directory is intentionally unreadable to the runner.
+        find /tmp/viwm-apt-archives -maxdepth 1 -type f -name '*.deb' -printf '%s\n' | awk '{ sum += $1; n++ } END { printf "APT archives: %d files, %.1f MiB\n", n, sum / 1048576 }'
+        printf 'APT download phase: %ss\n' "$((SECONDS - start))"
+    - name: Save downloaded APT archives
+      if: steps.archives.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      continue-on-error: true
+      with:
+        path: /tmp/viwm-apt-archives/*.deb
+        key: ${{ steps.plan.outputs.key }}
+    - name: Install cached APT archives
+      if: inputs.download-only != 'true'
+      shell: bash
+      env:
+        PACKAGES: ${{ steps.plan.outputs.packages }}
+      run: |
+        set -euo pipefail
+        read -r -a packages <<< "$PACKAGES"
+        start=$SECONDS
+        sudo apt-get -o Dir::Cache::archives=/tmp/viwm-apt-archives --no-download install -y "${packages[@]}"
+        printf 'APT install phase: %ss\n' "$((SECONDS - start))"
