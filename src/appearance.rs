@@ -1,4 +1,6 @@
 //! Startup-only session and appearance configuration. No watcher or reload path.
+use crate::input::bindings::Binding;
+
 use std::{
     ffi::OsStr,
     fs::OpenOptions,
@@ -29,6 +31,7 @@ pub(crate) struct Appearance {
 struct SessionOptions {
     launcher: Option<String>,
     positions: Vec<(String, (i32, i32))>,
+    bindings: Vec<Binding>,
 }
 
 type ParsedConfig = (Appearance, Option<String>, bool, SessionOptions);
@@ -100,6 +103,15 @@ impl Appearance {
                     return Err(invalid());
                 }
                 session.positions.push((name.to_owned(), (x, y)));
+                continue;
+            }
+            if let Some(binding) = Binding::parse(key, field) {
+                session.bindings.push(binding.map_err(|message| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("Invalid binding on line {}: {message}", index + 1),
+                    )
+                })?);
                 continue;
             }
             let bit = match key {
@@ -187,6 +199,8 @@ impl Appearance {
                 "Appearance requires toolbar_height 12..64 and font_size 8..32 (at least 4px smaller than the height)",
             ));
         }
+        session.bindings = Binding::resolve(session.bindings)
+            .map_err(|message| io::Error::new(io::ErrorKind::InvalidData, message))?;
         value.cell_width = value.font_size;
         Ok((value, font, multi_monitor, session))
     }
@@ -309,6 +323,12 @@ fn read(path: &Path, required: bool) -> io::Result<ParsedConfig> {
 
 static APPEARANCE: OnceLock<Appearance> = OnceLock::new();
 static SESSION: OnceLock<SessionOptions> = OnceLock::new();
+
+pub(crate) fn global_bindings() -> &'static [Binding] {
+    SESSION
+        .get()
+        .map_or(&[], |session| session.bindings.as_slice())
+}
 
 pub(crate) fn launcher_command() -> &'static str {
     SESSION
@@ -517,5 +537,15 @@ mod tests {
             Some(PathBuf::from("/home/me/.config/viwm/config"))
         );
         assert_eq!(path(None, None), None);
+    }
+    #[test]
+    fn keybinding_config_parses_at_startup_and_rejects_conflicts() {
+        let (_, _, _, session) =
+            Appearance::parse("focus_left = Super+Ctrl+h\nmove_window_left = Super+Alt+h\n")
+                .unwrap();
+        assert!(!session.bindings.is_empty());
+        assert!(Appearance::parse("focus_left = Super+l").is_err());
+        assert!(Appearance::parse("focus_left = Super+Ctrl+h\nfocus_left = Alt+h").is_err());
+        assert!(Appearance::parse("focus_left = Ctrl+Alt+F1").is_err());
     }
 }

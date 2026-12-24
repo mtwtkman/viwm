@@ -42,6 +42,7 @@ jobs:
           cargo +stable build --features test-privacy-shield
           VIWM_TEST_PRIVACY_SHIELD=1 bash tests/nested-input.sh ./target/debug/viwm
           bash tests/nested-focus-prefix.sh ./target/debug/viwm
+          bash tests/nested-focus-prefix.sh ./target/debug/viwm configured
           bash tests/nested-exit.sh ./target/debug/viwm
           bash tests/nested-keymap.sh ./target/debug/viwm
           bash tests/nested-first-buffer.sh ./target/debug/viwm

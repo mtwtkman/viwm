@@ -1,3 +1,5 @@
+pub(crate) mod bindings;
+
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
@@ -129,7 +131,8 @@ impl ModalSequence {
                                 )),
                                 "tab" => KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Tab)),
                                 "" => KeyboardAction::Swallow,
-                                _ => KeyboardAction::UnknownCommand,
+                                _ => bindings::named_action(text)
+                                    .unwrap_or(KeyboardAction::UnknownCommand),
                             };
                             *self = Self::Idle;
                             return Some(action);
@@ -504,6 +507,28 @@ impl ViWm {
                         state.focus_prefix_started = None;
                         state.modal_sequence = ModalSequence::Command(String::new());
                         return Some(KeyboardAction::Swallow);
+                    }
+                    if (modifiers.logo || modifiers.ctrl || modifiers.alt || modifiers.shift)
+                        && state.modal_sequence.command().is_none()
+                    {
+                        let configured = crate::appearance::global_bindings();
+                        if modifiers.logo || !configured.is_empty() {
+                            let symbol = key
+                                .raw_latin_sym_or_raw_current_sym()
+                                .unwrap_or_else(|| key.modified_sym());
+                            if let Some(action) = bindings::lookup(
+                                configured,
+                                symbol,
+                                modifiers.logo,
+                                modifiers.ctrl,
+                                modifiers.alt,
+                                modifiers.shift,
+                            ) {
+                                state.focus_prefix_started = None;
+                                state.modal_sequence = ModalSequence::Idle;
+                                return Some(action);
+                            }
+                        }
                     }
                     if state.input_mode == InputMode::Insert
                         && !modifiers.logo

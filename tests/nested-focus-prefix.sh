@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 binary=$(realpath "${1:-target/debug/viwm}")
-xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp' bash -s -- "$binary" <<'INNER'
+xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp' bash -s -- "$binary" "${2:-default}" <<'INNER'
 set -euo pipefail
 unset WAYLAND_DISPLAY WAYLAND_SOCKET
 export LIBGL_ALWAYS_SOFTWARE=1
@@ -28,7 +28,15 @@ printf '%s\n' "$WAYLAND_DISPLAY" > "$XDG_RUNTIME_DIR/socket"
 exec stdbuf -oL wev > "$XDG_RUNTIME_DIR/first.log" 2>&1
 CLIENT
 chmod +x "$XDG_RUNTIME_DIR/client"
-"$1" -c "$XDG_RUNTIME_DIR/client" >"$XDG_RUNTIME_DIR/viwm.log" 2>&1 &
+args=()
+if [[ $2 == configured ]]; then
+    cat >"$XDG_RUNTIME_DIR/config" <<'CONFIG'
+focus_left = Super+Alt+h
+move_window_left = Super+Ctrl+h
+CONFIG
+    args+=(--config "$XDG_RUNTIME_DIR/config")
+fi
+"$1" "${args[@]}" -c "$XDG_RUNTIME_DIR/client" >"$XDG_RUNTIME_DIR/viwm.log" 2>&1 &
 pid=$!
 wait_for() {
     local attempt
@@ -54,6 +62,43 @@ wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+enter:' "$first"
 WAYLAND_DISPLAY=$(cat "$XDG_RUNTIME_DIR/socket") stdbuf -oL wev >"$right" 2>&1 &
 second=$!
 wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+enter:' "$right"
+
+# The same real client test also exercises an override loaded at startup.
+if [[ $2 == configured ]]; then
+    # Previous default must be released to the client, while configured focus
+    # and move actions consume their keys and preserve Insert mode.
+    xdotool key Super_L+h 3
+    wait_for grep -Fq "utf8: '3'" "$right"
+    wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+key:.*key: 43; state:' "$right"
+    old_count=$(grep -Ec 'wl_keyboard[^]]*\][[:space:]]+key:.*key: 43; state:' "$right")
+    xdotool key Super_L+Alt_L+h a
+    wait_for grep -Fq "utf8: 'a'" "$first"
+    xdotool key Super_L+l b
+    wait_for grep -Fq "utf8: 'b'" "$right"
+    xdotool key Super_L+Ctrl_L+h c
+    wait_for grep -Fq "utf8: 'c'" "$right"
+    xdotool mousemove --window "$host" 30 100 click 1
+    xdotool key d
+    wait_for grep -Fq "utf8: 'd'" "$right"
+    xdotool key Super_L+Shift_L+l e
+    wait_for grep -Fq "utf8: 'e'" "$right"
+    host_width=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^WIDTH=//p')
+    xdotool mousemove --window "$host" "$((host_width - 30))" 100 click 1
+    xdotool key f
+    wait_for grep -Fq "utf8: 'f'" "$right"
+    [[ $(grep -Ec 'wl_keyboard[^]]*\][[:space:]]+key:.*key: 43; state:' "$right") == "$old_count" ]]
+    if grep -Eq 'wl_keyboard[^]]*\][[:space:]]+key:.*key: 43; state:' "$first"; then
+        echo 'Configured chord leaked to the other client.' >&2; exit 1
+    fi
+    printf 'Configured Super+Alt focus and Super+Ctrl move worked; prior default forwarded and mode stayed Insert.\n'
+    exit 0
+fi
+
+xdotool key Super_L+h 1
+wait_for grep -Fq "utf8: '1'" "$first"
+xdotool key Super_L+l 2
+wait_for grep -Fq "utf8: '2'" "$right"
+printf 'Direct default Super+h/l focus worked, with client text immediately forwarded.\n'
 
 # No mode switches: the next ordinary letter must be delivered to the new tile.
 xdotool key Super_L+w h a

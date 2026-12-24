@@ -71,15 +71,15 @@ and cancel with Esc (or Backspace on an empty command).
 | `Super+Esc` / `Super+[` | Enter Normal |
 | `i` | Return to Insert |
 | `hjkl` | Focus a neighboring window (Normal) |
-| `Super+w`, then `hjkl` | Focus without switching to Normal |
-| `Super+w`, then `Shift+hjkl` | Move a window without switching to Normal |
+| `Super+hjkl` | Focus without switching to Normal |
+| `Super+Shift+hjkl` | Move a window without switching to Normal |
 | `Shift+hjkl` | Swap windows (Normal) |
 | `+` / `-`, `>` / `<` | Resize height or width (Normal) |
-| `Super+w`, then `=` | Equalize splits |
+| `Super+=` | Equalize splits |
 | `s` / `v` | Select the next top/bottom or side-by-side split (Normal) |
 | `t`, `gt` / `gT`, `Shift+t` | Create, cycle, or close an empty tab (Normal) |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Move the focused window to the next/previous tab (Normal) |
-| `f` | Toggle fullscreen (Normal) |
+| `f` (Normal) / `Super+f` | Toggle fullscreen |
 | `Alt+Space` | Launch an app with the configured launcher (same as `:app`) |
 | `Super+Enter` | Reopen the startup client (native) |
 | `Ctrl+Alt+F1–F12` | Switch TTY (native) |
@@ -201,6 +201,27 @@ a usable connector returns. Reconnecting creates a new output workspace;
 migrated tabs stay where they were moved. An active session lock is preserved
 across topology changes. Mirroring, fractional scale and multiple GPUs are
 outside the scope.
+
+### Direct window keybindings
+
+Optional startup-only action bindings override the corresponding direct defaults:
+
+```ini
+focus_left = Super+h
+move_window_left = Super+Ctrl+h
+toggle_fullscreen = Super+f
+```
+
+Modifiers are `Super`, `Ctrl`, `Alt`, and `Shift`; combine them with `+`
+and an XKB key name. Modifiers match exactly. Unspecified actions retain their
+default direct shortcuts; a customized action's previous direct chord is not
+reserved. Duplicate actions, conflicting chords, and reserved session/mode
+shortcuts are rejected. Choose chords that do not conflict with client typing.
+Supported action names: `focus_{left,down,up,right}`,
+`move_window_{left,down,up,right}`, `resize_{height,width}_{grow,shrink}`,
+`equalize`, `toggle_fullscreen`, `close_window`, `split_horizontal`,
+and `split_vertical`. The same named actions can be entered as Ex commands.
+The former Super+w prefix remains temporarily compatible during migration.
 
 ### Session initialization
 
