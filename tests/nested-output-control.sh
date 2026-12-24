@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 binary=$(realpath "${1:-target/debug/viwm}")
-xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp -noreset' bash -s -- "$binary" <<'INNER'
+tests=$(realpath "$(dirname "$0")")
+xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp -noreset' bash -s -- "$binary" "$tests" <<'INNER'
 set -euo pipefail
 unset WAYLAND_DISPLAY WAYLAND_SOCKET
-export LIBGL_ALWAYS_SOFTWARE=1 VIWM_TEST_DUAL_OUTPUT=1 VIWM_TEST_OUTPUT_HOTPLUG=1 VIWM_TEST_OUTPUT_CONTROL=1
+export LIBGL_ALWAYS_SOFTWARE=1 VIWM_TEST_DUAL_OUTPUT=1 VIWM_TEST_OUTPUT_HOTPLUG=1 VIWM_TEST_OUTPUT_CONTROL=1 VIWM_TEST_SESSION_LOCK=1
 export XDG_RUNTIME_DIR
 XDG_RUNTIME_DIR=$(mktemp -d)
 export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config" XDG_CACHE_HOME="$XDG_RUNTIME_DIR/cache"
 d=$XDG_RUNTIME_DIR
-pid= kanshi_pid=
+pid= kanshi_pid= locker=
 cleanup() {
     local result=$?
-    for child in "$kanshi_pid" "$pid"; do
+    for child in "$locker" "$kanshi_pid" "$pid"; do
         [[ -z $child ]] || kill "$child" 2>/dev/null || :
         [[ -z $child ]] || wait "$child" 2>/dev/null || :
     done
@@ -61,8 +62,16 @@ position_is() {
         END { exit !ok }
     '
 }
-wait_for position_is test-left 0,0
-wait_for position_is test-right "$half,0"
+enabled_is() {
+    local status
+    status=$(wlr-randr 2>/dev/null) || return 1
+    printf '%s\n' "$status" | awk -v name="$1" -v enabled="$2" '
+        /^[^[:space:]]/ { active = ($1 == name) }
+        active && /Enabled:/ { gsub(/[[:space:]]/, "", $0); if ($0 == "Enabled:" enabled) ok=1 }
+        END { exit !ok }
+    '
+}
+write_dual() {
 cat >"$d/kanshi.conf" <<CONFIG
 profile dual {
     output test-left enable position $half,0
@@ -72,6 +81,18 @@ profile single {
     output test-left enable position 0,0
 }
 CONFIG
+}
+write_docked() {
+cat >"$d/kanshi.conf" <<CONFIG
+profile docked {
+    output test-left disable
+    output test-right enable position 0,0
+}
+CONFIG
+}
+wait_for position_is test-left 0,0
+wait_for position_is test-right "$half,0"
+write_dual
 WAYLAND_DEBUG=client kanshi -c "$d/kanshi.conf" >"$d/kanshi.log" 2>&1 &
 kanshi_pid=$!
 wait_for position_is test-left "$half,0"
@@ -83,13 +104,13 @@ printf 'Real kanshi applied a complete reversed-output position profile.\n'
 wlr-randr --dryrun --output test-left --pos 0,0 --output test-right --pos "$half,0" >"$d/test.log" 2>&1
 position_is test-left "$half,0"
 position_is test-right 0,0
-# Reject overlapping geometry and unsupported enable/disable or scale
-# changes without modifying either output.
+# Reject overlapping geometry, disabling every output, and unsupported
+# scale changes without modifying either output.
 if wlr-randr --output test-left --pos 0,0 >"$d/overlap.log" 2>&1; then
     echo 'Overlapping output configuration unexpectedly succeeded.' >&2; exit 1
 fi
-if wlr-randr --output test-left --off >"$d/disable.log" 2>&1; then
-    echo 'Unsupported disable unexpectedly succeeded.' >&2; exit 1
+if wlr-randr --output test-left --off --output test-right --off >"$d/disable.log" 2>&1; then
+    echo 'All-disabled configuration unexpectedly succeeded.' >&2; exit 1
 fi
 if wlr-randr --output test-left --scale 2 >"$d/scale.log" 2>&1; then
     echo 'Unsupported scale unexpectedly succeeded.' >&2; exit 1
@@ -97,6 +118,20 @@ fi
 position_is test-left "$half,0"
 position_is test-right 0,0
 printf 'Test did not mutate positions; unsupported configurations were rejected atomically.\n'
+
+# Change the profile while both heads remain connected. A disabled physical
+# head stays advertised, and config success follows the nested presentation.
+write_docked
+kill -HUP "$kanshi_pid"
+wait_for enabled_is test-left no
+wait_for enabled_is test-right yes
+wait_for position_is test-right 0,0
+write_dual
+kill -HUP "$kanshi_pid"
+wait_for enabled_is test-left yes
+wait_for position_is test-left "$half,0"
+wait_for position_is test-right 0,0
+printf 'Real kanshi disabled and re-enabled a connected head without dropping it from the manager.\n'
 
 # Real kanshi observes removed/recreated heads and reapplies the matching
 # profile. Simulated disconnect retains the surviving physical mode.
@@ -110,4 +145,26 @@ wait_for position_is test-left "$half,0"
 wait_for position_is test-right 0,0
 kill -0 "$kanshi_pid"
 printf 'Kanshi observed unplug/replug and reapplied the configured profile.\n'
+
+# Change enable policy while locked. Disabled output has no scanout;
+# re-enabled output must receive its own protected lock surface.
+swaylock --config /dev/null --color 224466 >"$d/lock.log" 2>&1 &
+locker=$!
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel 10 100 224466
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel "$((half + 10))" 100 224466
+write_docked
+kill -HUP "$kanshi_pid"
+wait_for enabled_is test-left no
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel 10 100 224466
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel "$((half + 10))" 100 000000
+write_dual
+kill -HUP "$kanshi_pid"
+wait_for enabled_is test-left yes
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel 10 100 224466
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel "$((half + 10))" 100 224466
+kill "$locker"
+wait "$locker" || :
+locker=
+wait_for python3 "$2/toolbar-pixels.py" "$host" black "$width" "$height"
+printf 'Kanshi enable/disable while locked preserved protected frames and black on locker loss.\n'
 INNER

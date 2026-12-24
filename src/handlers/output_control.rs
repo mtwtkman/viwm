@@ -1,7 +1,6 @@
-//! Minimal wlr-output-management-v1 server. The native backend initially
-//! exposes existing connected heads and supports transactional placement.
+//! wlr-output-management-v1 server with backend-confirmed enable transactions.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 
@@ -41,6 +40,7 @@ struct HeadState {
     model: String,
     mode: Mode,
     position: (i32, i32),
+    enabled: bool,
 }
 
 impl HeadState {
@@ -54,6 +54,7 @@ impl HeadState {
             model: physical.model,
             mode: output.current_mode()?,
             position: (bounds.loc.x, bounds.loc.y),
+            enabled: true,
         })
     }
 }
@@ -98,11 +99,13 @@ impl Advertised {
         mode.size(info.mode.size.w, info.mode.size.h);
         mode.refresh(info.mode.refresh);
         mode.preferred();
-        head.enabled(1);
-        head.current_mode(&mode);
-        head.position(info.position.0, info.position.1);
-        head.transform(wl_output::Transform::Normal);
-        head.scale(1.0);
+        head.enabled(i32::from(info.enabled));
+        if info.enabled {
+            head.current_mode(&mode);
+            head.position(info.position.0, info.position.1);
+            head.transform(wl_output::Transform::Normal);
+            head.scale(1.0);
+        }
         Some(Self { info, head, mode })
     }
 
@@ -120,13 +123,49 @@ struct Connection {
     heads: BTreeMap<String, Advertised>,
 }
 
+// Connected connectors are distinct from enabled wl_output objects.
+pub(crate) type HeadInventory = Vec<(String, (u16, u16), u32)>;
+
+#[derive(Clone, Default)]
+pub(crate) struct OutputPolicy {
+    positions: BTreeMap<String, (i32, i32)>,
+    disabled: BTreeSet<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct OutputPlan {
+    pub(crate) positions: BTreeMap<String, (i32, i32)>,
+    pub(crate) disabled: BTreeSet<String>,
+}
+
+pub(crate) struct PendingApply {
+    resource: ZwlrOutputConfigurationV1,
+    pub(crate) plan: OutputPlan,
+}
+
+impl PendingApply {
+    pub(crate) fn alive(&self) -> bool {
+        self.resource.is_alive()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ApplyResult {
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
 pub(crate) struct OutputControl {
     serial: u32,
     heads: Vec<HeadState>,
     clients: Vec<Connection>,
     // Session-local overrides survive a scanout/VT reconstruction. A
     // client can replace them with a new complete configuration.
-    positions: BTreeMap<String, (i32, i32)>,
+    policy: OutputPolicy,
+    inventory: Option<HeadInventory>,
+    pending: Option<PendingApply>,
+    busy: bool,
 }
 
 impl OutputControl {
@@ -135,12 +174,54 @@ impl OutputControl {
             serial: SERIAL_COUNTER.next_serial().into(),
             heads: Vec::new(),
             clients: Vec::new(),
-            positions: BTreeMap::new(),
+            policy: OutputPolicy::default(),
+            inventory: None,
+            pending: None,
+            busy: false,
         }
     }
 
     pub(crate) fn position(&self, name: &str) -> Option<(i32, i32)> {
-        self.positions.get(name).copied()
+        self.policy.positions.get(name).copied()
+    }
+
+    pub(crate) fn disabled(&self) -> &BTreeSet<String> {
+        &self.policy.disabled
+    }
+
+    pub(crate) fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(crate) fn take_pending(&mut self) -> Option<PendingApply> {
+        self.pending.take()
+    }
+
+    pub(crate) fn install_policy(&mut self, plan: &OutputPlan) -> OutputPolicy {
+        let old = self.policy.clone();
+        self.policy
+            .positions
+            .extend(plan.positions.iter().map(|(k, v)| (k.clone(), *v)));
+        for name in plan.positions.keys() {
+            self.policy.disabled.remove(name);
+        }
+        self.policy.disabled.extend(plan.disabled.iter().cloned());
+        old
+    }
+
+    pub(crate) fn restore_policy(&mut self, old: OutputPolicy) {
+        self.policy = old;
+    }
+
+    pub(crate) fn finish(&mut self, pending: PendingApply, result: ApplyResult) {
+        self.busy = false;
+        if pending.resource.is_alive() {
+            match result {
+                ApplyResult::Succeeded => pending.resource.succeeded(),
+                ApplyResult::Failed => pending.resource.failed(),
+                ApplyResult::Cancelled => pending.resource.cancelled(),
+            }
+        }
     }
 
     fn sync(&mut self, dh: &DisplayHandle, heads: Vec<HeadState>) {
@@ -173,10 +254,18 @@ impl OutputControl {
             }
             for info in &self.heads {
                 if let Some(advertised) = connection.heads.get_mut(&info.name) {
-                    if advertised.info.position != info.position {
+                    if advertised.info.enabled != info.enabled {
+                        advertised.head.enabled(i32::from(info.enabled));
+                        if info.enabled {
+                            advertised.head.current_mode(&advertised.mode);
+                            advertised.head.position(info.position.0, info.position.1);
+                            advertised.head.transform(wl_output::Transform::Normal);
+                            advertised.head.scale(1.0);
+                        }
+                    } else if info.enabled && advertised.info.position != info.position {
                         advertised.head.position(info.position.0, info.position.1);
-                        advertised.info.position = info.position;
                     }
+                    advertised.info = info.clone();
                 } else if let Some(advertised) =
                     Advertised::new(dh, &client, &connection.manager, info.clone())
                 {
@@ -272,7 +361,7 @@ enum Rejection {
 fn placements(
     heads: &[HeadState],
     requests: &BTreeMap<String, RequestedHead>,
-) -> Result<BTreeMap<String, (i32, i32)>, Rejection> {
+) -> Result<OutputPlan, Rejection> {
     if heads.is_empty() {
         return Err(Rejection::Unsupported);
     }
@@ -281,15 +370,18 @@ fn placements(
         return Err(Rejection::Incomplete);
     }
     let mut result = BTreeMap::new();
+    let mut disabled = BTreeSet::new();
     let mut occupied = Vec::<(i32, i32, i32, i32)>::new();
+    let mut automatic = Vec::new();
     for head in heads {
         let request = &requests[&head.name];
-        // Position-only first stage: no modeset or disabling a connector.
-        // Reject unsupported requests before committing any state.
-        if !request.enabled
-            || request
-                .transform
-                .is_some_and(|value| value != wl_output::Transform::Normal)
+        if !request.enabled {
+            disabled.insert(head.name.clone());
+            continue;
+        }
+        if request
+            .transform
+            .is_some_and(|value| value != wl_output::Transform::Normal)
             || request.scale.is_some_and(|value| value != 1.0)
         {
             return Err(Rejection::Unsupported);
@@ -302,23 +394,41 @@ fn placements(
                 return Err(Rejection::Unsupported);
             }
         }
-        let (x, y) = request.position.unwrap_or(head.position);
+        let (w, h) = (head.mode.size.w, head.mode.size.h);
+        let Some((x, y)) = request.position.or(head.enabled.then_some(head.position)) else {
+            automatic.push(head);
+            continue;
+        };
         if !(-MAX_COORDINATE..=MAX_COORDINATE).contains(&x)
             || !(-MAX_COORDINATE..=MAX_COORDINATE).contains(&y)
-        {
-            return Err(Rejection::Unsupported);
-        }
-        let (w, h) = (head.mode.size.w, head.mode.size.h);
-        if occupied
-            .iter()
-            .any(|&(ox, oy, ow, oh)| x < ox + ow && ox < x + w && y < oy + oh && oy < y + h)
+            || occupied
+                .iter()
+                .any(|&(ox, oy, ow, oh)| x < ox + ow && ox < x + w && y < oy + oh && oy < y + h)
         {
             return Err(Rejection::Unsupported);
         }
         occupied.push((x, y, w, h));
         result.insert(head.name.clone(), (x, y));
     }
-    Ok(result)
+    let mut x = occupied
+        .iter()
+        .map(|&(x, _, w, _)| x + w)
+        .max()
+        .unwrap_or(0);
+    for head in automatic {
+        if x > MAX_COORDINATE {
+            return Err(Rejection::Unsupported);
+        }
+        result.insert(head.name.clone(), (x, 0));
+        x += head.mode.size.w;
+    }
+    if result.is_empty() {
+        return Err(Rejection::Unsupported);
+    }
+    Ok(OutputPlan {
+        positions: result,
+        disabled,
+    })
 }
 
 impl ViWm {
@@ -330,7 +440,10 @@ impl ViWm {
     }
 
     pub(crate) fn refresh_output_control(&mut self) {
-        if self.output_control.is_none() {
+        let Some(control) = &self.output_control else {
+            return;
+        };
+        if control.busy {
             return;
         }
         let mut heads: Vec<_> = self
@@ -338,6 +451,31 @@ impl ViWm {
             .outputs()
             .filter_map(|output| HeadState::from_output(self, output))
             .collect();
+        if let Some(inventory) = &control.inventory {
+            // Disabled but connected outputs continue to be advertised.
+            heads.retain(|head| inventory.iter().any(|(name, _, _)| name == &head.name));
+            for (name, (width, height), refresh) in inventory {
+                if !heads.iter().any(|head| head.name == *name) {
+                    let model = if self.native {
+                        "DRM/KMS"
+                    } else {
+                        "nested dual output"
+                    };
+                    heads.push(HeadState {
+                        name: name.clone(),
+                        description: format!("viwm - {model} - {name}"),
+                        make: "viwm".into(),
+                        model: model.into(),
+                        mode: Mode {
+                            size: (i32::from(*width), i32::from(*height)).into(),
+                            refresh: (*refresh * 1000) as i32,
+                        },
+                        position: control.position(name).unwrap_or((0, 0)),
+                        enabled: false,
+                    })
+                }
+            }
+        }
         heads.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         self.output_control
             .as_mut()
@@ -345,13 +483,18 @@ impl ViWm {
             .sync(&self.display_handle, heads);
     }
 
-    pub(crate) fn clear_output_control_heads(&mut self) {
+    pub(crate) fn set_output_control_inventory(&mut self, inventory: HeadInventory) {
         if let Some(control) = self.output_control.as_mut() {
-            control.sync(&self.display_handle, Vec::new());
+            control.inventory = Some(inventory);
         }
+        self.refresh_output_control();
     }
 
-    fn apply_output_positions(&mut self, positions: BTreeMap<String, (i32, i32)>) {
+    pub(crate) fn clear_output_control_heads(&mut self) {
+        self.set_output_control_inventory(Vec::new());
+    }
+
+    pub(crate) fn apply_output_positions(&mut self, positions: BTreeMap<String, (i32, i32)>) {
         let outputs: Vec<_> = self.space.outputs().cloned().collect();
         for output in &outputs {
             let position = positions[&output.name()].into();
@@ -363,11 +506,6 @@ impl ViWm {
             self.retile_output(output);
             self.arrange_launcher(output);
         }
-        self.output_control
-            .as_mut()
-            .unwrap()
-            .positions
-            .extend(positions);
         self.refresh_pointer(Clock::<Monotonic>::new().now().as_millis());
         self.sync_cursor_output();
     }
@@ -549,23 +687,41 @@ impl Dispatch<ZwlrOutputConfigurationV1, Configuration> for ViWm {
                     return;
                 }
                 match placements(&control.heads, &transaction.entries) {
-                    Ok(positions) => {
+                    Ok(plan) => {
                         drop(transaction);
-                        if matches!(request, config::Request::Apply) {
-                            if state.space.outputs().count() != positions.len()
+                        if control.busy {
+                            resource.failed();
+                            return;
+                        }
+                        if matches!(request, config::Request::Test) {
+                            resource.succeeded();
+                            return;
+                        }
+                        let enabled_changed = control
+                            .heads
+                            .iter()
+                            .any(|head| head.enabled != plan.positions.contains_key(&head.name));
+                        if enabled_changed {
+                            let control = state.output_control.as_mut().unwrap();
+                            control.busy = true;
+                            control.pending = Some(PendingApply {
+                                resource: resource.clone(),
+                                plan,
+                            });
+                        } else {
+                            if state.space.outputs().count() != plan.positions.len()
                                 || state
                                     .space
                                     .outputs()
-                                    .any(|output| !positions.contains_key(&output.name()))
+                                    .any(|output| !plan.positions.contains_key(&output.name()))
                             {
                                 resource.cancelled();
                                 return;
                             }
-                            state.apply_output_positions(positions);
+                            state.output_control.as_mut().unwrap().install_policy(&plan);
+                            state.apply_output_positions(plan.positions);
                             resource.succeeded();
                             state.refresh_output_control();
-                        } else {
-                            resource.succeeded();
                         }
                     }
                     Err(Rejection::Incomplete) => resource.post_error(
@@ -693,6 +849,7 @@ mod tests {
                 refresh: 60_000,
             },
             position: (x, 0),
+            enabled: true,
         }
     }
 
@@ -717,11 +874,18 @@ mod tests {
                 },
             ),
         ]);
-        assert_eq!(placements(&heads, &requests).unwrap()["a"], (100, 0));
+        assert_eq!(
+            placements(&heads, &requests).unwrap().positions["a"],
+            (100, 0)
+        );
         requests.get_mut("b").unwrap().position = Some((100, 0));
         assert_eq!(placements(&heads, &requests), Err(Rejection::Unsupported));
         requests.get_mut("b").unwrap().position = Some((0, 0));
         requests.get_mut("b").unwrap().enabled = false;
+        let plan = placements(&heads, &requests).unwrap();
+        assert_eq!(plan.disabled, BTreeSet::from(["b".into()]));
+        assert_eq!(plan.positions.len(), 1);
+        requests.get_mut("a").unwrap().enabled = false;
         assert_eq!(placements(&heads, &requests), Err(Rejection::Unsupported));
         requests.remove("b");
         assert_eq!(placements(&heads, &requests), Err(Rejection::Incomplete));

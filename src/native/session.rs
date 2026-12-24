@@ -5,7 +5,10 @@ use super::{
 };
 use crate::{
     cursor::CursorRenderer,
-    handlers::session_lock::LockFrame,
+    handlers::{
+        output_control::{ApplyResult, OutputPolicy, PendingApply},
+        session_lock::LockFrame,
+    },
     input::NativeKeyAction,
     toolbar::{DesktopOverlay, Toolbar},
     ViWm,
@@ -212,11 +215,20 @@ impl Scanout {
         handle: &LoopHandle<'static, ViWm>,
         multi_monitor: bool,
         preferred_gpu: Option<&Path>,
+        strict: Option<&std::collections::BTreeMap<String, (i32, i32)>>,
         state: &mut ViWm,
         registered: &mut InlineList<RegisteredOutput>,
     ) -> RunResult<Self> {
-        let (fd, mut device, natives, notifier) =
-            NativeDevice::open(session, multi_monitor, preferred_gpu)?;
+        let (fd, mut device, natives, notifier) = NativeDevice::open(
+            session,
+            multi_monitor,
+            preferred_gpu,
+            state
+                .output_control
+                .as_ref()
+                .map(|control| control.disabled()),
+            strict,
+        )?;
         let events = Rc::new(RefCell::new(ScanoutEvents::default()));
         let drm_events = events.clone();
         let mut tracked = InlineList::default();
@@ -334,7 +346,9 @@ impl Scanout {
         }
         state.refresh_pointer(Clock::<Monotonic>::new().now().as_millis());
         state.sync_cursor_output();
-        state.refresh_output_control();
+        if let Some(topology) = &device.topology {
+            state.set_output_control_inventory(topology.clone());
+        }
 
         Ok(Self {
             outputs,
@@ -499,6 +513,19 @@ fn no_connected_output(error: &(dyn std::error::Error + 'static)) -> bool {
         .is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
 }
 
+fn abort_output_apply(
+    state: &mut ViWm,
+    applying: &mut Option<Box<(PendingApply, OutputPolicy)>>,
+    result: ApplyResult,
+) {
+    if let Some(apply) = applying.take() {
+        let (pending, old) = *apply;
+        let control = state.output_control.as_mut().unwrap();
+        control.restore_policy(old);
+        control.finish(pending, result);
+    }
+}
+
 fn release_input(state: &mut ViWm, pressed_buttons: &mut BTreeSet<u32>) {
     let time = Clock::<Monotonic>::new().now().as_millis();
     state.release_pressed_keys(time);
@@ -635,6 +662,7 @@ fn run_session(
         &handle,
         multi_monitor,
         None,
+        None,
         &mut state,
         &mut registered,
     )?;
@@ -656,11 +684,12 @@ fn run_session(
     } else {
         None
     };
-    let mut scanout = Some(initial);
     state.enable_session_lock();
     if multi_monitor {
         state.enable_output_control();
+        state.set_output_control_inventory(initial.device.topology.clone().unwrap_or_default());
     }
+    let mut scanout = Some(initial);
     let input_paused = paused.clone();
     let input_ready = Rc::new(Cell::new(false));
     let accepts_input = input_ready.clone();
@@ -713,11 +742,13 @@ fn run_session(
     // never as a recurring healthy-session polling timer.
     let mut retry_at: Option<Instant> = None;
     let mut waiting_for_connector = false;
+    let mut applying: Option<Box<(PendingApply, OutputPolicy)>> = None;
 
     loop {
         let active = session.is_active();
         let transition = scanout_change(scanout.is_some(), active, paused.get());
         if matches!(transition, ScanoutChange::Close | ScanoutChange::Replace) {
+            abort_output_apply(&mut state, &mut applying, ApplyResult::Cancelled);
             let mut previous = scanout.take().unwrap();
             previous.device.drm.pause();
             cursor = CursorRenderer::default();
@@ -773,6 +804,7 @@ fn run_session(
                         .unwrap_or(true)
             });
             if changed {
+                abort_output_apply(&mut state, &mut applying, ApplyResult::Cancelled);
                 eprintln!("Native output topology changed; rebuilding scanout.");
                 input_ready.set(false);
                 state.set_idle_output_active(false);
@@ -783,6 +815,49 @@ fn run_session(
                 disable_scanout(&mut scanout);
                 state.native_action = None;
                 vt_handoff = None;
+                awaiting_resume_flip = true;
+                if let Some(sampler) = sampler.as_mut() {
+                    sampler.tick(now, false, &mut state);
+                }
+            }
+        }
+
+        // Startup clients may issue a profile before the first flip.
+        // Defer until the initial scanout is ready, rather than cancelling
+        // a valid request without a fresh serial to wake kanshi.
+        let ready_for_request = scanout.is_none() || (input_ready.get() && vt_handoff.is_none());
+        let pending = if ready_for_request {
+            state
+                .output_control
+                .as_mut()
+                .and_then(|control| control.take_pending())
+        } else {
+            None
+        };
+        if let Some(pending) = pending {
+            if scanout.is_none() || !pending.alive() {
+                state
+                    .output_control
+                    .as_mut()
+                    .unwrap()
+                    .finish(pending, ApplyResult::Cancelled);
+            } else {
+                let old = state
+                    .output_control
+                    .as_mut()
+                    .unwrap()
+                    .install_policy(&pending.plan);
+                applying = Some(Box::new((pending, old)));
+                input_ready.set(false);
+                state.set_idle_output_active(false);
+                input.suspend();
+                release_input(&mut state, &mut pressed_buttons.borrow_mut());
+                state.invalidate_lock_scanout();
+                cursor = CursorRenderer::default();
+                disable_scanout(&mut scanout);
+                state.native_action = None;
+                retry_at = None;
+                waiting_for_connector = false;
                 awaiting_resume_flip = true;
                 if let Some(sampler) = sampler.as_mut() {
                     sampler.tick(now, false, &mut state);
@@ -815,6 +890,7 @@ fn run_session(
                 &handle,
                 multi_monitor,
                 preferred_gpu.as_deref(),
+                applying.as_ref().map(|apply| &apply.0.plan.positions),
                 &mut state,
                 &mut registered,
             ) {
@@ -825,6 +901,13 @@ fn run_session(
                     waiting_for_connector = false;
                     awaiting_resume_flip = true;
                     eprintln!("Native session scanout acquired.");
+                }
+                Err(error) if applying.is_some() => {
+                    eprintln!("Output configuration failed; restoring previous policy: {error}");
+                    abort_output_apply(&mut state, &mut applying, ApplyResult::Failed);
+                    retry_at = None;
+                    waiting_for_connector = false;
+                    continue;
                 }
                 Err(error) if multi_monitor && no_connected_output(error.as_ref()) => {
                     // Retain the last workspaces and lock until a connector
@@ -861,6 +944,15 @@ fn run_session(
                 }
                 input_ready.set(true);
                 state.set_idle_output_active(true);
+                if let Some(apply) = applying.take() {
+                    let (pending, _) = *apply;
+                    state
+                        .output_control
+                        .as_mut()
+                        .unwrap()
+                        .finish(pending, ApplyResult::Succeeded);
+                    state.refresh_output_control();
+                }
             }
             if vt_handoff.is_some_and(|deadline| now >= deadline) {
                 eprintln!("Native session: no seat deactivation after VT request.");
@@ -911,6 +1003,13 @@ fn run_session(
                 current.deadline(!state.desktop_hidden && can_render),
                 vt_handoff,
                 resource_deadline,
+                (input_ready.get()
+                    && vt_handoff.is_none()
+                    && state
+                        .output_control
+                        .as_ref()
+                        .is_some_and(|control| control.has_pending()))
+                .then_some(now),
             ]
             .into_iter()
             .flatten()
@@ -924,6 +1023,7 @@ fn run_session(
                 // and retire old scanouts before recreating them. If reset
                 // fails, pause avoids restoring a previous DRM state on drop.
                 eprintln!("Native scanout failed; recovery pending: {error}");
+                abort_output_apply(&mut state, &mut applying, ApplyResult::Failed);
                 state.invalidate_lock_scanout();
                 cursor = CursorRenderer::default();
                 disable_scanout(&mut scanout);

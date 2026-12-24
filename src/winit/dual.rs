@@ -22,7 +22,10 @@ use smithay::{
 
 use crate::{
     cursor::CursorRenderer,
-    handlers::session_lock::LockFrame,
+    handlers::{
+        output_control::{ApplyResult, HeadInventory, OutputPlan},
+        session_lock::LockFrame,
+    },
     toolbar::{DesktopOverlay, Toolbar},
     ViWm,
 };
@@ -81,6 +84,83 @@ fn configure(state: &mut ViWm, output: &Output, width: i32, height: i32, x: i32)
     state.arrange_launcher(output);
 }
 
+fn fixture_inventory(width: i32, height: i32, dual: bool) -> HeadInventory {
+    let left = if dual { width / 2 } else { width };
+    let mut heads = vec![("test-left".into(), (left as u16, height as u16), 60)];
+    if dual {
+        heads.push((
+            "test-right".into(),
+            ((width - left) as u16, height as u16),
+            60,
+        ));
+    }
+    heads
+}
+
+fn configure_fixture(
+    state: &mut ViWm,
+    outputs: &mut Vec<FixtureOutput>,
+    inventory: &HeadInventory,
+    plan: &OutputPlan,
+) {
+    state.invalidate_lock_scanout();
+    for (name, (width, height), _) in inventory {
+        let Some(&(x, _)) = plan.positions.get(name) else {
+            continue;
+        };
+        if !outputs.iter().any(|entry| entry.output.name() == *name) {
+            outputs.push(new_output(state, name));
+        }
+        let output = &outputs
+            .iter()
+            .find(|entry| entry.output.name() == *name)
+            .unwrap()
+            .output;
+        configure(state, output, i32::from(*width), i32::from(*height), x);
+    }
+    let fallback = outputs
+        .iter()
+        .find(|entry| plan.positions.contains_key(&entry.output.name()))
+        .unwrap()
+        .output
+        .clone();
+    while let Some(index) = outputs
+        .iter()
+        .position(|entry| !plan.positions.contains_key(&entry.output.name()))
+    {
+        let removed = outputs.remove(index);
+        state.retire_output(&removed.output, &fallback);
+        state.display_handle.remove_global::<ViWm>(removed.global);
+    }
+    state.apply_output_positions(plan.positions.clone());
+    state.set_output_control_inventory(inventory.clone());
+}
+
+fn fixture_default_plan(state: &ViWm, inventory: &HeadInventory) -> OutputPlan {
+    let mut x = 0;
+    let mut positions = std::collections::BTreeMap::new();
+    let mut disabled = std::collections::BTreeSet::new();
+    let control = state.output_control.as_ref().unwrap();
+    for (name, (width, _), _) in inventory {
+        if control.disabled().contains(name) {
+            disabled.insert(name.clone());
+        } else {
+            positions.insert(name.clone(), (x, 0));
+            x += i32::from(*width);
+        }
+    }
+    if positions.is_empty() {
+        // Same fail-safe as native: keep one connected display reachable.
+        let name = &inventory[0].0;
+        positions.insert(name.clone(), (0, 0));
+        disabled.remove(name);
+    }
+    OutputPlan {
+        positions,
+        disabled,
+    }
+}
+
 pub(super) fn init(
     event_loop: &mut EventLoop<ViWm>,
     state: &mut ViWm,
@@ -99,8 +179,11 @@ pub(super) fn init(
         size.h,
         size.w / 2,
     );
-    if std::env::var_os("VIWM_TEST_OUTPUT_CONTROL").is_some() {
+    let control_enabled = std::env::var_os("VIWM_TEST_OUTPUT_CONTROL").is_some();
+    let mut inventory = fixture_inventory(size.w, size.h, true);
+    if control_enabled {
         state.enable_output_control();
+        state.set_output_control_inventory(inventory.clone());
     }
     // Test-only fixture: shrinking the host window simulates removing the
     // right display; growing it simulates a new Wayland output global.
@@ -115,6 +198,25 @@ pub(super) fn init(
         .insert_source(winit, move |event, _, state| {
             match event {
                 WinitEvent::Resized { size, .. } if size.w > 1 && size.h > 0 => {
+                    if control_enabled {
+                        if let Some(pending) = state
+                            .output_control
+                            .as_mut()
+                            .and_then(|control| control.take_pending())
+                        {
+                            state
+                                .output_control
+                                .as_mut()
+                                .unwrap()
+                                .finish(pending, ApplyResult::Cancelled);
+                        }
+                        inventory = fixture_inventory(size.w, size.h, !hotplug || size.w >= 900);
+                        let plan = fixture_default_plan(state, &inventory);
+                        configure_fixture(state, &mut outputs, &inventory, &plan);
+                        damage = OutputDamageTracker::new(size, 1.0, Transform::Flipped180);
+                        backend.window().request_redraw();
+                        return;
+                    }
                     // A removed output has no pixels in the new host
                     // framebuffer. Invalidate old presentation proof before
                     // retiring its global, just as native scanout replacement.
@@ -153,6 +255,31 @@ pub(super) fn init(
                 WinitEvent::Input(event) => state.process_input_event(event),
                 WinitEvent::Redraw => {
                     let size = backend.window_size();
+                    let pending = state
+                        .output_control
+                        .as_mut()
+                        .and_then(|control| control.take_pending())
+                        .and_then(|pending| {
+                            if pending.alive() {
+                                Some(pending)
+                            } else {
+                                state
+                                    .output_control
+                                    .as_mut()
+                                    .unwrap()
+                                    .finish(pending, ApplyResult::Cancelled);
+                                None
+                            }
+                        });
+                    if let Some(pending) = &pending {
+                        state
+                            .output_control
+                            .as_mut()
+                            .unwrap()
+                            .install_policy(&pending.plan);
+                        configure_fixture(state, &mut outputs, &inventory, &pending.plan);
+                        damage = OutputDamageTracker::new(size, 1.0, Transform::Flipped180);
+                    }
                     state.space.refresh();
                     state.popups.cleanup();
                     let mut lock_frames: Vec<(Output, LockFrame)> = Vec::new();
@@ -222,6 +349,14 @@ pub(super) fn init(
                             .unwrap();
                     }
                     backend.submit(Some(&[Rectangle::from_size(size)])).unwrap();
+                    if let Some(pending) = pending {
+                        state
+                            .output_control
+                            .as_mut()
+                            .unwrap()
+                            .finish(pending, ApplyResult::Succeeded);
+                        state.refresh_output_control();
+                    }
                     // One successful nested submission contains both outputs.
                     for (output, frame) in lock_frames {
                         if let Some(surface) = &frame.callback_surface {
