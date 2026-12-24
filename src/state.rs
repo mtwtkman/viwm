@@ -58,6 +58,7 @@ pub struct ViWm {
     #[cfg(feature = "test-privacy-shield")]
     pub(crate) test_privacy_shield: bool,
     pub(crate) session_lock: crate::handlers::session_lock::SessionLock,
+    pub(crate) output_control: Option<Box<crate::handlers::output_control::OutputControl>>,
     pub loop_signal: LoopSignal,
     pub(crate) loop_handle: LoopHandle<'static, Self>,
     pub(crate) fuzzel_watch: Option<RegistrationToken>,
@@ -182,6 +183,7 @@ impl ViWm {
             #[cfg(feature = "test-privacy-shield")]
             test_privacy_shield: false,
             session_lock: Default::default(),
+            output_control: None,
             loop_signal,
             loop_handle: event_loop.handle(),
             fuzzel_watch: None,

@@ -246,7 +246,13 @@ impl Scanout {
         let positions = multi_monitor.then(|| {
             output_positions(
                 natives.iter().map(|native| (native.name(), native.size())),
-                crate::appearance::output_position,
+                |name| {
+                    state
+                        .output_control
+                        .as_ref()
+                        .and_then(|control| control.position(name))
+                        .or_else(|| crate::appearance::output_position(name))
+                },
             )
         });
         let mut outputs = InlineList::default();
@@ -328,6 +334,7 @@ impl Scanout {
         }
         state.refresh_pointer(Clock::<Monotonic>::new().now().as_millis());
         state.sync_cursor_output();
+        state.refresh_output_control();
 
         Ok(Self {
             outputs,
@@ -651,6 +658,9 @@ fn run_session(
     };
     let mut scanout = Some(initial);
     state.enable_session_lock();
+    if multi_monitor {
+        state.enable_output_control();
+    }
     let input_paused = paused.clone();
     let input_ready = Rc::new(Cell::new(false));
     let accepts_input = input_ready.clone();
@@ -822,6 +832,7 @@ fn run_session(
                     // periodic scan is needed while every display is absent.
                     eprintln!("Native scanout unavailable; waiting for connector: {error}");
                     waiting_for_connector = true;
+                    state.clear_output_control_heads();
                     continue;
                 }
                 Err(error) if multi_monitor => {

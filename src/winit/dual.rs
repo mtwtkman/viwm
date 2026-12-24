@@ -99,6 +99,9 @@ pub(super) fn init(
         size.h,
         size.w / 2,
     );
+    if std::env::var_os("VIWM_TEST_OUTPUT_CONTROL").is_some() {
+        state.enable_output_control();
+    }
     // Test-only fixture: shrinking the host window simulates removing the
     // right display; growing it simulates a new Wayland output global.
     let hotplug = std::env::var_os("VIWM_TEST_OUTPUT_HOTPLUG").is_some();
@@ -144,6 +147,7 @@ pub(super) fn init(
                             .as_millis(),
                     );
                     state.sync_cursor_output();
+                    state.refresh_output_control();
                     damage = OutputDamageTracker::new(size, 1.0, Transform::Flipped180);
                 }
                 WinitEvent::Input(event) => state.process_input_event(event),

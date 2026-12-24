@@ -34,7 +34,7 @@ jobs:
           fi
       - name: Install nested input test tools
         if: github.event_name == 'pull_request'
-        run: sudo apt-get install -y libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool wev foot fuzzel wofi shared-mime-info swayidle swaylock wayland-protocols python3-gi gir1.2-gtk-4.0 fontconfig fonts-dejavu-core
+        run: sudo apt-get install -y libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool wev foot fuzzel wofi shared-mime-info kanshi wlr-randr swayidle swaylock wayland-protocols python3-gi gir1.2-gtk-4.0 fontconfig fonts-dejavu-core
       - name: Check nested Wayland input
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
@@ -64,6 +64,10 @@ jobs:
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
         run: bash tests/nested-hotplug.sh ./target/debug/viwm
+      - name: Verify output-management placement with real kanshi
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 2
+        run: bash tests/nested-output-control.sh ./target/debug/viwm
       - name: Verify configured Wofi launcher
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
@@ -73,19 +77,25 @@ jobs:
         timeout-minutes: 2
         run: bash tests/nested-appearance.sh ./target/debug/viwm
       - run: cargo +stable test
+      - name: Install isolated PulseAudio test dependencies
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 8
+        run: sudo apt-get install -y pulseaudio pulseaudio-utils
       - name: Verify event-driven volume against an isolated PulseAudio server
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
         run: |
-          sudo apt-get install -y pulseaudio pulseaudio-utils
           cargo +stable test volume::tests::monitor_tracks_default_sink_and_server_restart -- --ignored --nocapture
           cargo +stable build --features test-privacy-shield
           bash tests/nested-volume.sh ./target/debug/viwm
+      - name: Install input method test dependencies
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 8
+        run: sudo apt-get install -y fcitx5 fcitx5-mozc dbus-x11 wayland-utils
       - name: Verify real Fcitx5 and Mozc Japanese input
         if: github.event_name == 'pull_request'
         timeout-minutes: 3
         run: |
-          sudo apt-get install -y fcitx5 fcitx5-mozc dbus-x11 wayland-utils
           cargo +stable build --features test-privacy-shield
           bash tests/nested-ime.sh ./target/debug/viwm
       - name: Check the Linux idle sampler

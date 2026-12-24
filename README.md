@@ -162,6 +162,15 @@ active monitor is highlighted. With only one usable output the badge is
 not shown. Directional focus and window movement can cross monitor edges;
 launchers target the active monitor.
 
+With `multi_monitor = true`, viwm exposes version 2 of
+`wlr-output-management-unstable-v1` for connected active heads. External
+tools such as kanshi may override output positions for the current session.
+This first implementation supports placement, including atomic test/apply
+requests and hotplug notifications. Enabling/disabling heads, non-native
+modes, non-unit scale and rotation are not yet supported; unsupported
+configurations fail without changing the current layout. The protocol is
+not exposed in default single-output sessions.
+
 The default `false` retains the single-output DRM selection path and ignores
 output positions. With multi-monitor enabled, same-GPU DRM connector events
 rebuild scanout only when the topology changes. A brief black transition is
