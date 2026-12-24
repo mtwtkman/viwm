@@ -75,7 +75,7 @@ if [[ $2 == configured ]]; then
     wait_for grep -Fq "utf8: 'a'" "$first"
     xdotool key Super_L+l b
     wait_for grep -Fq "utf8: 'b'" "$right"
-    xdotool key Super_L+Ctrl_L+h c
+    xdotool key Super_L+Control_L+h c
     wait_for grep -Fq "utf8: 'c'" "$right"
     xdotool mousemove --window "$host" 30 100 click 1
     xdotool key d
