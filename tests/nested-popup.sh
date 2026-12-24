@@ -57,12 +57,52 @@ host_ready() {
 count_matches() {
     [[ $(grep -Ec "$1" "$log" || :) -ge $2 ]]
 }
+# Popup configure only establishes geometry; its buffer may not yet be
+# committed/presented. Match the Nth popup to its wl_surface and wait for
+# an actual frame callback from that surface before interacting with it.
+popup_painted() {
+    python3 - "$log" "$1" <<'PYTHON'
+import re
+import sys
+
+surfaces = {}
+popups = []
+callbacks = set()
+target = int(sys.argv[2])
+surface = None
+with open(sys.argv[1]) as log:
+    for line in log:
+        match = re.search(r'-> .*get_xdg_surface\(new id xdg_surface[@#](\d+), wl_surface[@#](\d+)\)', line)
+        if match:
+            surfaces[match[1]] = match[2]
+        match = re.search(r'-> xdg_surface[@#](\d+)\.get_popup\(new id xdg_popup[@#](\d+)', line)
+        if match:
+            popups.append(match[1])
+            if len(popups) == target:
+                surface = surfaces.get(match[1])
+                callbacks.clear()
+        if surface is not None:
+            match = re.search(r'-> wl_surface[@#]' + surface + r'\.frame\(new id wl_callback[@#](\d+)\)', line)
+            if match:
+                callbacks.add(match[1])
+            match = re.search(r'wl_callback[@#](\d+)\.done\(', line)
+            if match and match[1] in callbacks:
+                sys.exit(0)
+sys.exit(1)
+PYTHON
+}
 wait_for host_ready
 xdotool windowfocus --sync "$host"
 wait_for grep -Eq 'wl_surface[@#][0-9]+\.attach\(wl_buffer[@#][0-9]+' "$log"
-xdotool mousemove --window "$host" 95 125 click 1
+# Client-side attach is logged before the compositor processes commit.
+# Wait for the mapped/focused parent and pointer enter before the first click.
+wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$log"
+xdotool mousemove --window "$host" 95 125
+wait_for grep -Eq 'wl_pointer[@#][0-9]+\.enter\(' "$log"
+xdotool click 1
 wait_for count_matches 'xdg_popup[@#][0-9]+\.grab\(' 1
 wait_for count_matches 'xdg_popup[@#][0-9]+\.configure\(' 1
+wait_for popup_painted 1
 read -r px py pw ph < <(sed -nE 's/.*xdg_popup[@#][0-9]+\.configure\((-?[0-9]+), (-?[0-9]+), ([0-9]+), ([0-9]+)\).*/\1 \2 \3 \4/p' "$log" | tail -n1)
 xdotool mousemove --window "$host" "$((px+pw/2))" "$((24+py+ph/2))" click 1
 wait_for count_matches 'SELECTED' 1
@@ -70,11 +110,13 @@ wait_for count_matches 'CLOSED' 1
 xdotool mousemove --window "$host" 95 125 click 1
 wait_for count_matches 'xdg_popup[@#][0-9]+\.grab\(' 2
 wait_for count_matches 'xdg_popup[@#][0-9]+\.configure\(' 2
+wait_for popup_painted 2
 xdotool key Escape
 wait_for count_matches 'CLOSED' 2
 xdotool mousemove --window "$host" 95 125 click 1
 wait_for count_matches 'xdg_popup[@#][0-9]+\.grab\(' 3
 wait_for count_matches 'xdg_popup[@#][0-9]+\.configure\(' 3
+wait_for popup_painted 3
 xdotool mousemove --window "$host" 500 300 click 1
 wait_for count_matches 'CLOSED' 3
 printf 'GTK menu accepted pointer selection and dismissed on Escape and an outside click.\n'
