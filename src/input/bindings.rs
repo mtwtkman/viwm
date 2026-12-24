@@ -1,0 +1,333 @@
+//! Startup-only direct key bindings. The event path uses typed actions,
+//! a small precomputed table and exact modifier matching.
+use smithay::input::keyboard::{keysyms, xkb, Keysym};
+
+use super::KeyboardAction;
+use crate::layout::{Axis, Direction};
+
+const SUPER: u8 = 1;
+const CTRL: u8 = 2;
+const ALT: u8 = 4;
+const SHIFT: u8 = 8;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Chord {
+    key: u32,
+    mods: u8,
+}
+
+impl Chord {
+    const fn new(key: u32, mods: u8) -> Self {
+        Self { key, mods }
+    }
+
+    fn from_event(symbol: Keysym, logo: bool, ctrl: bool, alt: bool, shift: bool) -> Self {
+        Self {
+            key: normalize(symbol.raw()),
+            mods: u8::from(logo) * SUPER
+                | u8::from(ctrl) * CTRL
+                | u8::from(alt) * ALT
+                | u8::from(shift) * SHIFT,
+        }
+    }
+
+    fn parse(value: &str) -> Result<Self, &'static str> {
+        let (modifiers, key) = value
+            .rsplit_once('+')
+            .ok_or("binding needs a modifier and a key")?;
+        let mut mods = 0;
+        for modifier in modifiers.split('+') {
+            let bit = match modifier.trim() {
+                "Super" => SUPER,
+                "Ctrl" => CTRL,
+                "Alt" => ALT,
+                "Shift" => SHIFT,
+                _ => return Err("unknown modifier (use Super, Ctrl, Alt or Shift)"),
+            };
+            if mods & bit != 0 {
+                return Err("duplicate modifier");
+            }
+            mods |= bit;
+        }
+        let sym = xkb::keysym_from_name(key.trim(), xkb::KEYSYM_NO_FLAGS);
+        if sym.raw() == 0 || sym.is_modifier_key() {
+            return Err("unknown or modifier-only key");
+        }
+        let chord = Self::new(normalize(sym.raw()), mods);
+        if chord.reserved() {
+            return Err("reserved session or input shortcut");
+        }
+        Ok(chord)
+    }
+
+    fn reserved(self) -> bool {
+        // Session control takes priority even if a driver reports a
+        // layout-specific modified symbol. Keep mode entry, command entry
+        // and the transitional prefix protected from accidental overrides.
+        (self.mods == SUPER
+            && matches!(
+                self.key,
+                keysyms::KEY_Escape
+                    | keysyms::KEY_bracketleft
+                    | keysyms::KEY_Return
+                    | keysyms::KEY_w
+                    | keysyms::KEY_colon
+            ))
+            || (self.mods == SUPER | SHIFT
+                && matches!(
+                    self.key,
+                    keysyms::KEY_e
+                        | keysyms::KEY_Escape
+                        | keysyms::KEY_semicolon
+                        | keysyms::KEY_colon
+                ))
+            || (self.mods == ALT && self.key == keysyms::KEY_space)
+            || (self.mods & (CTRL | ALT) == (CTRL | ALT)
+                && (keysyms::KEY_F1..=keysyms::KEY_F12).contains(&self.key))
+            || matches!(
+                self.key,
+                keysyms::KEY_XF86AudioRaiseVolume
+                    | keysyms::KEY_XF86AudioLowerVolume
+                    | keysyms::KEY_XF86AudioMute
+            )
+            || (keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12).contains(&self.key)
+    }
+}
+
+fn normalize(key: u32) -> u32 {
+    if (b'A' as u32..=b'Z' as u32).contains(&key) {
+        key + 32
+    } else {
+        key
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Binding {
+    chord: Chord,
+    action: KeyboardAction,
+}
+
+pub(super) fn named_action(name: &str) -> Option<KeyboardAction> {
+    use Direction::*;
+    use KeyboardAction::*;
+    Some(match name {
+        "focus_left" => Focus(Left),
+        "focus_down" => Focus(Down),
+        "focus_up" => Focus(Up),
+        "focus_right" => Focus(Right),
+        "move_window_left" => Move(Left),
+        "move_window_down" => Move(Down),
+        "move_window_up" => Move(Up),
+        "move_window_right" => Move(Right),
+        "resize_height_grow" => ResizeSize {
+            axis: Axis::Y,
+            grow: true,
+        },
+        "resize_height_shrink" => ResizeSize {
+            axis: Axis::Y,
+            grow: false,
+        },
+        "resize_width_grow" => ResizeSize {
+            axis: Axis::X,
+            grow: true,
+        },
+        "resize_width_shrink" => ResizeSize {
+            axis: Axis::X,
+            grow: false,
+        },
+        "equalize" => Equalize,
+        "toggle_fullscreen" => ToggleFullscreen,
+        "close_window" => CloseFocusedWindow,
+        "split_horizontal" => Split(Some(Axis::Y)),
+        "split_vertical" => Split(Some(Axis::X)),
+        _ => return None,
+    })
+}
+
+impl Binding {
+    const fn new(key: u32, mods: u8, action: KeyboardAction) -> Self {
+        Self {
+            chord: Chord::new(key, mods),
+            action,
+        }
+    }
+
+    pub(crate) fn parse(name: &str, value: &str) -> Option<Result<Self, &'static str>> {
+        let action = named_action(name)?;
+        Some(Chord::parse(value).map(|chord| Self { chord, action }))
+    }
+
+    pub(crate) fn resolve(overrides: Vec<Self>) -> Result<Vec<Self>, &'static str> {
+        // Empty config uses a static table without allocation.
+        if overrides.is_empty() {
+            return Ok(overrides);
+        }
+        let mut result = DEFAULT.to_vec();
+        for (i, binding) in overrides.iter().enumerate() {
+            if overrides[..i]
+                .iter()
+                .any(|other| other.action == binding.action)
+            {
+                return Err("duplicate action binding");
+            }
+            if let Some(existing) = result.iter_mut().find(|old| old.action == binding.action) {
+                *existing = *binding;
+            } else {
+                result.push(*binding);
+            }
+        }
+        for (i, binding) in result.iter().enumerate() {
+            if result[..i].iter().any(|other| other.chord == binding.chord) {
+                return Err("conflicting key bindings");
+            }
+        }
+        Ok(result)
+    }
+}
+
+const DEFAULT: &[Binding] = &[
+    Binding::new(
+        keysyms::KEY_h,
+        SUPER,
+        KeyboardAction::Focus(Direction::Left),
+    ),
+    Binding::new(
+        keysyms::KEY_j,
+        SUPER,
+        KeyboardAction::Focus(Direction::Down),
+    ),
+    Binding::new(keysyms::KEY_k, SUPER, KeyboardAction::Focus(Direction::Up)),
+    Binding::new(
+        keysyms::KEY_l,
+        SUPER,
+        KeyboardAction::Focus(Direction::Right),
+    ),
+    Binding::new(
+        keysyms::KEY_h,
+        SUPER | SHIFT,
+        KeyboardAction::Move(Direction::Left),
+    ),
+    Binding::new(
+        keysyms::KEY_j,
+        SUPER | SHIFT,
+        KeyboardAction::Move(Direction::Down),
+    ),
+    Binding::new(
+        keysyms::KEY_k,
+        SUPER | SHIFT,
+        KeyboardAction::Move(Direction::Up),
+    ),
+    Binding::new(
+        keysyms::KEY_l,
+        SUPER | SHIFT,
+        KeyboardAction::Move(Direction::Right),
+    ),
+    Binding::new(keysyms::KEY_f, SUPER, KeyboardAction::ToggleFullscreen),
+    Binding::new(keysyms::KEY_equal, SUPER, KeyboardAction::Equalize),
+];
+
+pub(super) fn lookup(
+    bindings: &[Binding],
+    symbol: Keysym,
+    logo: bool,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+) -> Option<KeyboardAction> {
+    if !(logo || ctrl || alt || shift) || symbol.is_modifier_key() {
+        return None;
+    }
+    let chord = Chord::from_event(symbol, logo, ctrl, alt, shift);
+    let bindings = if bindings.is_empty() {
+        DEFAULT
+    } else {
+        bindings
+    };
+    bindings
+        .iter()
+        .find(|binding| binding.chord == chord)
+        .map(|binding| binding.action)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn binding(name: &str, value: &str) -> Binding {
+        Binding::parse(name, value).unwrap().unwrap()
+    }
+
+    #[test]
+    fn direct_defaults_and_overrides_match_exact_modifiers() {
+        assert_eq!(
+            lookup(&[], keysyms::KEY_h.into(), true, false, false, false),
+            Some(KeyboardAction::Focus(Direction::Left))
+        );
+        assert_eq!(
+            lookup(&[], keysyms::KEY_h.into(), true, false, false, true),
+            Some(KeyboardAction::Move(Direction::Left))
+        );
+        assert_eq!(
+            lookup(&[], keysyms::KEY_h.into(), true, true, false, false),
+            None
+        );
+        let bindings = Binding::resolve(vec![
+            binding("move_window_left", "Super+Ctrl+h"),
+            binding("focus_left", "Alt+Ctrl+a"),
+        ])
+        .unwrap();
+        assert_eq!(
+            lookup(&bindings, keysyms::KEY_h.into(), true, true, false, false),
+            Some(KeyboardAction::Move(Direction::Left))
+        );
+        assert_eq!(
+            lookup(&bindings, keysyms::KEY_h.into(), true, false, false, false),
+            None
+        );
+        assert_eq!(
+            lookup(&bindings, keysyms::KEY_h.into(), true, false, false, true),
+            None
+        );
+        assert_eq!(
+            lookup(&bindings, keysyms::KEY_A.into(), false, true, true, false),
+            Some(KeyboardAction::Focus(Direction::Left))
+        );
+        assert_eq!(
+            lookup(&bindings, keysyms::KEY_A.into(), false, true, true, true),
+            None
+        );
+    }
+
+    #[test]
+    fn invalid_reserved_and_conflicting_bindings_are_rejected() {
+        for value in [
+            "h",
+            "Super+Super+h",
+            "Meta+h",
+            "Super+not_a_keysym",
+            "Super+Escape",
+            "Super+Return",
+            "Super+Shift+e",
+            "Ctrl+Alt+F2",
+            "Alt+space",
+            "Super+Shift+semicolon",
+        ] {
+            assert!(
+                Binding::parse("focus_left", value).unwrap().is_err(),
+                "{value}"
+            );
+        }
+        assert!(Binding::resolve(vec![binding("focus_left", "Super+l")]).is_err());
+        assert!(Binding::resolve(vec![
+            binding("focus_left", "Super+l"),
+            binding("focus_right", "Super+h")
+        ])
+        .is_ok());
+        assert!(Binding::resolve(vec![
+            binding("focus_left", "Alt+q"),
+            binding("focus_left", "Alt+w")
+        ])
+        .is_err());
+        assert!(Binding::parse("undefined_action", "Super+h").is_none());
+    }
+}
