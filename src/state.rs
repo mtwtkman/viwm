@@ -151,7 +151,20 @@ impl ViWm {
 
         // Notify clients that we have a keyboard, for the sake of the example we assume that keyboard is always present.
         // You may want to track keyboard hot-plug in real compositor.
-        seat.add_keyboard(Default::default(), 200, 25).unwrap();
+        let repeat_delay = 200;
+        // The real IME integration test sends short taps, not held keys.
+        // A loaded virtual CI runner can delay delivery of the key release
+        // beyond 200ms and trigger Fcitx's own virtual-keyboard repeat.
+        // Keep production repeat settings unchanged; only widen the tap
+        // timing margin in the explicitly enabled nested test fixture.
+        #[cfg(feature = "test-privacy-shield")]
+        let repeat_delay = if std::env::var_os("VIWM_TEST_IME_TAPS").is_some() {
+            2_000
+        } else {
+            repeat_delay
+        };
+        seat.add_keyboard(Default::default(), repeat_delay, 25)
+            .unwrap();
 
         // Notify clients that we have a pointer (mouse)
         // Here we assume that there is always pointer plugged in
