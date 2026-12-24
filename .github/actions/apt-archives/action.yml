@@ -59,7 +59,7 @@ runs:
         sudo apt-get -o Dir::Cache::archives=/tmp/viwm-apt-archives -o Acquire::Retries=3 \
           --download-only install -y "${packages[@]}"
         # APT's private partial/ directory is intentionally unreadable to the runner.
-        find /tmp/viwm-apt-archives -maxdepth 1 -type f -name '*.deb' -printf '%s\n' | awk '{ sum += $1; n++ } END { printf "APT archives: %d files, %.1f MiB\\n", n, sum / 1048576 }'
+        find /tmp/viwm-apt-archives -maxdepth 1 -type f -name '*.deb' -printf '%s\n' | awk '{ sum += $1; n++ } END { printf "APT archives: %d files, %.1f MiB\n", n, sum / 1048576 }'
         printf 'APT download phase: %ss\n' "$((SECONDS - start))"
     - name: Save downloaded APT archives
       if: steps.archives.outputs.cache-hit != 'true'
