@@ -23,7 +23,7 @@ use smithay::{
 use crate::{
     cursor::CursorRenderer,
     handlers::{
-        output_control::{ApplyResult, HeadInventory, OutputPlan},
+        output_control::{ApplyResult, HeadInfo, HeadInventory, OutputPlan},
         session_lock::LockFrame,
     },
     toolbar::{DesktopOverlay, Toolbar},
@@ -86,13 +86,25 @@ fn configure(state: &mut ViWm, output: &Output, width: i32, height: i32, x: i32)
 
 fn fixture_inventory(width: i32, height: i32, dual: bool) -> HeadInventory {
     let left = if dual { width / 2 } else { width };
-    let mut heads = vec![("test-left".into(), (left as u16, height as u16), 60)];
+    let head = |name: &str, width: i32, model: &str, serial: &str| HeadInfo {
+        name: name.into(),
+        make: "Fixture Displays".into(),
+        model: model.into(),
+        serial: serial.into(),
+        modes: vec![
+            Mode {
+                size: (width, height).into(),
+                refresh: 60_000,
+            },
+            Mode {
+                size: (width / 2, height).into(),
+                refresh: 60_000,
+            },
+        ],
+    };
+    let mut heads = vec![head("test-left", left, "Panel A", "Unknown")];
     if dual {
-        heads.push((
-            "test-right".into(),
-            ((width - left) as u16, height as u16),
-            60,
-        ));
+        heads.push(head("test-right", width - left, "Panel B", "SERIAL-2"));
     }
     heads
 }
@@ -104,7 +116,8 @@ fn configure_fixture(
     plan: &OutputPlan,
 ) {
     state.invalidate_lock_scanout();
-    for (name, (width, height), _) in inventory {
+    for head in inventory {
+        let name = &head.name;
         let Some(&(x, _)) = plan.positions.get(name) else {
             continue;
         };
@@ -116,7 +129,8 @@ fn configure_fixture(
             .find(|entry| entry.output.name() == *name)
             .unwrap()
             .output;
-        configure(state, output, i32::from(*width), i32::from(*height), x);
+        let mode = plan.modes[name];
+        configure(state, output, mode.size.w, mode.size.h, x);
     }
     let fallback = outputs
         .iter()
@@ -140,24 +154,35 @@ fn fixture_default_plan(state: &ViWm, inventory: &HeadInventory) -> OutputPlan {
     let mut x = 0;
     let mut positions = std::collections::BTreeMap::new();
     let mut disabled = std::collections::BTreeSet::new();
+    let mut modes = std::collections::BTreeMap::new();
     let control = state.output_control.as_ref().unwrap();
-    for (name, (width, _), _) in inventory {
+    for head in inventory {
+        let name = &head.name;
+        let mode = control
+            .modes()
+            .get(name)
+            .copied()
+            .filter(|m| head.modes.contains(m))
+            .unwrap_or(head.modes[0]);
         if control.disabled().contains(name) {
             disabled.insert(name.clone());
         } else {
             positions.insert(name.clone(), (x, 0));
-            x += i32::from(*width);
+            x += mode.size.w;
+            modes.insert(name.clone(), mode);
         }
     }
     if positions.is_empty() {
         // Same fail-safe as native: keep one connected display reachable.
-        let name = &inventory[0].0;
+        let name = &inventory[0].name;
+        modes.insert(name.clone(), inventory[0].modes[0]);
         positions.insert(name.clone(), (0, 0));
         disabled.remove(name);
     }
     OutputPlan {
         positions,
         disabled,
+        modes,
     }
 }
 

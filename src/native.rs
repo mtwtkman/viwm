@@ -28,7 +28,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod identity;
 mod topology;
+use crate::handlers::output_control::HeadInfo;
+use smithay::output::Mode as WaylandMode;
 use topology::{assign_crtcs, InlineList};
 
 struct OutputDevice<'a>(BorrowedFd<'a>);
@@ -83,6 +86,12 @@ struct OutputSpec {
     crtc: crtc::Handle,
     mode: Mode,
     name: Option<String>,
+    details: Option<Box<ConnectorDetails>>,
+}
+
+struct ConnectorDetails {
+    head: HeadInfo,
+    modes: Vec<Mode>,
 }
 
 fn select_outputs(
@@ -97,6 +106,7 @@ fn select_outputs(
                 crtc,
                 mode,
                 name: None,
+                details: None,
             });
         }
         return Ok(selected);
@@ -104,6 +114,10 @@ fn select_outputs(
 
     let resources = device.resource_handles()?;
     let mut specs = Vec::new();
+    let display_info = identity::DisplayInfo::open();
+    if display_info.is_none() {
+        eprintln!("libdisplay-info unavailable: output identities use connector names");
+    }
     let mut candidates = Vec::new();
     for &handle in resources.connectors() {
         // Probe on startup and DRM change events, never periodically.
@@ -146,16 +160,59 @@ fn select_outputs(
             connector.interface().as_str(),
             connector.interface_id()
         );
-        specs.push((handle, mode, name));
+        let identity = display_info
+            .as_ref()
+            .and_then(|library| {
+                let props = device.get_properties(handle).ok()?;
+                for (&prop, &value) in props
+                    .as_props_and_values()
+                    .0
+                    .iter()
+                    .zip(props.as_props_and_values().1)
+                {
+                    let Ok(info) = device.get_property(prop) else {
+                        continue;
+                    };
+                    if info.name().to_bytes() == b"EDID" && value != 0 {
+                        return library.identity(&device.get_property_blob(value).ok()?);
+                    }
+                }
+                None
+            })
+            .unwrap_or_else(|| ("Unknown".into(), "Unknown".into(), "Unknown".into()));
+        let mut modes = vec![mode];
+        for &candidate in connector.modes() {
+            if !modes
+                .iter()
+                .any(|&m| WaylandMode::from(m) == WaylandMode::from(candidate))
+            {
+                modes.push(candidate);
+            }
+        }
+        modes[1..].sort_by_key(|&mode| {
+            let mode = WaylandMode::from(mode);
+            (mode.size.w, mode.size.h, mode.refresh)
+        });
+        let head = HeadInfo {
+            name: name.clone(),
+            make: identity.0,
+            model: identity.1,
+            serial: identity.2,
+            modes: modes.iter().copied().map(WaylandMode::from).collect(),
+        };
+        specs.push((handle, mode, name, head, modes));
         candidates.push(preferred);
     }
-    for ((connector, mode, name), crtc) in specs.into_iter().zip(assign_crtcs(&candidates)) {
+    for ((connector, mode, name, head, modes), crtc) in
+        specs.into_iter().zip(assign_crtcs(&candidates))
+    {
         if let Some(crtc) = crtc {
             selected.push(OutputSpec {
                 connector,
                 crtc,
                 mode,
                 name: Some(name),
+                details: Some(Box::new(ConnectorDetails { head, modes })),
             });
         } else {
             eprintln!("Native output {name}: no independent compatible CRTC");
@@ -172,15 +229,9 @@ type OutputTopology = crate::handlers::output_control::HeadInventory;
 fn output_topology(selected: &InlineList<OutputSpec>) -> OutputTopology {
     let mut topology: OutputTopology = selected
         .iter()
-        .map(|spec| {
-            (
-                spec.name.as_deref().unwrap_or("native").to_owned(),
-                spec.mode.size(),
-                spec.mode.vrefresh(),
-            )
-        })
+        .filter_map(|spec| spec.details.as_ref().map(|details| details.head.clone()))
         .collect();
-    topology.sort_unstable();
+    topology.sort_unstable_by(|a, b| a.name.cmp(&b.name));
     topology
 }
 
@@ -239,6 +290,7 @@ impl NativeDevice {
         multi_monitor: bool,
         preferred_gpu: Option<&Path>,
         disabled: Option<&BTreeSet<String>>,
+        mode_policy: Option<&std::collections::BTreeMap<String, WaylandMode>>,
         strict_enabled: Option<&std::collections::BTreeMap<String, (i32, i32)>>,
     ) -> RunResult<(SeatFd, Self, InlineList<NativeOutput>, DrmDeviceNotifier)> {
         let seat = session.seat();
@@ -317,13 +369,32 @@ impl NativeDevice {
                 topology,
             };
             let mut outputs = InlineList::default();
-            for (index, spec) in selected.into_items().enumerate() {
+            for (index, mut spec) in selected.into_items().enumerate() {
                 let name = spec.name.clone();
                 if disabled.is_some_and(|disabled| {
                     name.as_ref().is_some_and(|name| disabled.contains(name))
                 }) && !(fallback && index == 0)
                 {
                     continue;
+                }
+                if let Some(requested) = name
+                    .as_ref()
+                    .and_then(|n| mode_policy.and_then(|policy| policy.get(n)))
+                {
+                    if let Some(mode) = spec.details.as_ref().and_then(|details| {
+                        details
+                            .modes
+                            .iter()
+                            .find(|&&m| WaylandMode::from(m) == *requested)
+                    }) {
+                        spec.mode = *mode;
+                    } else if strict_enabled.is_some() {
+                        let _ = device.drm.reset_state();
+                        device.drm.pause();
+                        return Err(
+                            std::io::Error::other("Requested mode is no longer available").into(),
+                        );
+                    }
                 }
                 match device.create_output(spec) {
                     Ok(output) => outputs.push(output),
@@ -386,6 +457,7 @@ impl NativeDevice {
             crtc,
             mode,
             name,
+            ..
         } = spec;
         let surface = self.drm.create_surface(crtc, mode, &[connector])?;
         let allocator = GbmAllocator::new(

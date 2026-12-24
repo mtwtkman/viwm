@@ -227,6 +227,7 @@ impl Scanout {
                 .output_control
                 .as_ref()
                 .map(|control| control.disabled()),
+            state.output_control.as_ref().map(|control| control.modes()),
             strict,
         )?;
         let events = Rc::new(RefCell::new(ScanoutEvents::default()));
@@ -293,9 +294,13 @@ impl Scanout {
                 });
                 output
             };
-            let mode = Mode {
-                size: native.size().into(),
-                refresh: (native.mode.vrefresh() * 1000) as i32,
+            let mode = if multi_monitor {
+                Mode::from(native.mode)
+            } else {
+                Mode {
+                    size: native.size().into(),
+                    refresh: (native.mode.vrefresh() * 1000) as i32,
+                }
             };
             let position = positions
                 .as_ref()
@@ -314,7 +319,18 @@ impl Scanout {
                     .output_geometry(&output)
                     .is_none_or(|bounds| bounds.loc != location)
             {
-                output.set_preferred(mode);
+                if let Some(info) = device
+                    .topology
+                    .as_ref()
+                    .and_then(|topology| topology.iter().find(|head| head.name == name))
+                {
+                    for &mode in &info.modes {
+                        output.add_mode(mode);
+                    }
+                    output.set_preferred(info.modes[0]);
+                } else {
+                    output.set_preferred(mode);
+                }
                 output.change_current_state(
                     Some(mode),
                     Some(Transform::Normal),

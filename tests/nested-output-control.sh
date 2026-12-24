@@ -74,8 +74,8 @@ enabled_is() {
 write_dual() {
 cat >"$d/kanshi.conf" <<CONFIG
 profile dual {
-    output test-left enable position $half,0
-    output test-right enable position 0,0
+    output "Fixture Displays Panel A Unknown" enable mode ${half}x${height}@60.000 position $half,0
+    output "Fixture Displays Panel B SERIAL-2" enable mode ${half}x${height}@60.000 position 0,0
 }
 profile single {
     output test-left enable position 0,0
@@ -99,6 +99,34 @@ wait_for position_is test-left "$half,0"
 wait_for position_is test-right 0,0
 wait_for grep -Eq 'zwlr_output_configuration_v1[@#][0-9]+\.succeeded\(' "$d/kanshi.log"
 printf 'Real kanshi applied a complete reversed-output position profile.\n'
+
+mode_is() {
+    wlr-randr 2>/dev/null | awk -v name="$1" -v mode="$2" '
+        /^[^[:space:]]/ { active = ($1 == name) }
+        active && /current/ && $1 == mode { ok=1 }
+        END { exit !ok }
+    '
+}
+alternate=$((half / 2))
+write_alternate() {
+cat >"$d/kanshi.conf" <<CONFIG
+profile alternate {
+    output "Fixture Displays Panel A Unknown" enable mode ${alternate}x${height}@60.000 position 0,0
+    output "Fixture Displays Panel B SERIAL-2" enable mode ${half}x${height}@60.000 position $alternate,0
+}
+CONFIG
+}
+write_alternate
+kill -HUP "$kanshi_pid"
+wait_for mode_is test-left "${alternate}x${height}"
+wait_for position_is test-right "$alternate,0"
+write_dual
+kill -HUP "$kanshi_pid"
+wait_for mode_is test-left "${half}x${height}"
+wait_for position_is test-left "$half,0"
+wait_for position_is test-right 0,0
+printf 'Real kanshi matched hardware identities and selected a non-preferred mode, then restored the preferred mode.\n'
+
 
 # Test a valid alternative layout, without applying it.
 wlr-randr --dryrun --output test-left --pos 0,0 --output test-right --pos "$half,0" >"$d/test.log" 2>&1
@@ -152,6 +180,18 @@ swaylock --config /dev/null --color 224466 >"$d/lock.log" 2>&1 &
 locker=$!
 wait_for python3 "$2/toolbar-pixels.py" "$host" pixel 10 100 224466
 wait_for python3 "$2/toolbar-pixels.py" "$host" pixel "$((half + 10))" 100 224466
+write_alternate
+kill -HUP "$kanshi_pid"
+wait_for mode_is test-left "${alternate}x${height}"
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel 10 100 224466
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel "$((alternate + 10))" 100 224466
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel "$((alternate + half + 10))" 100 000000
+write_dual
+kill -HUP "$kanshi_pid"
+wait_for mode_is test-left "${half}x${height}"
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel 10 100 224466
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel "$((half + 10))" 100 224466
+printf 'Kanshi mode change while locked retained protected surfaces.\n'
 write_docked
 kill -HUP "$kanshi_pid"
 wait_for enabled_is test-left no
