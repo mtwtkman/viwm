@@ -163,13 +163,30 @@ not shown. Directional focus and window movement can cross monitor edges;
 launchers target the active monitor.
 
 With `multi_monitor = true`, viwm exposes version 2 of
-`wlr-output-management-unstable-v1` for connected active heads. External
-tools such as kanshi may override output positions for the current session.
-This first implementation supports placement, including atomic test/apply
-requests and hotplug notifications. Enabling/disabling heads, non-native
-modes, non-unit scale and rotation are not yet supported; unsupported
-configurations fail without changing the current layout. The protocol is
-not exposed in default single-output sessions.
+`wlr-output-management-unstable-v1` for connected heads with independently
+usable CRTCs. External tools such as kanshi can set positions and enable or
+disable outputs, including disabled heads that remain connected. At least one
+output must remain enabled. Enabling changes rebuild native scanout and
+report success after presentation; on failure viwm restores the former
+output policy. Native preferred modes only, unit scale, normal transform.
+Unsupported configurations fail. The protocol is not exposed in default
+single-output sessions.
+
+For example, start `kanshi &` from the viwm init script and use:
+
+```ini
+profile docked {
+    output eDP-1 disable
+    output HDMI-A-1 enable position 0,0
+}
+profile mobile {
+    output eDP-1 enable position 0,0
+}
+```
+
+viwm retains its startup positions as defaults until an external profile
+is applied. If hotplug would leave no enabled connector, a surviving display
+is enabled as a fail-safe until the external manager applies its profile.
 
 The default `false` retains the single-output DRM selection path and ignores
 output positions. With multi-monitor enabled, same-GPU DRM connector events

@@ -23,6 +23,7 @@ use smithay::reexports::{
 };
 use smithay::utils::DeviceFd;
 use std::{
+    collections::BTreeSet,
     os::fd::{AsFd, BorrowedFd},
     path::{Path, PathBuf},
 };
@@ -166,7 +167,7 @@ fn select_outputs(
 // Compare the requested topology, not the current CRTC assignment. KMS may
 // emit change events for our own modesets, and CRTC preferences can change
 // after a successful assignment. Neither should cause another reset.
-type OutputTopology = Vec<(String, (u16, u16), u32)>;
+type OutputTopology = crate::handlers::output_control::HeadInventory;
 
 fn output_topology(selected: &InlineList<OutputSpec>) -> OutputTopology {
     let mut topology: OutputTopology = selected
@@ -237,6 +238,8 @@ impl NativeDevice {
         session: &LibSeatSession,
         multi_monitor: bool,
         preferred_gpu: Option<&Path>,
+        disabled: Option<&BTreeSet<String>>,
+        strict_enabled: Option<&std::collections::BTreeMap<String, (i32, i32)>>,
     ) -> RunResult<(SeatFd, Self, InlineList<NativeOutput>, DrmDeviceNotifier)> {
         let seat = session.seat();
         let udev = UdevBackend::new(&seat)?;
@@ -272,6 +275,18 @@ impl NativeDevice {
             }
             saw_connected = true;
             let topology = multi_monitor.then(|| output_topology(&selected));
+            // The topology includes all usable physical heads, whether or
+            // not the external profile has enabled their scanout.
+            let fallback = disabled.is_some_and(|disabled| {
+                selected.iter().all(|spec| {
+                    spec.name
+                        .as_ref()
+                        .is_some_and(|name| disabled.contains(name))
+                })
+            });
+            if fallback && strict_enabled.is_some() {
+                return Err(std::io::Error::other("No enabled connector in configuration").into());
+            }
             let drm_fd = DrmDeviceFd::new(DeviceFd::from(device.try_clone()?));
             let (mut drm, drm_notifier) = DrmDevice::new(drm_fd.clone(), multi_monitor)?;
             println!("  Atomic KMS: {}", drm.is_atomic());
@@ -302,8 +317,14 @@ impl NativeDevice {
                 topology,
             };
             let mut outputs = InlineList::default();
-            for spec in selected.into_items() {
+            for (index, spec) in selected.into_items().enumerate() {
                 let name = spec.name.clone();
+                if disabled.is_some_and(|disabled| {
+                    name.as_ref().is_some_and(|name| disabled.contains(name))
+                }) && !(fallback && index == 0)
+                {
+                    continue;
+                }
                 match device.create_output(spec) {
                     Ok(output) => outputs.push(output),
                     Err(error) if multi_monitor => {
@@ -313,6 +334,20 @@ impl NativeDevice {
                         );
                     }
                     Err(error) => return Err(error),
+                }
+            }
+            if let Some(expected) = strict_enabled {
+                if outputs.iter().count() != expected.len()
+                    || outputs
+                        .iter()
+                        .any(|output| !expected.contains_key(output.name()))
+                {
+                    let _ = device.drm.reset_state();
+                    device.drm.pause();
+                    return Err(std::io::Error::other(
+                        "Requested outputs could not all obtain scanout",
+                    )
+                    .into());
                 }
             }
             if outputs.iter().next().is_some() {
