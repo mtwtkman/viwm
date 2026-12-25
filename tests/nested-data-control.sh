@@ -5,7 +5,7 @@ sources=$(realpath "$(dirname "$0")")
 xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp -noreset' bash -s -- "$binary" "$sources" <<'INNER'
 set -euo pipefail
 unset WAYLAND_DISPLAY WAYLAND_SOCKET
-export LIBGL_ALWAYS_SOFTWARE=1 XDG_RUNTIME_DIR
+export LIBGL_ALWAYS_SOFTWARE=1 XDG_RUNTIME_DIR VIWM_TEST_SESSION_LOCK=1
 XDG_RUNTIME_DIR=$(mktemp -d)
 d=$XDG_RUNTIME_DIR
 export XDG_CONFIG_HOME="$d/config"
