@@ -10,7 +10,16 @@ XDG_RUNTIME_DIR=$(mktemp -d)
 export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config" XDG_CACHE_HOME="$XDG_RUNTIME_DIR/cache"
 d=$XDG_RUNTIME_DIR
 mkdir -p "$XDG_CONFIG_HOME/viwm"
-printf '%s\n' 'workspace_7 = Alt+7' > "$XDG_CONFIG_HOME/viwm/config"
+cat >"$d/launcher" <<'LAUNCHER'
+#!/bin/sh
+name=$(cat "$XDG_RUNTIME_DIR/launch.name")
+printf '%s\n' "$name" >>"$XDG_RUNTIME_DIR/launch.calls"
+[ "$name" != cancel ] || exit 1
+stdbuf -oL wev >"$XDG_RUNTIME_DIR/$name.log" 2>&1 &
+echo "$!" >"$XDG_RUNTIME_DIR/$name.pid"
+LAUNCHER
+chmod +x "$d/launcher"
+printf '%s\n' 'workspace_7 = Alt+7' "launcher = $d/launcher" > "$XDG_CONFIG_HOME/viwm/config"
 pid=
 children=()
 cleanup() {
@@ -20,6 +29,9 @@ cleanup() {
         [[ -z $child ]] || wait "$child" 2>/dev/null || :
     done
     if [[ -r $d/client.pid ]]; then kill "$(cat "$d/client.pid")" 2>/dev/null || :; fi
+    for file in "$d"/inner*.pid; do
+        [[ ! -r $file ]] || kill "$(cat "$file")" 2>/dev/null || :
+    done
     if (( result != 0 )); then tail -n 80 "$d/"*.log >&2 || :; fi
     rm -rf -- "$d"
 }
@@ -115,6 +127,7 @@ xdotool type 'ws 12'
 xdotool key Return
 wait_for more_leaves seven "$seven_leaves"
 new_client twelve
+twelve_pid=${children[-1]}
 wait_for geometry twelve "$bw" "$h"
 xdotool key e
 wait_for key_received twelve e
@@ -179,9 +192,10 @@ wait_for key_received twelve q
 wait_for geometry twelve "$bw" "$h"
 click_key "$((half + 30))" 80 r twelve
 
-# Tabbed view is workspace-local. Preserve the two underlying split sizes
-# and the selected tab through switching workspaces and fullscreen.
+# A numbered workspace owns independent Vim-like tiled pages. Ordinary
+# applications split inside the selected page; only :tab/Super+t add pages.
 new_client tabtwo
+tabtwo_pid=${children[-1]}
 wait_for split_tile twelve
 wait_for split_tile tabtwo
 latest_geometry() {
@@ -189,38 +203,97 @@ latest_geometry() {
 }
 twelve_split=$(latest_geometry twelve)
 tabtwo_split=$(latest_geometry tabtwo)
+title_strip() {
+    python3 tests/toolbar-pixels.py "$host" strip-hash "$((half + 8))" 0 240 24
+}
+strip_changed() { [[ $(title_strip) != "$1" ]]; }
+strip_restored() { [[ $(title_strip) == "$1" ]]; }
+tile_strip=$(title_strip)
+printf '%s\n' inner1 >"$d/launch.name"
 xdotool key Super_L+t
-wait_for geometry tabtwo "$bw" "$h"
-click_key "$((half + 30))" 80 s tabtwo
+wait_for grep -Eq "$enter_pattern" "$d/inner1.log"
+wait_for geometry inner1 "$bw" "$h"
+wait_for strip_changed "$tile_strip"
+# Normal app startup stays in the second tab and creates a real split.
+new_client inner2
+wait_for split_tile inner1
+wait_for split_tile inner2
+inner1_split=$(latest_geometry inner1)
+inner2_split=$(latest_geometry inner2)
+second_strip=$(title_strip)
 xdotool key Super_L+Escape g t i u
-wait_for key_received twelve u
-wait_for geometry twelve "$bw" "$h"
-! key_received tabtwo u
-click_key "$((width - 30))" 80 v twelve
-xdotool key Super_L+Escape g Shift_L+t i w
-wait_for key_received tabtwo w
-wait_for geometry tabtwo "$bw" "$h"
-! key_received twelve w
-
-xdotool key Super_L+1 x
-wait_for key_received a x
-xdotool key Super_L+9 y
-wait_for key_received tabtwo y
-wait_for geometry tabtwo "$bw" "$h"
-xdotool key Super_L+f
-wait_for geometry tabtwo "$bw" "$host_height"
-xdotool key Super_L+f
-wait_for geometry tabtwo "$bw" "$h"
-xdotool key Super_L+t
-restored_splits() {
+wait_for key_received tabtwo u
+! key_received inner2 u
+wait_for strip_changed "$second_strip"
+first_strip=$(title_strip)
+restored_first() {
     [[ $(latest_geometry twelve) == "$twelve_split" &&
        $(latest_geometry tabtwo) == "$tabtwo_split" ]]
 }
-wait_for restored_splits
-xdotool key Super_L+Escape g t i z
-wait_for key_received tabtwo z
-! key_received twelve z
+wait_for restored_first
+xdotool key Super_L+Escape g Shift_L+t i v
+wait_for key_received inner2 v
+wait_for strip_restored "$second_strip"
+restored_second() {
+    [[ $(latest_geometry inner1) == "$inner1_split" &&
+       $(latest_geometry inner2) == "$inner2_split" ]]
+}
+wait_for restored_second
+xdotool key Super_L+1 x
+wait_for key_received a x
+xdotool key Super_L+9 y
+wait_for key_received inner2 y
+wait_for strip_restored "$second_strip"
+xdotool key Super_L+f
+wait_for geometry inner2 "$bw" "$host_height"
+xdotool key Super_L+f
+wait_for restored_second
+wait_for strip_restored "$second_strip"
+
+launch_ex() {
+    printf '%s\n' "$1" >"$d/launch.name"
+    xdotool key Super_L+Shift_L+semicolon
+    xdotool type "$2"
+    xdotool key Return
+    wait_for grep -Eq "$enter_pattern" "$d/$1.log"
+}
+launch_ex inner3 tab
+wait_for geometry inner3 "$bw" "$h"
+wait_for strip_changed "$second_strip"
+launch_ex inner4 sp
+wait_for geometry inner3 "$bw" "$((ht - 1))"
+wait_for geometry inner4 "$bw" "$hb"
+launch_ex inner5 vsp
+wait_for geometry inner4 "$((bw / 2 - 1))" "$hb"
+wait_for geometry inner5 "$((bw - bw / 2))" "$hb"
+third_strip=$(title_strip)
+# Closing windows within a page never deletes the page until its last
+# window disappears, then selects the preceding page of the same workspace.
+kill "$(cat "$d/inner5.pid")"
+wait_for geometry inner4 "$bw" "$hb"
+wait_for strip_restored "$third_strip"
+kill "$(cat "$d/inner4.pid")"
+wait_for geometry inner3 "$bw" "$h"
+wait_for strip_restored "$third_strip"
+kill "$(cat "$d/inner3.pid")"
+wait_for restored_second
+wait_for strip_restored "$second_strip"
+xdotool key z
+wait_for key_received inner2 z
+
+# Removing the hidden first page reduces the count without stealing focus.
+kill "$twelve_pid" "$tabtwo_pid"
+wait_for strip_changed "$second_strip"
+wait_for restored_second
+xdotool key Super_L+Escape g t i w
+wait_for key_received inner2 w
+# Canceling a new-tab launcher must not create an empty page.
+single_strip=$(title_strip)
+printf '%s\n' cancel >"$d/launch.name"
+xdotool key Super_L+t
+wait_for grep -Fxq cancel "$d/launch.calls"
+wait_for strip_restored "$single_strip"
 wait_for geometry a "$half" "$h"
-printf 'Workspace-local tabbed view cycles only its windows, preserves the split ratios, and restores fullscreen and workspace focus.\n'
+printf 'Independent tab pages preserve split trees, global workspace selection, fullscreen and launcher placement; toolbar shows only the current page index/count.\n'
 printf 'Global workspace numbers select existing visible/hidden workspaces on the owning monitor, create explicit IDs and preserve both monitors and client focus.\n'
 INNER

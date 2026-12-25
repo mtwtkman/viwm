@@ -102,7 +102,10 @@ impl OutputWorkspaces {
     /// application launch from targeting a recycled workspace number.
     pub(crate) fn locate_number(&self, number: u32) -> Option<(&Output, usize)> {
         self.iter().find_map(|owner| {
-            let index = owner.tabs.iter().position(|page| page.number == number)?;
+            let index = owner
+                .tabs
+                .iter()
+                .position(|page| page.number == number && page.selected)?;
             Some((owner.output()?, index))
         })
     }
@@ -125,8 +128,30 @@ impl OutputWorkspaces {
             return None;
         }
         let owner = self.get_mut(output)?;
-        let index = owner.active_tab + 1;
+        let index = owner.workspace_range(owner.active_tab).end;
         owner.tabs.insert(index, TabPage::new(number));
+        Some(index)
+    }
+
+    /// Each numbered workspace is a contiguous group of independent tab
+    /// pages. The flat storage avoids a second allocation for the common
+    /// one-tab workspace. A new tab follows its originating tab.
+    pub(crate) fn create_inner_page(
+        &mut self,
+        output: &Output,
+        anchor: Option<u64>,
+    ) -> Option<usize> {
+        let owner = self.get_mut(output)?;
+        let origin = anchor
+            .and_then(|id| owner.tabs.iter().position(|page| page.id == id))
+            .unwrap_or(owner.active_tab);
+        let index = origin + 1;
+        let mut page = TabPage::new(owner.tabs[origin].number);
+        page.selected = false;
+        owner.tabs.insert(index, page);
+        if owner.active_tab >= index {
+            owner.active_tab += 1;
+        }
         Some(index)
     }
 
@@ -179,6 +204,75 @@ impl OutputWorkspace {
         &mut self.tabs[self.active_tab]
     }
 
+    pub(crate) fn workspace_range(&self, index: usize) -> std::ops::Range<usize> {
+        let number = self.tabs[index].number;
+        let mut start = index;
+        while start > 0 && self.tabs[start - 1].number == number {
+            start -= 1;
+        }
+        let mut end = index + 1;
+        while end < self.tabs.len() && self.tabs[end].number == number {
+            end += 1;
+        }
+        start..end
+    }
+
+    pub(crate) fn tab_position(&self) -> Option<(usize, usize)> {
+        let range = self.workspace_range(self.active_tab);
+        (range.len() > 1).then(|| (self.active_tab - range.start + 1, range.len()))
+    }
+
+    pub(crate) fn select_page(&mut self, index: usize) {
+        let range = self.workspace_range(index);
+        for page in &mut self.tabs[range] {
+            page.selected = false;
+        }
+        self.tabs[index].selected = true;
+        self.active_tab = index;
+    }
+
+    pub(crate) fn adjacent_inner(&self, backwards: bool) -> usize {
+        let range = self.workspace_range(self.active_tab);
+        let step = if backwards { range.len() - 1 } else { 1 };
+        range.start + (self.active_tab - range.start + step) % range.len()
+    }
+
+    pub(crate) fn adjacent_workspace(&self, backwards: bool) -> usize {
+        let range = self.workspace_range(self.active_tab);
+        if backwards {
+            self.tabs[..range.start]
+                .iter()
+                .rposition(|page| page.selected)
+                .or_else(|| self.tabs.iter().rposition(|page| page.selected))
+        } else {
+            self.tabs[range.end..]
+                .iter()
+                .position(|page| page.selected)
+                .map(|index| index + range.end)
+                .or_else(|| self.tabs.iter().position(|page| page.selected))
+        }
+        .unwrap_or(self.active_tab)
+    }
+
+    /// Remove only a non-visible page. If it was the remembered tab of a
+    /// hidden workspace, retain the nearest sibling's independent layout.
+    pub(crate) fn remove_page(&mut self, index: usize) {
+        debug_assert_ne!(self.active_tab, index);
+        let range = self.workspace_range(index);
+        if self.tabs[index].selected && range.len() > 1 {
+            let neighbor = if index > range.start {
+                index - 1
+            } else {
+                index + 1
+            };
+            self.tabs[neighbor].selected = true;
+        }
+        self.tabs.remove(index);
+        if self.active_tab > index {
+            self.active_tab -= 1;
+        }
+    }
+
     pub(crate) fn window_on_tab(&self, root: &WlSurface) -> Option<(usize, &Window)> {
         self.tabs.iter().enumerate().find_map(|(index, page)| {
             page.layout
@@ -199,8 +293,9 @@ pub(crate) struct TabPage {
     pub next_split: Option<Axis>,
     pub fullscreen: Option<WlSurface>,
     pub focus: Option<WlSurface>,
-    /// A workspace-local tabbed view retains the underlying tiled split tree.
-    pub tabbed: bool,
+    /// Exactly one page per numbered workspace is remembered for global
+    /// workspace selection; only the output's active page is visible.
+    pub(crate) selected: bool,
 }
 
 impl TabPage {
@@ -214,7 +309,7 @@ impl TabPage {
             next_split: None,
             fullscreen: None,
             focus: None,
-            tabbed: false,
+            selected: true,
         }
     }
 }
@@ -306,6 +401,50 @@ mod tests {
         assert_eq!(set.locate_number(7), Some((&a, 2)));
         set.register(&b);
         assert_eq!(set.locate_number(3), Some((&b, 0)));
+    }
+
+    #[test]
+    fn workspace_tabs_have_independent_layouts_and_remembered_selection() {
+        let a = output("left");
+        let b = output("right");
+        let mut set = OutputWorkspaces::default();
+        set.register(&a);
+        set.register(&b);
+        let first = set.active.tab().id;
+        let second = set.create_inner_page(&a, Some(first)).unwrap();
+        assert_eq!(set.locate_number(1), Some((&a, 0)));
+        set.active.select_page(second);
+        let second_id = set.active.tab().id;
+        assert_eq!(set.active.tab_position(), Some((2, 2)));
+        assert_eq!(set.active.adjacent_inner(false), 0);
+        assert_eq!(set.active.adjacent_inner(true), 0);
+        set.active.tab_mut().next_split = Some(Axis::Y);
+        assert!(set.active.tabs[0].next_split.is_none());
+        let workspace = set.create_page(&a, Some(7)).unwrap();
+        assert_eq!(workspace, 2);
+        set.active.select_page(workspace);
+        assert_eq!(set.active.tab_position(), None);
+        assert_eq!(set.active.adjacent_inner(false), workspace);
+        assert_eq!(set.active.adjacent_workspace(true), second);
+        assert_eq!(set.locate_number(1), Some((&a, second)));
+        // A slow launch inserts in its original (currently hidden) group.
+        let third = set.create_inner_page(&a, Some(first)).unwrap();
+        assert_eq!(third, 1);
+        assert_eq!(set.active.tab().number, 7);
+        assert_eq!(set.locate_tab(second_id), Some((&a, 2)));
+        assert_eq!(set.locate_number(1), Some((&a, 2)));
+        assert_eq!(set.active.workspace_range(0), 0..3);
+        set.active.remove_page(2);
+        assert_eq!(set.locate_number(1), Some((&a, 1)));
+        assert_eq!(set.active.tab().number, 7);
+        set.active.select_page(1);
+        assert_eq!(set.active.tab_position(), Some((2, 2)));
+        assert_eq!(set.next_number(), 3);
+        // Hotplug transfers the workspace and both of its tabs together.
+        assert!(set.retire(&a, &b));
+        assert_eq!(set.locate_number(1), Some((&b, 2)));
+        assert_eq!(set.active.tab_position(), Some((2, 2)));
+        assert_eq!(set.active.tab().number, 1);
     }
 
     #[test]
@@ -468,15 +607,11 @@ mod tests {
         left.tabs.push(TabPage::new(3));
         left.active_tab = 1;
         left.tab_mut().next_split = Some(Axis::Y);
-        left.tab_mut().tabbed = true;
         left.focused_title = "left title".into();
         assert_eq!(left.tab().next_split, Some(Axis::Y));
         assert_eq!(right.tabs.len(), 1);
         assert_eq!(right.active_tab, 0);
         assert!(right.tab().next_split.is_none());
-        assert!(left.tab().tabbed);
-        assert!(!left.tabs[0].tabbed);
-        assert!(!right.tab().tabbed);
         assert!(right.focused_title.is_empty());
     }
 }

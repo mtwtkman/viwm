@@ -105,8 +105,15 @@ pub struct ViWm {
 pub(crate) struct PendingToplevel {
     pub(crate) window: Window,
     pub(crate) previous_tab: Option<u64>,
+    pub(crate) origin_tab: Option<u64>,
     pub(crate) output: Option<Output>,
     pub(crate) fullscreen: bool,
+}
+
+impl PendingToplevel {
+    pub(crate) fn target_tab(&self) -> Option<u64> {
+        self.previous_tab.or(self.origin_tab)
+    }
 }
 
 impl ViWm {

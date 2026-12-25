@@ -336,6 +336,7 @@ struct Status {
     width: i32,
     mode: ToolbarMode,
     workspace_width: i32,
+    tab_position: Option<(usize, usize)>,
     style: Appearance,
     slots: [i32; WIDGET_COUNT],
 }
@@ -422,6 +423,19 @@ impl Status {
             &self.label(title),
             color,
         );
+    }
+
+    fn paint_title(self, pixels: &mut [u8], badges: &[WorkspaceIndicator], title: &str) {
+        if let Some((selected, total)) = self.tab_position {
+            let label = if title.is_empty() {
+                format!("[{selected}/{total}]")
+            } else {
+                format!("[{selected}/{total}] {title}")
+            };
+            self.paint(pixels, badges, &label, &self.foreground());
+        } else {
+            self.paint(pixels, badges, title, &self.foreground());
+        }
     }
 
     fn paint_workspace(self, pixels: &mut [u8], badge: WorkspaceIndicator, start: i32, width: i32) {
@@ -642,8 +656,9 @@ impl Toolbar {
         // Reuse the cached badge vector; do not allocate on ordinary frames.
         // Only the keyboard-active output owns the highlighted workspace.
         let active_number = active.then(|| workspace.tab().number);
-        let badges_changed = self.workspaces.len() != workspace.tabs.len()
-            || workspace.tabs.iter().any(|page| {
+        let workspace_pages = || workspace.tabs.iter().filter(|page| page.selected);
+        let badges_changed = self.workspaces.len() != workspace_pages().count()
+            || workspace_pages().any(|page| {
                 self.workspaces
                     .binary_search_by_key(&page.number, |b| b.number)
                     .ok()
@@ -654,7 +669,7 @@ impl Toolbar {
         if badges_changed {
             self.workspaces.clear();
             self.workspaces
-                .extend(workspace.tabs.iter().map(|page| WorkspaceIndicator {
+                .extend(workspace_pages().map(|page| WorkspaceIndicator {
                     number: page.number,
                     active: Some(page.number) == active_number,
                 }));
@@ -678,6 +693,7 @@ impl Toolbar {
             width,
             mode: ToolbarMode::current(state.input_mode, command),
             workspace_width,
+            tab_position: workspace.tab_position(),
             style,
             slots: widgets.map(|detail| detail.map_or(0, |detail| style.widget_width(detail))),
         };
@@ -728,12 +744,7 @@ impl Toolbar {
                         } else if let Some(error) = command_error {
                             status.paint(pixels, &self.workspaces, error, &ERROR_TEXT);
                         } else {
-                            status.paint(
-                                pixels,
-                                &self.workspaces,
-                                &workspace.focused_title,
-                                &status.foreground(),
-                            );
+                            status.paint_title(pixels, &self.workspaces, &workspace.focused_title);
                         }
                     }
                     let clock_damage = (status.right_rail() != 0).then(|| {
@@ -838,6 +849,7 @@ mod tests {
             width,
             mode: ToolbarMode::Insert,
             workspace_width: 0,
+            tab_position: None,
             style,
             slots: widgets.map(|detail| detail.map_or(0, |detail| style.widget_width(detail))),
         }
@@ -918,6 +930,38 @@ mod tests {
         }
         assert_eq!(&before[..4], &style.insert_background);
         assert_eq!(status.label("title"), "title");
+    }
+
+    #[test]
+    fn tab_prefix_displays_the_page_index_only_for_multi_tab_workspaces() {
+        let tiled = make_status(440, DEFAULT, [None; WIDGET_COUNT]);
+        let first = Status {
+            tab_position: Some((1, 2)),
+            ..tiled
+        };
+        let second = Status {
+            tab_position: Some((2, 2)),
+            ..tiled
+        };
+        let render = |status: Status, title: &str, expected: &str| {
+            let mut actual = vec![0; 440 * 24 * 4];
+            let mut reference = actual.clone();
+            status.paint_title(&mut actual, &[], title);
+            status.paint(&mut reference, &[], expected, &status.foreground());
+            assert_eq!(actual, reference);
+            actual
+        };
+        let plain = render(tiled, "wev", "wev");
+        let a = render(first, "wev", "[1/2] wev");
+        let b = render(second, "wev", "[2/2] wev");
+        assert_ne!(plain, a);
+        assert_ne!(a, b);
+        render(first, "", "[1/2]");
+        let mut a = vec![0; 440 * 24 * 4];
+        let mut b = a.clone();
+        tiled.paint(&mut a, &[], ":q", &TEXT);
+        first.paint(&mut b, &[], ":q", &TEXT);
+        assert_eq!(a, b);
     }
 
     #[test]
