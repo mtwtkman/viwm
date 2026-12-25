@@ -145,7 +145,7 @@ impl XdgActivationHandler for ViWm {
         if launcher {
             self.insert_on_launch_focus(surface);
         }
-        self.refresh_pointer(time);
+        self.follow_window_focus(time);
     }
 }
 

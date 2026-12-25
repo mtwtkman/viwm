@@ -166,6 +166,8 @@ to the right of configured ones at their native resolutions. Overlapping
 configured rectangles fall back to automatic positioning for the later output.
 No config reload is performed.
 
+Pointer motion over a visible window focuses it without a click. Keyboard focus and window moves center the compositor cursor on the selected window; active grabs, launchers, and session locks suspend automatic focus changes.
+
 Each monitor shows one globally numbered workspace, with at least one tab page. Each page owns its tiling tree, remembered focus, and fullscreen state; ordinary app launches and splits affect only the selected page. `Super+t` (or `:tab`) launches in a new page, `gt` / `gT` cycle pages without changing workspace numbers, and closing the last window removes its page if another remains. The centered title shows `[current/total]` only when the workspace contains multiple pages. Hidden empty workspaces are removed; a visible workspace remains available even without windows. Selecting a numbered workspace restores its last selected page. Fullscreen displays just the focused window on that page's output. Selecting an existing number focuses its owning monitor; a new number belongs to the current monitor. Each toolbar lists the workspaces owned by that output in ascending number order and highlights only the visible workspace on the focused output. The old monitor color keys are accepted as aliases for the workspace color keys. Directional focus and window movement can cross monitor edges;
 launchers target the active monitor.
 

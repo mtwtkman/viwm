@@ -253,15 +253,48 @@ if grep -Fq "utf8: 'b'" "$test_dir/wev2.log" ||
 fi
 printf 'Super+bracketleft and Super+Escape both enter Normal mode without leaking the control keys.\n'
 
-# Move the focused second client toward the first one. Repeating at the edge
-# must do nothing. Typing before clicking confirms that keyboard focus follows
-# the moved client. The stationary pointer must follow the screen position,
-# so both the wheel and the first click go to the new occupant of that slot.
-xdotool mousemove --window "$window" "${first_point[@]}"
+# Real pointer motion alone changes keyboard focus but must not warp the
+# pointer. Keyboard focus then moves the pointer to the tile's exact center.
+pointer_near() {
+    local log=$1 x=$2 y=$3
+    awk -v x="$x" -v y="$y" '
+        /wl_pointer.*(motion|enter):/ && /x, y:/ {
+            split($0,a,"x, y: "); split(a[2],b,", "); px=b[1]+0; py=b[2]+0; seen=1
+        }
+        END { exit !(seen && (px-x)^2 <= 4 && (py-y)^2 <= 4) }
+    ' "$log"
+}
+center_of() {
+    local log=$1 dimensions=$2 w h
+    read -r w h <<<"$dimensions"
+    pointer_near "$log" "$(awk -v w="$w" 'BEGIN{print w/2}')" "$(awk -v h="$h" 'BEGIN{print h/2}')"
+}
+xdotool mousemove --window "$window" 30 100
+wait_for pointer_near "$test_dir/wev.log" 30 76
+xdotool key 7
+wait_for seen "utf8: '7'"
+! grep -Fq "utf8: '7'" "$test_dir/wev2.log"
+# An actual pressed button grabs pointer/keyboard routing until release.
+xdotool mousedown 1 mousemove --window "$window" "${second_point[@]}" key 8
+wait_for seen "utf8: '8'"
+! grep -Fq "utf8: '8'" "$test_dir/wev2.log"
+xdotool mouseup 1
+xdotool mousemove --window "$window" "$((second_point[0]+10))" "$((second_point[1]+10))" key 9
+wait_for grep -Fq "utf8: '9'" "$test_dir/wev2.log"
+! seen "utf8: '9'"
+xdotool key Super_L+"$previous"
+wait_for center_of "$test_dir/wev.log" "$first_size"
+xdotool key Super_L+"$next"
+wait_for center_of "$test_dir/wev2.log" "$second_size"
+printf 'Pointer motion focuses without a click or warp; grabs preserve focus and keyboard focus centers the cursor.\n'
+
+# Move the focused second client toward the first one; keyboard focus and
+# cursor follow it. No physical mouse movement occurs before scroll/click.
 old_axis=$(grep -Ec 'wl_pointer[^]]*\][[:space:]]+axis:' "$test_dir/wev.log" || :)
 old_click=$(grep -Ec 'wl_pointer[^]]*\][[:space:]]+button:.*button: 272 .*state: 1' "$test_dir/wev.log" || :)
 xdotool key Super_L+Escape "Shift_L+$previous" "Shift_L+$previous" i e
 wait_for grep -Fq "utf8: 'e'" "$test_dir/wev2.log"
+wait_for center_of "$test_dir/wev2.log" "$first_size"
 xdotool click 4 click 1 key f
 wait_for grep -Eq 'wl_pointer[^]]*\][[:space:]]+axis:' "$test_dir/wev2.log"
 wait_for grep -Eq 'wl_pointer[^]]*\][[:space:]]+button:.*button: 272 .*state: 1' "$test_dir/wev2.log"
@@ -276,7 +309,7 @@ if grep -Eq "utf8: '[ef]'" "$test_dir/wev.log" ||
     printf 'Tile swap leaked a shortcut or sent input to the wrong client.\n' >&2
     exit 1
 fi
-printf 'Tile swap kept keyboard focus and retargeted stationary clicks and scrolling.\n'
+printf 'Tile swap kept keyboard focus and centered the pointer for the next click and scroll.\n'
 stop_second
 printf 'Opening a second Wayland client splits the tile; closing it restores the whole output.\n'
 

@@ -172,10 +172,12 @@ impl ViWm {
                     .is_some_and(|(tab, _)| tab == self.workspaces.active.active_tab)
             });
             self.set_window_focus(focus, SERIAL_COUNTER.next_serial());
+            let time = Clock::<Monotonic>::new().now().as_millis();
+            self.refresh_launcher_pointer(time);
             if let Some(target) = insert_target {
                 self.insert_on_launch_focus(target);
+                self.follow_window_focus(time);
             }
-            self.refresh_launcher_pointer(Clock::<Monotonic>::new().now().as_millis());
         }
     }
 
