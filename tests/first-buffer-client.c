@@ -94,6 +94,9 @@ int main(void) {
     const char *app_id = getenv("VIWM_TEST_APP_ID");
     if (app_id)
         xdg_toplevel_set_app_id(top, app_id);
+    const char *title = getenv("VIWM_TEST_TITLE");
+    if (title)
+        xdg_toplevel_set_title(top, title);
     while (true) {
         configured = false;
         wl_surface_commit(surface);
@@ -126,6 +129,22 @@ int main(void) {
         fflush(stdout);
 
         command = getchar();
+        while (command == 't' || command == 'v' || command == 'a') {
+            const char *value = getenv(command == 't' ? "VIWM_TEST_LATE_TITLE" :
+                                       command == 'v' ? "VIWM_TEST_NEXT_TITLE" :
+                                                        "VIWM_TEST_LATE_APP_ID");
+            if (!value)
+                return 13;
+            if (command == 'a')
+                xdg_toplevel_set_app_id(top, value);
+            else
+                xdg_toplevel_set_title(top, value);
+            if (wl_display_roundtrip(display) < 0)
+                return 14;
+            printf("metadata %d %d\n", width, height);
+            fflush(stdout);
+            command = getchar();
+        }
 #ifdef VIWM_IDLE_INHIBIT_FIXTURE
         if (command == 'd') {
             zwp_idle_inhibitor_v1_destroy(first_inhibitor);

@@ -252,16 +252,27 @@ retains floating state. Workspace movement, fullscreen and tab switching
 preserve the floating geometry. `Super+Space` switches focus between the
 layers. Explicitly tiling again inserts the window into the current split tree.
 
-Optional startup-only rules use the exact Wayland app ID, one rule per line:
+Optional startup-only rules use the exact Wayland app ID, one rule per line.
+A title regular expression and initial size/position are optional:
 
 ```ini
+float = firefox title='^Picture-in-Picture$' size=10ppt,10ppt position=90ppt,90ppt
+float = firefox title='Extension:.*Bitwarden.*'
 float = org.gnome.Calculator
 float = pavucontrol
 ```
 
-Ordinary launches of matching apps default to a centered floating window.
-Explicit `:sp` / `:vsp` launches remain tiled. No extra background monitor
-or window rule engine is used.
+The first matching rule applies once per window, including a late app ID or
+title change. Put specific title rules before app-only defaults. Single quotes
+preserve regex backslashes; use `^` and `$` to require an exact title match.
+Size is width,height; position is x,y from the usable output's top-left
+(excluding the toolbar). `ppt` or `%` means an integer percentage of the
+corresponding output dimension, `px` or bare integers mean logical pixels.
+Omitted size uses two-thirds of the usable output; omitted position centers
+the window. Geometry is clamped to fit. Explicit `:sp` / `:vsp` launches
+remain tiled and manual toggles/moves/resizes are not overridden. Regexes are
+compiled once at startup and evaluated only on matching app metadata events;
+there is no extra background monitor or general window rule engine.
 
 ### Session initialization
 

@@ -1,5 +1,5 @@
 //! Startup-only session and appearance configuration. No watcher or reload path.
-use crate::input::bindings::Binding;
+use crate::{float_rules::FloatRule, input::bindings::Binding};
 
 use std::{
     ffi::OsStr,
@@ -32,7 +32,7 @@ struct SessionOptions {
     launcher: Option<String>,
     positions: Vec<(String, (i32, i32))>,
     bindings: Vec<Binding>,
-    float_apps: Vec<String>,
+    float_rules: Vec<FloatRule>,
 }
 
 type ParsedConfig = (Appearance, Option<String>, bool, SessionOptions);
@@ -107,15 +107,20 @@ impl Appearance {
                 continue;
             }
             if key == "float" {
-                if field.is_empty()
-                    || !field
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
-                    || session.float_apps.iter().any(|id| id == field)
+                let rule = FloatRule::parse(field).map_err(|message| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("Invalid float rule on line {}: {message}", index + 1),
+                    )
+                })?;
+                if session
+                    .float_rules
+                    .iter()
+                    .any(|existing| existing.same_selector(&rule))
                 {
                     return Err(invalid());
                 }
-                session.float_apps.push(field.to_owned());
+                session.float_rules.push(rule);
                 continue;
             }
             if let Some(binding) = Binding::parse(key, field) {
@@ -224,7 +229,7 @@ impl Appearance {
 // paths keep embedded hashes unless separated by whitespace.
 fn before_comment<'a>(key: &str, field: &'a str) -> &'a str {
     let field = field.trim();
-    if key == "launcher" {
+    if matches!(key, "launcher" | "float") {
         // Inline comments outside quoted/escaped argv only.
         let mut quote = None;
         let mut escaped = false;
@@ -343,10 +348,10 @@ pub(crate) fn global_bindings() -> &'static [Binding] {
         .map_or(&[], |session| session.bindings.as_slice())
 }
 
-pub(crate) fn floating_apps() -> &'static [String] {
+pub(crate) fn floating_rules() -> &'static [FloatRule] {
     SESSION
         .get()
-        .map_or(&[], |session| session.float_apps.as_slice())
+        .map_or(&[], |session| session.float_rules.as_slice())
 }
 
 pub(crate) fn launcher_command() -> &'static str {
@@ -574,20 +579,25 @@ mod tests {
         assert_eq!(path(None, None), None);
     }
     #[test]
-    fn floating_rules_are_startup_only_exact_app_ids() {
-        let (_, _, _, session) =
-            Appearance::parse("float = org.gnome.Calculator # desktop id\nfloat = pavucontrol\n")
-                .unwrap();
-        assert_eq!(session.float_apps, ["org.gnome.Calculator", "pavucontrol"]);
+    fn floating_rules_allow_multiple_ordered_selectors_and_legacy_ids() {
+        let (_, _, _, session) = Appearance::parse(
+            "float = firefox title='^Picture-in-Picture$' size=10ppt,10ppt position=90ppt,90ppt # pip\nfloat = firefox title='Extension:.*Bitwarden.*'\nfloat = foot\nfloat = editor title='file #1' # trailing\n",
+        ).unwrap();
+        assert_eq!(session.float_rules.len(), 4);
+        assert!(session.float_rules[0].matches("firefox", Some("Picture-in-Picture")));
+        assert!(session.float_rules[1].matches("firefox", Some("Extension: Bitwarden")));
+        assert!(session.float_rules[2].matches("foot", None));
+        assert!(session.float_rules[3].matches("editor", Some("file #1")));
         for invalid in [
             "float = ",
             "float = org.*",
             "float = a b",
             "float = app\nfloat = app",
+            "float = app title='same'\nfloat = app title='same' size=20ppt,20ppt",
         ] {
             assert!(Appearance::parse(invalid).is_err(), "{invalid}");
         }
-        assert!(Appearance::parse("").unwrap().3.float_apps.is_empty());
+        assert!(Appearance::parse("").unwrap().3.float_rules.is_empty());
     }
 
     #[test]
