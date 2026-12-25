@@ -187,9 +187,9 @@ wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 32))" 24 24
 xdotool key Super_L+w l Super_L+Escape Tab i d
 wait_for grep -Fq "utf8: 'd'" "$rightlog"
 wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 8))" 24 467a58 f4f0d0
-wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 32))" 24 243148 fae29c
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel "$((half + 32))" 0 202B43
 wait_for python3 "$2/toolbar-pixels.py" "$host" workspace 8 24 243148 fae29c
-printf 'Only the focused output workspace badge is highlighted, including empty workspaces.\n'
+printf 'Only the focused output workspace badge is highlighted; empty workspace retained while visible and reclaimed when hidden.\n'
 printf 'Tab switching on one output preserves the other output layout and focus routing.\n'
 
 # At a monitor edge, the Super+w Shift+h chord transfers the right tile

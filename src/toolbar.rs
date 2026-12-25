@@ -257,10 +257,8 @@ pub(crate) fn display_title(title: &str) -> String {
     let mut glyphs = title.trim().chars().map(|c| {
         if c.is_whitespace() || c.is_control() {
             ' '
-        } else if c.is_ascii() {
-            c
         } else {
-            '?'
+            c
         }
     });
     let mut text: String = glyphs.by_ref().take(512).collect();
@@ -381,11 +379,25 @@ impl Status {
             .saturating_sub(right_reserve)
             .max(0) as usize
             / self.style.cell_width as usize;
-        if title.len() > room && room >= 4 {
-            format!("{}...", &title[..room - 3])
-        } else {
-            title[..title.len().min(room)].to_owned()
+        let columns = |c| crate::title_font::columns(c);
+        let total: usize = title.chars().map(columns).sum();
+        if total <= room {
+            return title.to_owned();
         }
+        let suffix = if room >= 4 { "..." } else { "" };
+        let limit = room - suffix.len();
+        let mut used = 0;
+        let mut text = String::new();
+        for c in title.chars() {
+            let cells = columns(c);
+            if used + cells > limit {
+                break;
+            }
+            text.push(c);
+            used += cells;
+        }
+        text.push_str(suffix);
+        text
     }
 
     fn background(self) -> [u8; 4] {
@@ -404,7 +416,7 @@ impl Status {
         }
     }
 
-    fn paint(self, pixels: &mut [u8], badges: &[WorkspaceIndicator], title: &str, color: &[u8; 4]) {
+    fn paint_background(self, pixels: &mut [u8], badges: &[WorkspaceIndicator]) {
         for pixel in pixels.chunks_exact_mut(4) {
             pixel.copy_from_slice(&self.background());
         }
@@ -417,6 +429,10 @@ impl Status {
             self.paint_workspace(pixels, *badge, start, width);
             start += width;
         }
+    }
+
+    fn paint(self, pixels: &mut [u8], badges: &[WorkspaceIndicator], title: &str, color: &[u8; 4]) {
+        self.paint_background(pixels, badges);
         self.paint_text_color(
             pixels,
             self.label_start() as usize,
@@ -425,17 +441,28 @@ impl Status {
         );
     }
 
+    fn title_start(self, label: &str) -> usize {
+        let columns: usize = label.chars().map(crate::title_font::columns).sum();
+        let text_width = columns as i32 * self.style.cell_width;
+        let left = self.label_start();
+        let rail = self.right_rail();
+        let right = self.width - if rail == 0 { 0 } else { rail + PAD };
+        ((self.width - text_width) / 2).clamp(left, (right - text_width).max(left)) as usize
+    }
+
     fn paint_title(self, pixels: &mut [u8], badges: &[WorkspaceIndicator], title: &str) {
-        if let Some((selected, total)) = self.tab_position {
-            let label = if title.is_empty() {
+        self.paint_background(pixels, badges);
+        let label = if let Some((selected, total)) = self.tab_position {
+            if title.is_empty() {
                 format!("[{selected}/{total}]")
             } else {
                 format!("[{selected}/{total}] {title}")
-            };
-            self.paint(pixels, badges, &label, &self.foreground());
+            }
         } else {
-            self.paint(pixels, badges, title, &self.foreground());
-        }
+            title.to_owned()
+        };
+        let label = self.label(&label);
+        self.paint_text_color(pixels, self.title_start(&label), &label, &self.foreground());
     }
 
     fn paint_workspace(self, pixels: &mut [u8], badge: WorkspaceIndicator, start: i32, width: i32) {
@@ -547,6 +574,35 @@ impl Status {
 
     fn paint_text_color(self, pixels: &mut [u8], start: usize, text: &str, color: &[u8; 4]) {
         let width = self.width as usize;
+        if !text.is_ascii() {
+            let mut x = start;
+            for c in text.chars() {
+                let columns = crate::title_font::columns(c);
+                let cell = columns * self.style.cell_width as usize;
+                if cell == 0 {
+                    continue;
+                }
+                if x + cell > width {
+                    break;
+                }
+                if c.is_ascii() {
+                    self.paint_text_color(pixels, x, c.encode_utf8(&mut [0; 4]), color);
+                } else {
+                    crate::title_font::paint(
+                        pixels,
+                        width,
+                        x,
+                        cell,
+                        self.style.height as usize,
+                        self.style.font_size as usize,
+                        c,
+                        color,
+                    );
+                }
+                x += cell;
+            }
+            return;
+        }
         if let Some(font) = crate::toolbar_font::current() {
             font.paint(pixels, width, start, text, color);
             return;
@@ -947,7 +1003,13 @@ mod tests {
             let mut actual = vec![0; 440 * 24 * 4];
             let mut reference = actual.clone();
             status.paint_title(&mut actual, &[], title);
-            status.paint(&mut reference, &[], expected, &status.foreground());
+            status.paint_background(&mut reference, &[]);
+            status.paint_text_color(
+                &mut reference,
+                status.title_start(expected),
+                expected,
+                &status.foreground(),
+            );
             assert_eq!(actual, reference);
             actual
         };
@@ -1244,11 +1306,24 @@ mod tests {
 
     #[test]
     fn titles_are_single_line_and_truncated_after_the_workspace_number() {
-        assert_eq!(display_title("  shell\n\t日\u{001b}a  "), "shell  ? a");
+        assert_eq!(display_title("  shell\n\t日\u{001b}a  "), "shell  日 a");
         let status = make_status(208, DEFAULT, [None; WIDGET_COUNT]);
         assert_eq!(status.label("wev"), "wev");
         assert_eq!(status.label("Long title forever"), "Long title forever");
         assert_eq!(display_title(&"x".repeat(520)).len(), 515);
+        assert_eq!(display_title("日本語 😀"), "日本語 😀");
+        assert_eq!(
+            status.label("日😀".repeat(40).as_str()).chars().last(),
+            Some('.')
+        );
+        let wide = make_status(800, DEFAULT, [None; WIDGET_COUNT]);
+        assert_eq!(wide.title_start("TITLE"), (800 - 5 * 8) / 2);
+        assert_eq!(wide.title_start("日😀"), (800 - 4 * 8) / 2);
+        let constrained = Status {
+            workspace_width: 480,
+            ..wide
+        };
+        assert!(constrained.title_start("TITLE") >= constrained.label_start() as usize);
     }
 
     #[test]

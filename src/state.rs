@@ -293,6 +293,7 @@ impl ViWm {
                 pending.output = Some(fallback.clone());
             }
         }
+        self.prune_hidden_workspaces();
         self.space.unmap_output(output);
         self.sync_lock_outputs();
         self.retile_output(fallback);

@@ -93,6 +93,12 @@ impl OutputWorkspaces {
         true
     }
 
+    pub(crate) fn prune_hidden_empty(&mut self, retained: impl Fn(u64) -> bool) {
+        for owner in std::iter::once(&mut self.active).chain(&mut self.others) {
+            owner.prune_hidden_empty(&retained);
+        }
+    }
+
     pub(crate) fn locate_window(&self, root: &WlSurface) -> Option<(&Output, usize, &Window)> {
         self.iter().find_map(|workspace| {
             let (tab, window) = workspace.window_on_tab(root)?;
@@ -276,6 +282,29 @@ impl OutputWorkspace {
         }
     }
 
+    /// Keep one visible workspace per output, even if it is empty.
+    /// Drop an entire hidden numbered group only when no page owns a window
+    /// (including floating windows) or a pending toplevel awaiting a buffer.
+    fn prune_hidden_empty(&mut self, retained: &impl Fn(u64) -> bool) {
+        let mut end = self.tabs.len();
+        while end > 0 {
+            let range = self.workspace_range(end - 1);
+            let start = range.start;
+            if !range.contains(&self.active_tab)
+                && self.tabs[range.clone()]
+                    .iter()
+                    .all(|page| page.last_window().is_none() && !retained(page.id))
+            {
+                let count = range.len();
+                self.tabs.drain(range);
+                if self.active_tab >= end {
+                    self.active_tab -= count;
+                }
+            }
+            end = start;
+        }
+    }
+
     pub(crate) fn window_on_tab(&self, root: &WlSurface) -> Option<(usize, &Window)> {
         self.tabs.iter().enumerate().find_map(|(index, page)| {
             page.find_window(&|window| {
@@ -446,6 +475,31 @@ mod tests {
                 model: "fixture".into(),
             },
         )
+    }
+
+    #[test]
+    fn hidden_empty_workspace_groups_are_reclaimed_but_visible_and_pending_survive() {
+        let a = output("a");
+        let b = output("b");
+        let mut set = OutputWorkspaces::default();
+        set.register(&a);
+        set.register(&b);
+        let old = set.active.tab().id;
+        let other = set.get(&b).unwrap().tab().id;
+        let pending = set.create_page(&a, Some(7)).unwrap();
+        let pending_id = set.active.tabs[pending].id;
+        let target = set.create_page(&a, Some(8)).unwrap();
+        set.active.select_page(target);
+        let visible = set.active.tab().id;
+        set.prune_hidden_empty(|id| id == pending_id);
+        assert!(set.locate_tab(old).is_none());
+        assert_eq!(set.active.tab().id, visible);
+        assert!(set.locate_tab(other).is_some());
+        assert!(set.locate_tab(pending_id).is_some());
+        set.prune_hidden_empty(|_| false);
+        assert_eq!(set.active.tabs.len(), 1);
+        assert!(set.locate_tab(pending_id).is_none());
+        assert_eq!(set.next_number(), 1);
     }
 
     #[test]

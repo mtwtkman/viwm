@@ -21,7 +21,7 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn resolve(selector: &str) -> io::Result<(PathBuf, u32)> {
+pub(crate) fn resolve(selector: &str) -> io::Result<(PathBuf, u32)> {
     if let Some(path) = selector.strip_prefix("~/") {
         let home = std::env::var_os("HOME").ok_or_else(|| invalid("HOME is not set"))?;
         return Ok((PathBuf::from(home).join(path), 0));
@@ -205,7 +205,11 @@ impl Atlas {
 
 static ATLAS: OnceLock<Atlas> = OnceLock::new();
 
-pub(crate) fn initialize(selector: &str, size: i32, height: i32) -> io::Result<i32> {
+pub(crate) fn initialize(
+    selector: &str,
+    size: i32,
+    height: i32,
+) -> io::Result<(i32, PathBuf, u32)> {
     let result = (|| {
         let (path, index) = resolve(selector)?;
         let bytes = read_font(&path)?;
@@ -215,7 +219,7 @@ pub(crate) fn initialize(selector: &str, size: i32, height: i32) -> io::Result<i
         ATLAS
             .set(atlas)
             .map_err(|_| io::Error::other("Toolbar font already initialized"))?;
-        Ok(width)
+        Ok((width, path, index))
     })();
     result.map_err(|error: io::Error| {
         io::Error::new(

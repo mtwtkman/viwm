@@ -149,6 +149,17 @@ start_fixture() {
         "$d/first-buffer-client" <&3 >"$d/fixture.log" 2>&1 &
     fixture=$!
 }
+# Actual UTF-8 Wayland title and color bitmap, with real centered pixels.
+start_fixture test.viwm.Float.extra 'A😀Z'
+wait_for grep -Fx "configured $right $h" "$d/fixture.log"
+printf m >&3
+wait_for grep -Fx mapped "$d/fixture.log"
+wait_for python3 "$2/toolbar-pixels.py" "$host" centered-emoji
+printf q >&3
+wait "$fixture"
+fixture=
+wait_for geometry a "$width" "$h"
+printf 'UTF-8 window title and color emoji render at the toolbar center.\n'
 start_fixture test.viwm.Float.extra
 wait_for grep -Fx "configured $right $h" "$d/fixture.log"
 printf q >&3

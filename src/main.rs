@@ -19,6 +19,7 @@ mod power;
 mod resources;
 mod startup;
 mod state;
+mod title_font;
 mod toolbar;
 mod toolbar_font;
 mod volume;

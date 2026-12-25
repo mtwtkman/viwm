@@ -12,6 +12,7 @@ is opt-in; XWayland is outside its scope.
 - Linux 5.3 or later.
 - Native sessions: DRM/KMS, GBM, EGL/GLES, libinput, udev, libxkbcommon,
   Wayland, and a working libseat backend (seatd or logind/elogind).
+- FreeType (Unicode title glyphs).
 - PulseAudio client library (libpulse); a running PulseAudio or PipeWire-Pulse
   server is optional for volume controls and status.
 - Build from source: Rust/Cargo, a C toolchain, pkg-config, and the development
@@ -19,7 +20,7 @@ is opt-in; XWayland is outside its scope.
 
 Optional programs: foot (default terminal), fuzzel (default launcher) or wofi,
 Fcitx 5 and an input engine such as Mozc (IME), swaylock and swayidle
-(lock/idle in native mode), and Fontconfig (font selection by family name).
+(lock/idle in native mode), and Fontconfig (font selection and Unicode title fallback). Install a color emoji font such as Noto Color Emoji for emoji titles.
 
 ## Installation and usage
 
@@ -165,7 +166,7 @@ to the right of configured ones at their native resolutions. Overlapping
 configured rectangles fall back to automatic positioning for the later output.
 No config reload is performed.
 
-Each monitor shows one globally numbered workspace, with at least one tab page. Each page owns its tiling tree, remembered focus, and fullscreen state; ordinary app launches and splits affect only the selected page. `Super+t` (or `:tab`) launches in a new page, `gt` / `gT` cycle pages without changing workspace numbers, and closing the last window removes its page if another remains. The title shows `[current/total]` only when the workspace contains multiple pages. Selecting a numbered workspace restores its last selected page. Fullscreen displays just the focused window on that page's output. Selecting an existing number focuses its owning monitor; a new number belongs to the current monitor. Each toolbar lists the workspaces owned by that output in ascending number order and highlights only the visible workspace on the focused output. The old monitor color keys are accepted as aliases for the workspace color keys. Directional focus and window movement can cross monitor edges;
+Each monitor shows one globally numbered workspace, with at least one tab page. Each page owns its tiling tree, remembered focus, and fullscreen state; ordinary app launches and splits affect only the selected page. `Super+t` (or `:tab`) launches in a new page, `gt` / `gT` cycle pages without changing workspace numbers, and closing the last window removes its page if another remains. The centered title shows `[current/total]` only when the workspace contains multiple pages. Hidden empty workspaces are removed; a visible workspace remains available even without windows. Selecting a numbered workspace restores its last selected page. Fullscreen displays just the focused window on that page's output. Selecting an existing number focuses its owning monitor; a new number belongs to the current monitor. Each toolbar lists the workspaces owned by that output in ascending number order and highlights only the visible workspace on the focused output. The old monitor color keys are accepted as aliases for the workspace color keys. Directional focus and window movement can cross monitor edges;
 launchers target the active monitor.
 
 With `multi_monitor = true`, viwm exposes version 2 of

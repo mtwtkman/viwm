@@ -232,7 +232,7 @@ xdotool key f i
 wait_for has_size "$test_dir/wev.log" "$first_size"
 wait_for has_size "$test_dir/wev2.log" "$second_size"
 wait_for python3 "$pixel_helper" "$window" 202b43 title
-xdotool key Super_L+Escape Tab Shift_L+t i
+xdotool key Super_L+Escape i
 if seen "utf8: 'o'"; then
     printf 'Fullscreen input went to a hidden window.\n' >&2
     exit 1
@@ -393,7 +393,10 @@ xdotool key Super_L+Escape Control_L+Tab i x
 wait_for grep -Fq "utf8: 'x'" "$test_dir/wev.log"
 wait_for has_size "$test_dir/wev3.log" "$first_size"
 wait_for has_size "$test_dir/wev.log" "$second_size"
-xdotool key Super_L+Escape Control_L+Shift_L+Tab i y
+# The now-hidden source workspace was empty and has been reclaimed.
+# Recreate it explicitly, moving the same client back by number.
+xdotool key Super_L+Shift_L+1
+xdotool key Super_L+1 y
 wait_for seen "utf8: 'y'"
 wait_for has_size "$test_dir/wev.log" "$width $height"
 xdotool key Super_L+Escape Tab i
