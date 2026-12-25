@@ -181,9 +181,10 @@ The former Super+w prefix remains compatible.
   is clipped, including when an application cannot shrink below its minimum.
 - Pointer motion focuses visible windows; keyboard focus/moves center the
   pointer. Active grabs, launchers and locks suspend automatic focus changes.
-- Directional window moves swap aligned tiles or reparent asymmetric splits;
-  at an output edge they enter the adjacent output on the near side. With no
-  adjacent target, a tile can move into an outer row/column. Fullscreen displays
+- Directional window moves swap aligned tiles and promote asymmetric tiles
+  beside the adjacent tile on its approach side, like Sway. A nested tile at a
+  partial edge first moves into a local outer row/column; a tile spanning that
+  edge enters the neighboring output on its near side. Fullscreen displays
   the focused window on its output and restores the layout when toggled off.
 - Floating windows belong to the current tab; move and resize them in 32px
   steps. Toggle back to tiled with `Super+Shift+Space`/`:float`.

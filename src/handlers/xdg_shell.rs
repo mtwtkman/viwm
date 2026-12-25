@@ -1989,18 +1989,35 @@ impl ViWm {
         let origin = focused
             .and_then(Window::toplevel)
             .map(|top| top.wl_surface().clone());
-        // A real neighbor within this monitor takes priority. At its edge,
-        // try another output before local edge promotion or focus wrapping.
+        // A local neighbor takes priority. Like Sway, moving a nested
+        // tile at a partial output edge first promotes it to a local row
+        // or column; only a tile already spanning the edge crosses outputs.
+        // Focus (as opposed to moving a tile) still crosses immediately.
         let overlapping = if !swap && !self.tab().floating.is_empty() {
             crate::floating::center_neighbor(&placed, focused, direction)
         } else {
             None
         };
-        if neighbor(&placed, focused, direction).is_none()
-            && overlapping.is_none()
-            && self.move_or_focus_output(&placed, focused, direction, swap, time)
-        {
-            return;
+        if neighbor(&placed, focused, direction).is_none() && overlapping.is_none() {
+            if swap {
+                if let Some(focused) = focused {
+                    let origin_rect = placed.iter().find(|(w, _)| w == focused).unwrap().1;
+                    if self.tab_mut().layout.move_to_outer_edge(
+                        focused,
+                        bounds,
+                        origin_rect,
+                        direction,
+                    ) {
+                        self.last_directional_focus = None;
+                        self.retile();
+                        self.follow_window_focus(time);
+                        return;
+                    }
+                }
+            }
+            if self.move_or_focus_output(&placed, focused, direction, swap, time) {
+                return;
+            }
         }
         let target = if swap {
             self.last_directional_focus = None;
@@ -2029,32 +2046,20 @@ impl ViWm {
                 .or_else(|| focus_neighbor(&placed, focused, direction, preferred))
         };
         if swap {
-            if let Some(focused) = focused {
+            if let (Some(focused), Some(target)) = (focused, target) {
                 let origin_rect = placed.iter().find(|(w, _)| w == focused).unwrap().1;
-                let changed = if let Some(target) = target {
-                    let target_rect = placed.iter().find(|(w, _)| w == target).unwrap().1;
-                    self.tab_mut().layout.move_toward(
-                        focused,
-                        target,
-                        bounds,
-                        origin_rect,
-                        target_rect,
-                        direction,
-                    );
-                    true
-                } else {
-                    self.tab_mut().layout.move_to_outer_edge(
-                        focused,
-                        bounds,
-                        origin_rect,
-                        direction,
-                    )
-                };
+                let target_rect = placed.iter().find(|(w, _)| w == target).unwrap().1;
+                self.tab_mut().layout.move_toward(
+                    focused,
+                    target,
+                    bounds,
+                    origin_rect,
+                    target_rect,
+                    direction,
+                );
                 // Both keyboard focus and cursor follow the moved window.
-                if changed {
-                    self.retile();
-                    self.follow_window_focus(time);
-                }
+                self.retile();
+                self.follow_window_focus(time);
             }
             return;
         }
