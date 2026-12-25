@@ -88,6 +88,7 @@ and cancel with Esc (or Backspace on an empty command).
 | `f` (Normal) / `Super+f` | Toggle fullscreen |
 | `Super+Shift+Space` / `:float` | Toggle the focused window between tiled and floating |
 | `Super+Space` | Switch focus between floating and tiled layers |
+| `Super+m` | Minimize the focused tile, or restore the current tab's single minimized window |
 | `Alt+Space` | Launch an app with the configured launcher (same as `:app`) |
 | `Super+Enter` | Reopen the startup client (native) |
 | `Ctrl+Alt+F1–F12` | Switch TTY (native) |
@@ -109,6 +110,8 @@ and cancel with Esc (or Backspace on an empty command).
 | `:exit` | Exit viwm |
 
 `:ls` uses a transient dmenu-compatible picker to search live titles across all outputs, workspaces and tabs. Selecting a row focuses that existing window in Insert mode; Escape preserves the previous focus and layout. Known fuzzel/wofi launchers are inferred, or set `window_picker = wofi --dmenu` (a non-forking command returning the exact selected row on stdout). Picker titles are not cached by viwm. Optional action binding: `list_windows = Alt+Tab`.
+
+Each tab can minimize one tiled window; floating windows cannot be minimized. `Super+m` restores the hidden window regardless of current focus, restoring its prior split tree if the remaining layout is unchanged or inserting it like a new app otherwise. A minimized window keeps its tab/workspace alive; the workspace badge gains a `*` prefix. `:ls` includes and restores minimized windows, and `:tabc` / `:qa` include them in their close scope.
 
 The scoped close commands request ordinary application close, respecting save dialogs. The compositor remains running and removes empty tabs/workspaces after the clients close; at least one visible empty page remains per connected output if necessary.
 
@@ -233,6 +236,7 @@ move_window_to_new_tab = Super+Shift+t
 tab_next = Super+g
 tab_previous = Super+Shift+g
 toggle_floating = Super+Shift+space
+toggle_minimize = Super+m
 focus_layer = Super+space
 ```
 
@@ -244,7 +248,7 @@ shortcuts are rejected. Choose chords that do not conflict with client typing.
 Use `workspace_1 = Super+1` or `move_to_workspace_1 = Super+Shift+1` to customize numbered workspace actions.
 Supported action names: `focus_{left,down,up,right}`,
 `move_window_{left,down,up,right}`, `resize_{height,width}_{grow,shrink}`,
-`equalize`, `toggle_fullscreen`, `toggle_floating`, `focus_layer`, `new_tab`,
+`equalize`, `toggle_fullscreen`, `toggle_floating`, `toggle_minimize`, `focus_layer`, `new_tab`,
 `move_window_to_new_tab`, `tab_next`, `tab_previous`, `list_windows`, `close_window`, `close_tab`, `close_workspace`, `split_horizontal`,
 and `split_vertical`. The same named actions can be entered as Ex commands.
 The former Super+w prefix remains temporarily compatible during migration.

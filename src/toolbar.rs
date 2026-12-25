@@ -307,11 +307,13 @@ impl ToolbarMode {
 struct WorkspaceIndicator {
     number: u32,
     active: bool,
+    minimized: bool,
 }
 
 impl WorkspaceIndicator {
     fn width(self, style: Appearance) -> i32 {
-        let digits = self.number.checked_ilog10().unwrap_or(0) as i32 + 1;
+        let digits =
+            self.number.checked_ilog10().unwrap_or(0) as i32 + 1 + i32::from(self.minimized);
         // A square at ordinary font sizes; accommodate wider custom fonts
         // and multi-digit workspace numbers rather than clipping their labels.
         style.height.max(digits * style.cell_width + 4)
@@ -473,7 +475,11 @@ impl Status {
                 pixel.copy_from_slice(&background);
             }
         }
-        let number = badge.number.to_string();
+        let number = if badge.minimized {
+            format!("*{}", badge.number)
+        } else {
+            badge.number.to_string()
+        };
         let text_width = number.len() as i32 * self.style.cell_width;
         self.paint_text_color(
             pixels,
@@ -712,23 +718,31 @@ impl Toolbar {
         // Reuse the cached badge vector; do not allocate on ordinary frames.
         // Only the keyboard-active output owns the highlighted workspace.
         let active_number = active.then(|| workspace.tab().number);
-        let workspace_pages = || workspace.tabs.iter().filter(|page| page.selected);
-        let badges_changed = self.workspaces.len() != workspace_pages().count()
-            || workspace_pages().any(|page| {
+        let workspace_badges = || {
+            workspace
+                .tabs
+                .iter()
+                .enumerate()
+                .filter(|(_, page)| page.selected)
+                .map(|(index, page)| WorkspaceIndicator {
+                    number: page.number,
+                    active: Some(page.number) == active_number,
+                    minimized: workspace.tabs[workspace.workspace_range(index)]
+                        .iter()
+                        .any(|tab| tab.minimized.is_some()),
+                })
+        };
+        let badges_changed = self.workspaces.len()
+            != workspace.tabs.iter().filter(|page| page.selected).count()
+            || workspace_badges().any(|badge| {
                 self.workspaces
-                    .binary_search_by_key(&page.number, |b| b.number)
+                    .binary_search_by_key(&badge.number, |b| b.number)
                     .ok()
-                    .is_none_or(|index| {
-                        self.workspaces[index].active != (Some(page.number) == active_number)
-                    })
+                    .is_none_or(|index| self.workspaces[index] != badge)
             });
         if badges_changed {
             self.workspaces.clear();
-            self.workspaces
-                .extend(workspace_pages().map(|page| WorkspaceIndicator {
-                    number: page.number,
-                    active: Some(page.number) == active_number,
-                }));
+            self.workspaces.extend(workspace_badges());
             self.workspaces.sort_unstable_by_key(|b| b.number);
         }
         let workspace_width = self.workspaces.iter().fold(0i32, |width, badge| {
@@ -948,10 +962,12 @@ mod tests {
             WorkspaceIndicator {
                 number: 2,
                 active: false,
+                minimized: false,
             },
             WorkspaceIndicator {
                 number: 12,
                 active: true,
+                minimized: false,
             },
         ];
         let status = Status {
@@ -966,10 +982,12 @@ mod tests {
             WorkspaceIndicator {
                 number: 2,
                 active: true,
+                minimized: false,
             },
             WorkspaceIndicator {
                 number: 12,
                 active: false,
+                minimized: false,
             },
         ];
         status.paint(&mut rendered, &switched, "title", &status.foreground());
@@ -986,6 +1004,44 @@ mod tests {
         }
         assert_eq!(&before[..4], &style.insert_background);
         assert_eq!(status.label("title"), "title");
+    }
+
+    #[test]
+    fn minimized_workspace_badge_prefixes_a_star_and_reserves_its_width() {
+        let status = make_status(440, DEFAULT, [None; WIDGET_COUNT]);
+        let badge = WorkspaceIndicator {
+            number: 1,
+            active: true,
+            minimized: true,
+        };
+        let normal = WorkspaceIndicator {
+            minimized: false,
+            ..badge
+        };
+        let mut actual = vec![0; 440 * 24 * 4];
+        let mut expected = actual.clone();
+        let width = badge.width(DEFAULT);
+        status.paint_workspace(&mut actual, badge, PAD, width);
+        let (bg, fg) = badge.colors(DEFAULT);
+        for row in expected.chunks_exact_mut(440 * 4) {
+            for pixel in row[PAD as usize * 4..(PAD + width) as usize * 4].chunks_exact_mut(4) {
+                pixel.copy_from_slice(&bg);
+            }
+        }
+        status.paint_text_color(
+            &mut expected,
+            (PAD + (width - 2 * DEFAULT.cell_width) / 2) as usize,
+            "*1",
+            &fg,
+        );
+        assert_eq!(actual, expected);
+        status.paint_workspace(&mut expected, normal, PAD, width);
+        assert_ne!(actual, expected);
+        let wide = Appearance {
+            cell_width: 24,
+            ..DEFAULT
+        };
+        assert!(badge.width(wide) > normal.width(wide));
     }
 
     #[test]
@@ -1031,6 +1087,7 @@ mod tests {
         let badges = [WorkspaceIndicator {
             number: 12,
             active: true,
+            minimized: false,
         }];
         let status = Status {
             workspace_width: 24,

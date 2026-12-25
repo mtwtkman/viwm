@@ -195,7 +195,7 @@ fn neighbor_rank(
     Some((off_axis, distance, offset))
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Layout<T> {
     Empty,
     Leaf(T),
@@ -210,7 +210,7 @@ pub(crate) enum Layout<T> {
 /// Exact fractions allow three or more parallel tiles to be equalized
 /// without quantizing a third to 33 percent. Manual resizing still steps
 /// by five percentage points of the affected parent split.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SplitRatio {
     first: u32,
     total: u32,
@@ -272,6 +272,28 @@ impl Axis {
             }
         }
         (first, second)
+    }
+}
+
+impl<T> Layout<T> {
+    /// Preserve topology and exact divider ratios without retaining Window
+    /// objects (and their renderer resources) in an on-demand snapshot.
+    pub(crate) fn map<U>(&self, map: &mut impl FnMut(&T) -> U) -> Layout<U> {
+        match self {
+            Self::Empty => Layout::Empty,
+            Self::Leaf(item) => Layout::Leaf(map(item)),
+            Self::Split {
+                axis,
+                first_ratio,
+                first,
+                second,
+            } => Layout::Split {
+                axis: *axis,
+                first_ratio: *first_ratio,
+                first: Box::new(first.map(map)),
+                second: Box::new(second.map(map)),
+            },
+        }
     }
 }
 

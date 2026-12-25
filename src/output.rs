@@ -293,7 +293,7 @@ impl OutputWorkspace {
             if !range.contains(&self.active_tab)
                 && self.tabs[range.clone()]
                     .iter()
-                    .all(|page| page.last_window().is_none() && !retained(page.id))
+                    .all(|page| !page.has_windows() && !retained(page.id))
             {
                 let count = range.len();
                 self.tabs.drain(range);
@@ -307,7 +307,7 @@ impl OutputWorkspace {
 
     pub(crate) fn window_on_tab(&self, root: &WlSurface) -> Option<(usize, &Window)> {
         self.tabs.iter().enumerate().find_map(|(index, page)| {
-            page.find_window(&|window| {
+            page.find_any_window(&|window| {
                 window
                     .toplevel()
                     .is_some_and(|top| top.wl_surface() == root)
@@ -322,12 +322,27 @@ pub(crate) struct TabPage {
     pub(crate) number: u32,
     pub layout: Layout<Window>,
     pub(crate) floating: Vec<FloatingWindow>,
+    pub(crate) minimized: Option<Box<MinimizedWindow>>,
     pub next_split: Option<Axis>,
     pub fullscreen: Option<WlSurface>,
     pub focus: Option<WlSurface>,
     /// Exactly one page per numbered workspace is remembered for global
     /// workspace selection; only the output's active page is visible.
     pub(crate) selected: bool,
+}
+
+pub(crate) struct MinimizedWindow {
+    pub(crate) window: Window,
+    original: Layout<WlSurface>,
+    fullscreen: bool,
+}
+
+fn window_root(window: &Window) -> WlSurface {
+    window
+        .toplevel()
+        .expect("toplevel layout")
+        .wl_surface()
+        .clone()
 }
 
 pub(crate) struct FloatingWindow {
@@ -343,6 +358,84 @@ impl TabPage {
                 .map(|item| &item.window)
                 .find(|window| matches(window))
         })
+    }
+
+    pub(crate) fn find_any_window(&self, matches: &impl Fn(&Window) -> bool) -> Option<&Window> {
+        self.find_window(matches).or_else(|| {
+            self.minimized
+                .as_ref()
+                .map(|item| &item.window)
+                .filter(|window| matches(window))
+        })
+    }
+
+    pub(crate) fn has_windows(&self) -> bool {
+        self.minimized.is_some() || self.last_window().is_some()
+    }
+
+    pub(crate) fn is_minimized(&self, window: &Window) -> bool {
+        self.minimized
+            .as_ref()
+            .is_some_and(|item| &item.window == window)
+    }
+
+    pub(crate) fn minimize_tiled(&mut self, window: &Window) -> bool {
+        if self.minimized.is_some() || self.layout.find(&|tile| tile == window).is_none() {
+            return false;
+        }
+        let original = self.layout.map(&mut window_root);
+        let fullscreen = self
+            .fullscreen
+            .as_ref()
+            .is_some_and(|root| root == &window_root(window));
+        if fullscreen {
+            self.fullscreen = None;
+        }
+        self.layout.remove(window);
+        self.minimized = Some(Box::new(MinimizedWindow {
+            window: window.clone(),
+            original,
+            fullscreen,
+        }));
+        true
+    }
+
+    /// Restore the exact tree if all remaining leaves and divider ratios
+    /// match the collapsed original. If not, insert like an ordinary app.
+    pub(crate) fn restore_minimized(
+        &mut self,
+        anchor: Option<&Window>,
+        bounds: TileRect,
+    ) -> Option<Window> {
+        let minimized = self.minimized.take()?;
+        let root = window_root(&minimized.window);
+        let mut collapsed = minimized.original.clone();
+        collapsed.remove(&root);
+        let current = self.layout.map(&mut window_root);
+        let unchanged = current == collapsed;
+        let window = minimized.window;
+        if unchanged {
+            self.layout = minimized.original.map(&mut |surface| {
+                if surface == &root {
+                    window.clone()
+                } else {
+                    self.layout
+                        .find(&|tile| &window_root(tile) == surface)
+                        .expect("matching layout snapshot")
+                        .clone()
+                }
+            });
+        } else {
+            let axis = if self.layout.last().is_some() {
+                self.next_split.take()
+            } else {
+                None
+            };
+            self.layout.insert(window.clone(), anchor, bounds, axis);
+        }
+        self.fullscreen = (unchanged && minimized.fullscreen).then_some(root.clone());
+        self.focus = Some(root);
+        Some(window)
     }
 
     pub(crate) fn last_window(&self) -> Option<&Window> {
@@ -367,7 +460,10 @@ impl TabPage {
     }
 
     pub(crate) fn remove_window(&mut self, window: &Window) -> Option<FloatGeometry> {
-        if let Some(index) = self.floating.iter().position(|item| &item.window == window) {
+        if self.is_minimized(window) {
+            self.minimized = None;
+            None
+        } else if let Some(index) = self.floating.iter().position(|item| &item.window == window) {
             Some(self.floating.remove(index).geometry)
         } else {
             self.layout.remove(window);
@@ -400,6 +496,15 @@ impl TabPage {
         placed
     }
 
+    /// For explicit listing/close operations only; placements deliberately
+    /// exclude the minimized window from rendering, hit testing and focus.
+    pub(crate) fn all_windows(&self, bounds: TileRect) -> impl Iterator<Item = Window> + '_ {
+        self.placements(bounds)
+            .into_iter()
+            .map(|(window, _)| window)
+            .chain(self.minimized.iter().map(|item| item.window.clone()))
+    }
+
     pub fn new(number: u32) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -408,6 +513,7 @@ impl TabPage {
             number,
             layout: Layout::Empty,
             floating: Vec::new(),
+            minimized: None,
             next_split: None,
             fullscreen: None,
             focus: None,
