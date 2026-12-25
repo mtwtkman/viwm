@@ -48,8 +48,10 @@ jobs:
           fi
       - name: Reproduce Firefox native Wayland placement
         if: github.event_name == 'pull_request'
-        timeout-minutes: 3
-        run: bash tests/nested-firefox-launch.sh ./target/debug/viwm
+        timeout-minutes: 4
+        run: |
+          bash tests/nested-firefox-launch.sh ./target/debug/viwm fuzzel
+          bash tests/nested-firefox-launch.sh ./target/debug/viwm wofi
       - name: Check nested Wayland input
         if: github.event_name == 'pull_request'
         timeout-minutes: 2

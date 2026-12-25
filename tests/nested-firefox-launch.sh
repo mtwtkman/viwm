@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 binary=$(realpath "$1")
-xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp -noreset' dbus-run-session -- bash -s -- "$binary" <<'INNER'
+xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp -noreset' dbus-run-session -- bash -s -- "$binary" "${2:-fuzzel}" <<'INNER'
 set -euo pipefail
 unset WAYLAND_DISPLAY WAYLAND_SOCKET XDG_ACTIVATION_TOKEN
 export LIBGL_ALWAYS_SOFTWARE=1 MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland NO_AT_BRIDGE=1 GTK_USE_PORTAL=0
-export REAL_FIREFOX REAL_FUZZEL
+export REAL_FIREFOX REAL_LAUNCHER
 REAL_FIREFOX=$(command -v firefox)
-REAL_FUZZEL=$(command -v fuzzel)
+REAL_LAUNCHER=$(command -v "$2")
 "$REAL_FIREFOX" --version
 export XDG_RUNTIME_DIR
 XDG_RUNTIME_DIR=$(mktemp -d)
@@ -51,17 +51,17 @@ printf '%s\n' "$WAYLAND_DISPLAY" >"$XDG_RUNTIME_DIR/socket"
 export WAYLAND_DEBUG=client
 exec "$REAL_FIREFOX" --profile "$XDG_RUNTIME_DIR/profile" about:blank >"$XDG_RUNTIME_DIR/firefox.log" 2>&1
 CLIENT
-cat >"$d/bin/fuzzel" <<'LAUNCHER'
+cat >"$d/bin/$2" <<'LAUNCHER'
 #!/bin/sh
 printf '%s\n' "$$" >"$XDG_RUNTIME_DIR/launcher.pid"
 export WAYLAND_DEBUG=client
-exec "$REAL_FUZZEL" "$@" 2>"$XDG_RUNTIME_DIR/launcher.log"
+exec "$REAL_LAUNCHER" "$@" 2>"$XDG_RUNTIME_DIR/launcher.log"
 LAUNCHER
 cat >"$d/remote" <<'REMOTE'
 #!/bin/sh
 # Do not log the token itself.
 printf '%s token-present=%s\n' "$WAYLAND_DISPLAY" "${XDG_ACTIVATION_TOKEN:+yes}" >>"$XDG_RUNTIME_DIR/remote.log"
-exec "$REAL_FIREFOX" --profile "$XDG_RUNTIME_DIR/profile" --new-window about:blank >>"$XDG_RUNTIME_DIR/remote.stderr.log" 2>&1
+exec "$REAL_FIREFOX" --profile "$XDG_RUNTIME_DIR/profile" >>"$XDG_RUNTIME_DIR/remote.stderr.log" 2>&1
 REMOTE
 chmod +x "$d/client" "$d/bin/fuzzel" "$d/remote"
 cat >"$XDG_DATA_HOME/applications/viwm-firefox.desktop" <<DESKTOP
@@ -72,7 +72,8 @@ Exec=$d/remote
 DBusActivatable=false
 DESKTOP
 export PATH="$d/bin:$PATH"
-"$1" --no-startup -c "$d/client" >"$d/viwm.log" 2>&1 &
+if [[ $2 == wofi ]]; then printf "launcher = wofi --show drun\n" >"$d/config-file"; else printf "launcher = fuzzel\n" >"$d/config-file"; fi
+"$1" --config "$d/config-file" --no-startup -c "$d/client" >"$d/viwm.log" 2>&1 &
 pid=$!
 wait_for() {
     for ((i=0; i<200; ++i)); do
@@ -108,6 +109,7 @@ launch() {
     xdotool key Return
     wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$d/launcher.log"
     xdotool type --delay 20 'ViWm Firefox Fixture'
+    sleep .3
     xdotool key Return
     new_top() { [[ $(count_tops) -gt $before ]]; }
     wait_for new_top
