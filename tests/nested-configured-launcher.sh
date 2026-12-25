@@ -33,9 +33,10 @@ exec stdbuf -oL wev >"$XDG_RUNTIME_DIR/left.log" 2>&1
 CLIENT
 cat >"$d/selected" <<'SELECTED'
 #!/bin/sh
-printf '%s\n' "$$" >"$XDG_RUNTIME_DIR/selected.pid"
-printf '%s\n' "$WAYLAND_DISPLAY" >"$XDG_RUNTIME_DIR/selected.socket"
-exec stdbuf -oL wev >"$XDG_RUNTIME_DIR/selected.log" 2>&1
+name=${1:-selected}
+printf '%s\n' "$$" >"$XDG_RUNTIME_DIR/$name.pid"
+printf '%s\n' "$WAYLAND_DISPLAY" >"$XDG_RUNTIME_DIR/$name.socket"
+exec stdbuf -oL wev >"$XDG_RUNTIME_DIR/$name.log" 2>&1
 SELECTED
 chmod +x "$d/bin/wofi" "$d/client" "$d/selected"
 cat >"$XDG_DATA_HOME/applications/viwm-wofi.desktop" <<DESKTOP
@@ -43,6 +44,20 @@ cat >"$XDG_DATA_HOME/applications/viwm-wofi.desktop" <<DESKTOP
 Type=Application
 Name=ViWm Integration Canvas Fixture
 Exec=$d/selected
+DBusActivatable=false
+DESKTOP
+cat >"$XDG_DATA_HOME/applications/viwm-tab.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=ViWm New Tab Fixture
+Exec=$d/selected tab
+DBusActivatable=false
+DESKTOP
+cat >"$XDG_DATA_HOME/applications/viwm-sibling.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=ViWm Sibling Tile Fixture
+Exec=$d/selected sibling
 DBusActivatable=false
 DESKTOP
 export PATH="$d/bin:$PATH"
@@ -53,7 +68,7 @@ cleanup() {
         [[ -z $child ]] || kill "$child" 2>/dev/null || :
         [[ -z $child ]] || wait "$child" 2>/dev/null || :
     done
-    for file in "$d/client.pid" "$d/selected.pid" "$d/wofi.pid"; do
+    for file in "$d/client.pid" "$d/selected.pid" "$d/tab.pid" "$d/sibling.pid" "$d/wofi.pid"; do
         if [[ -r $file ]]; then kill "$(cat "$file")" 2>/dev/null || :; fi
     done
     if (( result != 0 )); then tail -n 100 "$d/"*.log >&2 || :; fi
@@ -105,7 +120,7 @@ start_wofi() {
         xdotool key Alt_L+space
     else
         xdotool key colon
-        xdotool type vsp
+        xdotool type "$shortcut"
         xdotool key Return
     fi
     wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$d/wofi.log"
@@ -167,4 +182,57 @@ wait_for selected_refocused
 xdotool key z
 wait_for grep -Fq "utf8: 'z'" "$d/selected.log"
 printf 'Configured wofi honored quoted arguments, origin monitor, cancellation, explicit split placement, and Insert focus.\n'
+# The actual :tab launcher path was not covered above. Start with two
+# tiled clients in the right workspace, create another inner tab, then
+# split it. Both tiles must be reachable and switching back must restore
+# the old pair without exposing either of the new tab's clients.
+start_wofi_from_insert() {
+    xdotool key Super_L+Escape
+    start_wofi "$1"
+}
+select_fixture() {
+    local title=$1 name=$2
+    xdotool type --delay 25 "$title"
+    sleep .3
+    xdotool key Return
+    wait_for test -s "$d/$name.socket"
+    grep -Eq '^viwm-launch-' "$d/$name.socket"
+    wait_for grep -Eq "$enter_pattern" "$d/$name.log"
+    wait_for wofi_reaped
+}
+full_tab() {
+    [[ $(current_tile "$d/tab.log") == "$((host_width - half)) $height" ]]
+}
+start_wofi_from_insert tab
+select_fixture "ViWm New Tab Fixture" tab
+wait_for full_tab
+xdotool key u
+wait_for grep -Fq "utf8: 'u'" "$d/tab.log"
+start_wofi_from_insert vsp
+select_fixture "ViWm Sibling Tile Fixture" sibling
+wait_for split_right "$d/tab.log"
+wait_for split_right "$d/sibling.log"
+
+# A point in each half of the right output must reach a distinct client.
+# Test pointer routing as well as configure sizes; mere size assertions
+# would miss windows overlapping or remaining mapped from a hidden tab.
+xdotool mousemove --window "$host" "$((half + (host_width-half)/4))" "$((height/2))" click 1
+xdotool key v
+wait_for grep -Fq "utf8: 'v'" "$d/tab.log"
+xdotool mousemove --window "$host" "$((half + 3*(host_width-half)/4))" "$((height/2))" click 1
+xdotool key w
+wait_for grep -Fq "utf8: 'w'" "$d/sibling.log"
+xdotool key Super_L+Shift_L+g
+xdotool mousemove --window "$host" "$((half + (host_width-half)/4))" "$((height/2))" click 1
+xdotool key r
+wait_for grep -Fq "utf8: 'r'" "$d/right.log"
+xdotool mousemove --window "$host" "$((half + 3*(host_width-half)/4))" "$((height/2))" click 1
+xdotool key s
+wait_for grep -Fq "utf8: 's'" "$d/selected.log"
+xdotool key Super_L+g
+xdotool mousemove --window "$host" "$((half + (host_width-half)/4))" "$((height/2))" click 1
+xdotool key t
+wait_for grep -Fq "utf8: 't'" "$d/tab.log"
+printf 'Configured :tab creates an independent inner tab, :vsp tiles inside it and both tabs restore correct pointer targets.\n'
+
 INNER
