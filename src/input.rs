@@ -63,6 +63,8 @@ enum KeyboardAction {
     ListWindows,
     CloseEmptyTab,
     CloseFocusedWindow,
+    CloseTab,
+    CloseWorkspace,
     UnknownCommand,
     LaunchFuzzel(Option<LaunchPlacement>),
     ToggleFullscreen,
@@ -130,6 +132,8 @@ impl ModalSequence {
                         keysyms::KEY_Return | keysyms::KEY_KP_Enter => {
                             let action = match text.as_str() {
                                 "q" => KeyboardAction::CloseFocusedWindow,
+                                "tabc" => KeyboardAction::CloseTab,
+                                "qa" => KeyboardAction::CloseWorkspace,
                                 "exit" => KeyboardAction::Native(NativeKeyAction::Quit),
                                 "float" => KeyboardAction::ToggleFloating,
                                 "app" => KeyboardAction::LaunchFuzzel(None),
@@ -675,6 +679,8 @@ impl ViWm {
                     self.command_error = Some("No focused window");
                 }
             }
+            KeyboardAction::CloseTab => self.close_scope(false, time),
+            KeyboardAction::CloseWorkspace => self.close_scope(true, time),
             KeyboardAction::UnknownCommand => self.command_error = Some("Unknown command"),
             KeyboardAction::LaunchFuzzel(placement) => {
                 crate::startup::launch_fuzzel(self, placement)
@@ -1263,6 +1269,13 @@ mod tests {
         assert_eq!(
             command("move_window_to_new_tab"),
             Some(KeyboardAction::MoveWindowToNewTab)
+        );
+        assert_eq!(command("tabc"), Some(KeyboardAction::CloseTab));
+        assert_eq!(command("qa"), Some(KeyboardAction::CloseWorkspace));
+        assert_eq!(command("close_tab"), Some(KeyboardAction::CloseTab));
+        assert_eq!(
+            command("close_workspace"),
+            Some(KeyboardAction::CloseWorkspace)
         );
         assert_eq!(command("ls"), Some(KeyboardAction::ListWindows));
         assert_eq!(command("list_windows"), Some(KeyboardAction::ListWindows));

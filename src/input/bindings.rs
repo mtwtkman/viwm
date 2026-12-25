@@ -149,6 +149,8 @@ pub(super) fn named_action(name: &str) -> Option<KeyboardAction> {
         "tab_next" => CycleTab { backwards: false },
         "tab_previous" => CycleTab { backwards: true },
         "close_window" => CloseFocusedWindow,
+        "close_tab" => CloseTab,
+        "close_workspace" => CloseWorkspace,
         "split_horizontal" => Split(Some(Axis::Y)),
         "split_vertical" => Split(Some(Axis::X)),
         _ => {

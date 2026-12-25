@@ -50,6 +50,8 @@ pub struct ViWm {
     pub space: Space<Window>,
     pub(crate) workspaces: OutputWorkspaces,
     pub(crate) pending_toplevels: HashMap<WlSurface, PendingToplevel>,
+    // Only allocated while an explicit scoped close is awaiting clients.
+    pub(crate) close_batch: Option<Vec<u64>>,
     pub(crate) command_error: Option<&'static str>,
     pub(crate) desktop_hidden: bool,
     pub(crate) ime_enabled: bool,
@@ -196,6 +198,7 @@ impl ViWm {
             space,
             workspaces: OutputWorkspaces::default(),
             pending_toplevels: HashMap::new(),
+            close_batch: None,
             command_error: None,
             desktop_hidden: false,
             ime_enabled: false,
