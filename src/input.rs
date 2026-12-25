@@ -69,6 +69,7 @@ enum KeyboardAction {
     LaunchFuzzel(Option<LaunchPlacement>),
     ToggleFullscreen,
     ToggleFloating,
+    ToggleMinimize,
     FocusLayer,
     #[cfg(feature = "test-privacy-shield")]
     TestPrivacyShield,
@@ -687,6 +688,7 @@ impl ViWm {
             }
             KeyboardAction::ToggleFullscreen => self.toggle_fullscreen(time),
             KeyboardAction::ToggleFloating => self.toggle_floating(time),
+            KeyboardAction::ToggleMinimize => self.toggle_minimize(time),
             KeyboardAction::FocusLayer => self.focus_layer(time),
             KeyboardAction::Native(action) => {
                 self.focus_prefix_started = None;

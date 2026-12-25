@@ -142,6 +142,7 @@ pub(super) fn named_action(name: &str) -> Option<KeyboardAction> {
         "equalize" => Equalize,
         "toggle_fullscreen" => ToggleFullscreen,
         "toggle_floating" => ToggleFloating,
+        "toggle_minimize" => ToggleMinimize,
         "focus_layer" => FocusLayer,
         "new_tab" => LaunchFuzzel(Some(LaunchPlacement::Tab)),
         "move_window_to_new_tab" => MoveWindowToNewTab,
@@ -249,6 +250,7 @@ const DEFAULT: &[Binding] = &[
         KeyboardAction::Move(Direction::Right),
     ),
     Binding::new(keysyms::KEY_f, SUPER, KeyboardAction::ToggleFullscreen),
+    Binding::new(keysyms::KEY_m, SUPER, KeyboardAction::ToggleMinimize),
     Binding::new(
         keysyms::KEY_space,
         SUPER | SHIFT,
@@ -366,6 +368,23 @@ mod tests {
     use super::*;
     fn binding(name: &str, value: &str) -> Binding {
         Binding::parse(name, value).unwrap().unwrap()
+    }
+
+    #[test]
+    fn minimize_has_a_configurable_direct_chord() {
+        assert_eq!(
+            lookup(&[], keysyms::KEY_m.into(), true, false, false, false),
+            Some(KeyboardAction::ToggleMinimize)
+        );
+        let config = Binding::resolve(vec![binding("toggle_minimize", "Alt+m")]).unwrap();
+        assert_eq!(
+            lookup(&config, keysyms::KEY_m.into(), true, false, false, false),
+            None
+        );
+        assert_eq!(
+            lookup(&config, keysyms::KEY_m.into(), false, false, true, false),
+            Some(KeyboardAction::ToggleMinimize)
+        );
     }
 
     #[test]

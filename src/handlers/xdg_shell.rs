@@ -96,7 +96,15 @@ impl XdgShellHandler for ViWm {
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         let time = Clock::<Monotonic>::new().now().as_millis();
         if let Some(pending) = self.pending_toplevels.remove(surface.wl_surface()) {
-            if let Some(id) = pending.previous_tab {
+            if self
+                .workspaces
+                .locate_window(surface.wl_surface())
+                .is_some()
+            {
+                // A voluntarily unmapped minimized client retains its slot
+                // until actual destruction or an explicit restore.
+                self.remove_mapped_toplevel(&surface, true);
+            } else if let Some(id) = pending.previous_tab {
                 self.remove_closed_empty_tab(id, time);
             }
             self.prune_hidden_workspaces();
@@ -369,8 +377,14 @@ impl ViWm {
                 .workspaces
                 .get(output)
                 .and_then(|workspace| workspace.tabs[index].floating_geometry(&window));
+            let minimized = self
+                .workspaces
+                .get(output)
+                .is_some_and(|owner| owner.tabs[index].is_minimized(&window));
             let output = output.clone();
-            self.remove_mapped_toplevel(&top, false);
+            if !minimized {
+                self.remove_mapped_toplevel(&top, false);
+            }
             if top.is_initial_configure_sent() {
                 top.reset_initial_configure_sent();
             }
@@ -411,7 +425,8 @@ impl ViWm {
     fn placement_anchor(&self) -> Option<&Window> {
         let focus = self.desktop_return_focus()?;
         let (index, window) = self.window_on_tab(&focus)?;
-        (index == self.workspaces.active.active_tab).then_some(window)
+        (index == self.workspaces.active.active_tab && !self.tab().is_minimized(window))
+            .then_some(window)
     }
 
     fn pending_output(&self, pending: &PendingToplevel) -> Option<Output> {
@@ -490,6 +505,19 @@ impl ViWm {
     }
 
     fn map_toplevel(&mut self, pending: PendingToplevel) {
+        let root = pending.window.toplevel().unwrap().wl_surface();
+        if self
+            .workspaces
+            .locate_window(root)
+            .is_some_and(|(output, index, window)| {
+                self.workspaces.get(output).unwrap().tabs[index].is_minimized(window)
+            })
+        {
+            // Still minimized: accept the client's remapped buffer without
+            // inserting or exposing a second visible instance.
+            pending.window.on_commit();
+            return;
+        }
         let time = Clock::<Monotonic>::new().now().as_millis();
         let origin = pending.target_tab();
         if let Some(output) = self.pending_output(&pending) {
@@ -750,11 +778,14 @@ impl ViWm {
             launcher.previous = focus;
             return;
         }
-        if let Some(output) = focus.as_ref().and_then(|surface| {
-            self.workspaces
-                .locate_window(surface)
-                .map(|(output, _, _)| output.clone())
-        }) {
+        if let Some((output, index, window)) = focus
+            .as_ref()
+            .and_then(|surface| self.workspaces.locate_window(surface))
+        {
+            if self.workspaces.get(output).unwrap().tabs[index].is_minimized(window) {
+                return;
+            }
+            let output = output.clone();
             if !self.activate_workspace(&output) {
                 return;
             }
@@ -781,8 +812,8 @@ impl ViWm {
         self.workspaces.active.focused_title = focused
             .map(|focus| self.popup_window_root(focus))
             .and_then(|root| {
-                let (index, _) = self.window_on_tab(&root)?;
-                if index != self.workspaces.active.active_tab {
+                let (index, window) = self.window_on_tab(&root)?;
+                if index != self.workspaces.active.active_tab || self.tab().is_minimized(window) {
                     return None;
                 }
                 Some(surface_title(&root))
@@ -1015,7 +1046,10 @@ impl ViWm {
         // The empty source would immediately be deleted, so just keep its
         // original identity if this is the only window and no remap/launch
         // is already awaiting that tab.
-        if self.tab().find_window(&|other| other != &window).is_none()
+        if self
+            .tab()
+            .find_any_window(&|other| other != &window)
+            .is_none()
             && !self
                 .pending_toplevels
                 .values()
@@ -1082,7 +1116,7 @@ impl ViWm {
         let range = workspace.workspace_range(index);
         if (index == workspace.active_tab
             && (workspace.tabs.len() == 1 || (index == 0 && range.len() == 1)))
-            || workspace.tabs[index].last_window().is_some()
+            || workspace.tabs[index].has_windows()
             || self
                 .pending_toplevels
                 .values()
@@ -1127,7 +1161,7 @@ impl ViWm {
 
     pub(crate) fn close_empty_tab(&mut self, time: u32) {
         if self.workspaces.active.tabs.len() == 1
-            || self.tab().last_window().is_some()
+            || self.tab().has_windows()
             || self.seat.get_pointer().unwrap().is_grabbed()
         {
             return;
@@ -1340,7 +1374,7 @@ impl ViWm {
             };
             for (index, page) in owner.tabs.iter().enumerate() {
                 let tab = index - owner.workspace_range(index).start + 1;
-                for (window, _) in page.placements(bounds) {
+                for window in page.all_windows(bounds) {
                     if entries.len() == MAX_ENTRIES {
                         return entries;
                     }
@@ -1349,6 +1383,11 @@ impl ViWm {
                     };
                     let root = top.wl_surface();
                     let title = surface_title(root);
+                    let title = if page.is_minimized(&window) {
+                        format!("[min] {title}")
+                    } else {
+                        title
+                    };
                     let app = with_states(root, |states| {
                         let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
                         let state = data.lock().unwrap();
@@ -1396,6 +1435,11 @@ impl ViWm {
         }
         let time = Clock::<Monotonic>::new().now().as_millis();
         self.select_tab(tab, time);
+        if self.tab().is_minimized(&window) {
+            self.restore_minimized(time);
+            self.insert_on_launch_focus(surface);
+            return;
+        }
         if self
             .tab()
             .fullscreen
@@ -1442,14 +1486,15 @@ impl ViWm {
             .collect();
         let mut targets: Vec<_> = owner.tabs[range]
             .iter()
-            .flat_map(|page| page.placements(bounds))
-            .filter_map(|(window, _)| window.toplevel().cloned())
+            .flat_map(|page| page.all_windows(bounds))
+            .filter_map(|window| window.toplevel().cloned())
             .collect();
         targets.extend(
             self.pending_toplevels
                 .values()
                 .filter(|top| top.target_tab().is_some_and(|id| pages.contains(&id)))
-                .filter_map(|top| top.window.toplevel().cloned()),
+                .filter_map(|top| top.window.toplevel().cloned())
+                .filter(|top| self.workspaces.locate_window(top.wl_surface()).is_none()),
         );
         // A new explicit close replaces earlier tracking; it does not
         // cancel or force any previously sent XDG close requests.
@@ -1471,9 +1516,7 @@ impl ViWm {
             self.workspaces
                 .locate_tab(id)
                 .is_some_and(|(output, index)| {
-                    self.workspaces.get(output).unwrap().tabs[index]
-                        .last_window()
-                        .is_some()
+                    self.workspaces.get(output).unwrap().tabs[index].has_windows()
                 })
                 || self
                     .pending_toplevels
@@ -1566,10 +1609,9 @@ impl ViWm {
         let Some(focus) = keyboard.current_focus() else {
             return false;
         };
-        if let Some((_, window)) = self
-            .window_on_tab(&focus)
-            .filter(|(index, _)| *index == self.workspaces.active.active_tab)
-        {
+        if let Some((_, window)) = self.window_on_tab(&focus).filter(|(index, window)| {
+            *index == self.workspaces.active.active_tab && !self.tab().is_minimized(window)
+        }) {
             if let Some(top) = window.toplevel().filter(|top| top.alive()) {
                 top.send_close();
                 return true;
@@ -1598,7 +1640,8 @@ impl ViWm {
     fn focused_window(&self) -> Option<&Window> {
         let surface = self.seat.get_keyboard()?.current_focus()?;
         let (index, window) = self.window_on_tab(&surface)?;
-        (index == self.workspaces.active.active_tab).then_some(window)
+        (index == self.workspaces.active.active_tab && !self.tab().is_minimized(window))
+            .then_some(window)
     }
 
     fn apply_float_rule(&mut self, root: &WlSurface) {
@@ -1609,6 +1652,9 @@ impl ViWm {
             // Pending windows are evaluated when initially configured/mapped.
             return;
         };
+        if self.workspaces.get(output).unwrap().tabs[index].is_minimized(window) {
+            return;
+        }
         let Some(bounds) = self.tile_bounds_for_output(output) else {
             return;
         };
@@ -1636,6 +1682,87 @@ impl ViWm {
             && self.tab().fullscreen.is_none()
             && !self.seat.get_pointer().unwrap().is_grabbed()
             && (!self.seat.get_keyboard().unwrap().is_grabbed() || self.ime_has_grab())
+    }
+
+    pub(crate) fn toggle_minimize(&mut self, time: u32) {
+        if self.desktop_hidden
+            || self.launcher_focus.is_some()
+            || self.seat.get_pointer().unwrap().is_grabbed()
+            || (self.seat.get_keyboard().unwrap().is_grabbed() && !self.ime_has_grab())
+        {
+            return;
+        }
+        if self.tab().minimized.is_some() {
+            self.restore_minimized(time);
+            return;
+        }
+        let Some(window) = self.focused_window().cloned() else {
+            return;
+        };
+        if self.tab().floating_geometry(&window).is_some() {
+            return;
+        }
+        let replacement = self.tab().layout.close_neighbor(&window).cloned();
+        if !self.tab_mut().minimize_tiled(&window) {
+            return;
+        }
+        if let Some(top) = window.toplevel() {
+            mark_float_rule_handled(top.wl_surface());
+        }
+        self.space.unmap_elem(&window);
+        window.set_activated(false);
+        if let Some(top) = window
+            .toplevel()
+            .filter(|top| top.is_initial_configure_sent())
+        {
+            top.send_pending_configure();
+        }
+        let next = replacement.or_else(|| self.tab().last_window().cloned());
+        let focus = next
+            .as_ref()
+            .and_then(Window::toplevel)
+            .map(|top| top.wl_surface().clone());
+        self.tab_mut().focus = focus.clone();
+        self.last_directional_focus = None;
+        self.retile();
+        if let Some(next) = next {
+            self.raise_window(&next);
+        }
+        self.set_window_focus(focus, SERIAL_COUNTER.next_serial());
+        self.follow_window_focus(time);
+    }
+
+    fn restore_minimized(&mut self, time: u32) {
+        let Some(bounds) = self.tile_bounds() else {
+            return;
+        };
+        if self.tab().minimized.as_ref().is_some_and(|item| {
+            item.window
+                .toplevel()
+                .is_some_and(|top| self.pending_toplevels.contains_key(top.wl_surface()))
+        }) {
+            // The client has temporarily unmapped its own buffer. Release
+            // the slot; its next first buffer follows normal launch routing.
+            self.tab_mut().minimized = None;
+            return;
+        }
+        let anchor = self.placement_anchor().cloned();
+        let Some(window) = self.tab_mut().restore_minimized(anchor.as_ref(), bounds) else {
+            return;
+        };
+        self.last_directional_focus = None;
+        self.retile();
+        self.raise_window(&window);
+        self.set_window_focus(
+            window.toplevel().map(|top| top.wl_surface().clone()),
+            SERIAL_COUNTER.next_serial(),
+        );
+        for top in self.space.elements().filter_map(Window::toplevel) {
+            if top.is_initial_configure_sent() {
+                top.send_pending_configure();
+            }
+        }
+        self.follow_window_focus(time);
     }
 
     pub(crate) fn toggle_floating(&mut self, time: u32) {

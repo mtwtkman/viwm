@@ -116,6 +116,9 @@ impl XdgActivationHandler for ViWm {
         let Some((output, tab, window)) = self.workspaces.locate_window(&surface) else {
             return;
         };
+        if self.workspaces.get(output).unwrap().tabs[tab].is_minimized(window) {
+            return;
+        }
         let window = window.clone();
         let output = output.clone();
         if !self.activate_workspace(&output) {
