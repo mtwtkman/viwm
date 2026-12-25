@@ -169,7 +169,7 @@ impl HoverDetail {
             Self::Network(Network::Wifi) => &NETWORK_WIFI,
             Self::Network(Network::Wired) => &NETWORK_WIRED,
             Self::Network(Network::Offline) => &NETWORK_OFFLINE,
-            Self::Battery(battery) if battery.is_charging() => &BATTERY_CHARGING,
+            Self::Battery(battery) if battery.show_power_icon() => &BATTERY_CHARGING,
             Self::Battery(_) => &BATTERY_OUTLINE,
         }
     }
@@ -210,12 +210,13 @@ impl HoverDetail {
             Self::Network(Network::Wired) => "Wired link active".into(),
             Self::Network(Network::Offline) => "Network link disconnected".into(),
             Self::Battery(battery) => format!(
-                "Battery {}% ({})",
+                "Battery {}% ({}{})",
                 battery.percent(),
-                if battery.is_charging() {
-                    "charging"
+                battery.status_label(),
+                if battery.external_power() {
+                    ", external power"
                 } else {
-                    "not charging"
+                    ""
                 }
             ),
         }
@@ -639,14 +640,15 @@ impl Toolbar {
         let style = appearance::current();
         // Each output lists only its own workspaces, ordered by global number.
         // Reuse the cached badge vector; do not allocate on ordinary frames.
-        let active_number = workspace.tab().number;
+        // Only the keyboard-active output owns the highlighted workspace.
+        let active_number = active.then(|| workspace.tab().number);
         let badges_changed = self.workspaces.len() != workspace.tabs.len()
             || workspace.tabs.iter().any(|page| {
                 self.workspaces
                     .binary_search_by_key(&page.number, |b| b.number)
                     .ok()
                     .is_none_or(|index| {
-                        self.workspaces[index].active != (page.number == active_number)
+                        self.workspaces[index].active != (Some(page.number) == active_number)
                     })
             });
         if badges_changed {
@@ -654,7 +656,7 @@ impl Toolbar {
             self.workspaces
                 .extend(workspace.tabs.iter().map(|page| WorkspaceIndicator {
                     number: page.number,
-                    active: page.number == active_number,
+                    active: Some(page.number) == active_number,
                 }));
             self.workspaces.sort_unstable_by_key(|b| b.number);
         }
@@ -997,6 +999,34 @@ mod tests {
             let offset = ((440 * y + x) * 4) as usize;
             after[offset..offset + 4] == TEXT
         })));
+    }
+
+    #[test]
+    fn external_power_shows_lightning_without_mislabeling_actual_charge_status() {
+        let battery = Battery::parse("Battery", "System", "1", "80", "Not charging").unwrap();
+        let plugged = HoverDetail::Battery(battery.with_external_power(true));
+        let unplugged = HoverDetail::Battery(battery);
+        assert_eq!(plugged.icon(), &BATTERY_CHARGING);
+        assert_eq!(unplugged.icon(), &BATTERY_OUTLINE);
+        assert_eq!(
+            plugged.label(),
+            "Battery 80% (not charging, external power)"
+        );
+        assert_eq!(unplugged.label(), "Battery 80% (not charging)");
+        let mut widgets = [None; WIDGET_COUNT];
+        widgets[6] = Some(unplugged);
+        let status = make_status(440, DEFAULT, widgets);
+        let before = pixels(status, widgets);
+        widgets[6] = Some(plugged);
+        let after = pixels(status, widgets);
+        let start = status.width - status.right_rail();
+        changed_only_in(
+            &before,
+            &after,
+            status.width,
+            start,
+            start + DEFAULT.icon_size(),
+        );
     }
 
     #[test]

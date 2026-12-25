@@ -1,5 +1,6 @@
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
+    ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
     rc::Rc,
@@ -23,7 +24,17 @@ use crate::ViWm;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Battery {
     percent: u8,
-    charging: bool,
+    status: ChargeStatus,
+    external_power: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ChargeStatus {
+    Charging,
+    Discharging,
+    Full,
+    NotCharging,
+    Unknown,
 }
 
 impl Battery {
@@ -40,7 +51,14 @@ impl Battery {
         let percent = capacity.parse::<u8>().ok().filter(|n| *n <= 100)?;
         Some(Self {
             percent,
-            charging: status == "Charging",
+            external_power: false,
+            status: match status {
+                "Charging" => ChargeStatus::Charging,
+                "Discharging" => ChargeStatus::Discharging,
+                "Full" => ChargeStatus::Full,
+                "Not charging" => ChargeStatus::NotCharging,
+                _ => ChargeStatus::Unknown,
+            },
         })
     }
 
@@ -49,44 +67,151 @@ impl Battery {
     }
 
     pub(crate) fn is_charging(self) -> bool {
-        self.charging
+        self.status == ChargeStatus::Charging
+    }
+
+    // The lightning pictogram also indicates external power. Keep the
+    // actual battery status separate (charge limits can stop charging).
+    pub(crate) fn show_power_icon(self) -> bool {
+        self.is_charging() || self.external_power
+    }
+
+    pub(crate) fn external_power(self) -> bool {
+        self.external_power
+    }
+
+    pub(crate) fn with_external_power(mut self, external_power: bool) -> Self {
+        self.external_power = external_power;
+        self
+    }
+
+    pub(crate) fn status_label(self) -> &'static str {
+        match self.status {
+            ChargeStatus::Charging => "charging",
+            ChargeStatus::Discharging => "discharging",
+            ChargeStatus::Full => "full",
+            ChargeStatus::NotCharging => "not charging",
+            ChargeStatus::Unknown => "unknown",
+        }
     }
 }
 
-// Read the live kernel attributes rather than falling back to udev's
-// persisted event properties, which may predate the compositor startup.
-fn battery_at(path: &Path) -> Option<Battery> {
-    let field = |attr: &str| {
-        fs::read_to_string(path.join(attr))
-            .map(|value| value.trim().to_owned())
+// Prefer the live sysfs attributes. Some drivers expose values in the
+// kernel uevent or udev properties even when an individual attribute is
+// absent/unreadable. Keep the pre-regression udev fallback, but do not let
+// cached events override an explicit live status (e.g. Discharging or Full).
+#[derive(Default)]
+struct Supply {
+    battery: Option<Battery>,
+    external_power: bool,
+}
+
+fn read_supply(
+    path: &Path,
+    attribute: impl Fn(&str) -> Option<String>,
+    property: impl Fn(&str) -> Option<String>,
+) -> Supply {
+    // Reading a uevent may ask the driver for every power property. Only
+    // do it if a needed field is unavailable, and at most once per scan.
+    let uevent = OnceCell::<String>::new();
+    let field = |attr: &str, key: &str| {
+        let direct = attribute(attr).filter(|value| !value.is_empty());
+        if direct
+            .as_ref()
+            .is_some_and(|value| key != "POWER_SUPPLY_STATUS" || value != "Unknown")
+        {
+            return direct.unwrap();
+        }
+        let live = uevent
+            .get_or_init(|| fs::read_to_string(path.join("uevent")).unwrap_or_default())
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once('=')?;
+                (name == key && !value.trim().is_empty()).then(|| value.trim().to_owned())
+            });
+        // Unknown is not an affirmative status; the fresh kernel uevent
+        // may have a more recent reading. Do not use a cached Charging
+        // value if either live source explicitly reports another state.
+        live.or(direct)
+            .or_else(|| property(key))
             .unwrap_or_default()
     };
-    Battery::parse(
-        &field("type"),
-        &field("scope"),
-        &field("present"),
-        &field("capacity"),
-        &field("status"),
-    )
+    let kind = field("type", "POWER_SUPPLY_TYPE");
+    if kind == "Battery" {
+        return Supply {
+            battery: Battery::parse(
+                &kind,
+                &field("scope", "POWER_SUPPLY_SCOPE"),
+                &field("present", "POWER_SUPPLY_PRESENT"),
+                &field("capacity", "POWER_SUPPLY_CAPACITY"),
+                &field("status", "POWER_SUPPLY_STATUS"),
+            ),
+            ..Supply::default()
+        };
+    }
+    // AC is independent from BAT0/status. USB-C source supplies often
+    // report the direction as Charging/Discharging; never treat an output
+    // port or peripheral battery as charging the host.
+    let external_power = (kind == "Mains" || kind.starts_with("USB") || kind == "Wireless")
+        && field("scope", "POWER_SUPPLY_SCOPE") != "Device"
+        && matches!(field("online", "POWER_SUPPLY_ONLINE").as_str(), "1" | "2")
+        && field("status", "POWER_SUPPLY_STATUS") != "Discharging";
+    Supply {
+        external_power,
+        ..Supply::default()
+    }
+}
+
+#[derive(Default)]
+struct PowerSnapshot {
+    first: Option<(PathBuf, Battery)>,
+    external_power: bool,
+}
+
+impl PowerSnapshot {
+    fn observe(&mut self, path: &Path, supply: Supply) {
+        self.external_power |= supply.external_power;
+        if let Some(value) = supply.battery {
+            if self
+                .first
+                .as_ref()
+                .is_none_or(|(current, _)| path < current.as_path())
+            {
+                self.first = Some((path.to_owned(), value));
+            }
+        }
+    }
+
+    fn battery(self) -> Option<Battery> {
+        // AC-only systems still have no battery widget.
+        self.first
+            .map(|(_, value)| value.with_external_power(self.external_power))
+    }
+}
+
+fn text(value: Option<&OsStr>) -> Option<String> {
+    value?
+        .to_str()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
 }
 
 fn snapshot() -> io::Result<Option<Battery>> {
     let mut scan = Enumerator::new()?;
     scan.match_subsystem("power_supply")?;
-    let mut first: Option<(PathBuf, Battery)> = None;
+    let mut result = PowerSnapshot::default();
     for device in scan.scan_devices()? {
-        let value = battery_at(device.syspath());
-        if let Some(value) = value {
-            let path = device.syspath();
-            if first
-                .as_ref()
-                .is_none_or(|(current, _)| path < current.as_path())
-            {
-                first = Some((path.to_owned(), value));
-            }
-        }
+        // Use the original udev attribute reader that handled real AC
+        // transitions before #119; retain fresh uevent and property fallbacks.
+        let path = device.syspath();
+        let value = read_supply(
+            path,
+            |attr| text(device.attribute_value(attr)),
+            |key| text(device.property_value(key)),
+        );
+        result.observe(path, value);
     }
-    Ok(first.map(|(_, value)| value))
+    Ok(result.battery())
 }
 
 const DRIVER_SETTLE: Duration = Duration::from_secs(2);
@@ -153,8 +278,11 @@ fn read_event_window(
     wait: impl FnOnce(Duration),
     mut emit: impl FnMut(Observation) -> bool,
 ) {
+    // Both observations belong to the same refresh window. If an AC event
+    // arrives near its end, complete() starts a full new window rather than
+    // treating the pre-settle sample as the latest settled reading.
+    let generation = generation.load(Relaxed);
     let mut report = |last| {
-        let generation = generation.load(Relaxed);
         emit(Observation {
             generation,
             value: read(),
@@ -226,7 +354,25 @@ pub(crate) fn watch(handle: &LoopHandle<'_, ViWm>) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{battery_at, read_event_window, Battery, Observation, Refresh, DRIVER_SETTLE};
+    use super::{
+        read_event_window, read_supply, Battery, Observation, PowerSnapshot, Refresh, DRIVER_SETTLE,
+    };
+
+    fn battery_at(
+        path: &std::path::Path,
+        property: impl Fn(&str) -> Option<String>,
+    ) -> Option<Battery> {
+        read_supply(
+            path,
+            |attr| {
+                std::fs::read_to_string(path.join(attr))
+                    .ok()
+                    .map(|value| value.trim().to_owned())
+            },
+            property,
+        )
+        .battery
+    }
 
     #[test]
     fn valid_system_battery_is_not_confused_with_ac_or_peripherals() {
@@ -236,6 +382,17 @@ mod tests {
         let discharging = Battery::parse("Battery", "", "1", "7", "Discharging").unwrap();
         assert_eq!(discharging.percent(), 7);
         assert!(!discharging.is_charging());
+        assert_eq!(discharging.status_label(), "discharging");
+        for (raw, label) in [
+            ("Full", "full"),
+            ("Not charging", "not charging"),
+            ("Unknown", "unknown"),
+            ("", "unknown"),
+        ] {
+            let battery = Battery::parse("Battery", "System", "1", "40", raw).unwrap();
+            assert!(!battery.is_charging());
+            assert_eq!(battery.status_label(), label);
+        }
         for (kind, scope, present, percent) in [
             ("Mains", "", "", "42"),
             ("Battery", "Device", "1", "40"),
@@ -291,7 +448,7 @@ mod tests {
         let mut observed = Vec::new();
         read_event_window(
             &generation,
-            || Ok(battery_at(&path)),
+            || Ok(battery_at(&path, |_| None)),
             |_| std::fs::write(path.join("status"), "Charging\n").unwrap(),
             |sample| {
                 observed.push(sample);
@@ -304,6 +461,144 @@ mod tests {
         assert!(observed[1].value.as_ref().unwrap().unwrap().is_charging());
         assert!(!refresh.complete(&observed[1]));
         assert!(!refresh.running);
+    }
+
+    #[test]
+    fn missing_status_attributes_fall_back_but_live_status_wins() {
+        let path = std::env::temp_dir().join(format!("viwm-power-fallback-{}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        for (key, value) in [
+            ("type", "Battery\n"),
+            ("present", "1\n"),
+            ("capacity", "40\n"),
+        ] {
+            std::fs::write(path.join(key), value).unwrap();
+        }
+        let property = |key: &str| (key == "POWER_SUPPLY_STATUS").then(|| "Charging".to_owned());
+        // Some devices have status in udev but not the individual file.
+        assert!(battery_at(&path, property).unwrap().is_charging());
+        std::fs::write(path.join("uevent"), "POWER_SUPPLY_STATUS=Charging\n").unwrap();
+        assert!(battery_at(&path, |_| None).unwrap().is_charging());
+        // Explicit live state must not be overridden by stale Charging.
+        for value in ["Discharging", "Full", "Not charging"] {
+            std::fs::write(path.join("status"), value).unwrap();
+            assert!(!battery_at(&path, property).unwrap().is_charging());
+        }
+        std::fs::write(path.join("status"), "Unknown").unwrap();
+        assert!(battery_at(&path, property).unwrap().is_charging());
+        std::fs::write(path.join("uevent"), "POWER_SUPPLY_STATUS=Unknown\n").unwrap();
+        assert!(!battery_at(&path, property).unwrap().is_charging());
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn mains_and_incoming_usb_power_are_independent_of_battery_charge_status() {
+        use std::path::Path;
+        fn device(path: &str, fields: &[(&str, &str)]) -> super::Supply {
+            read_supply(
+                Path::new(path),
+                |key| {
+                    fields
+                        .iter()
+                        .find(|(name, _)| *name == key)
+                        .map(|(_, value)| (*value).to_owned())
+                },
+                |_| None,
+            )
+        }
+        let fixture = |plugged: bool, battery_present: bool| {
+            let mut result = PowerSnapshot::default();
+            let online = if plugged { "1" } else { "0" };
+            for (path, fields) in [
+                ("/AC", vec![("type", "Mains"), ("online", online)]),
+                (
+                    "/BAT0",
+                    vec![
+                        ("type", "Battery"),
+                        ("present", if battery_present { "1" } else { "0" }),
+                        ("capacity", "80"),
+                        (
+                            "status",
+                            if plugged {
+                                "Not charging"
+                            } else {
+                                "Discharging"
+                            },
+                        ),
+                    ],
+                ),
+                (
+                    "/USB1",
+                    vec![("type", "USB"), ("online", "0"), ("status", "Discharging")],
+                ),
+                (
+                    "/USB2",
+                    vec![
+                        ("type", "USB"),
+                        ("online", online),
+                        ("status", if plugged { "Charging" } else { "Discharging" }),
+                    ],
+                ),
+                (
+                    "/mouse",
+                    vec![
+                        ("type", "Battery"),
+                        ("scope", "Device"),
+                        ("capacity", "100"),
+                        ("status", "Charging"),
+                    ],
+                ),
+            ] {
+                result.observe(Path::new(path), device(path, &fields));
+            }
+            result.battery()
+        };
+        // The reported X-series fixture: BAT0=Not charging, AC=1,
+        // UCSI incoming USB=Charging, outgoing USB=Discharging.
+        let plugged = fixture(true, true).unwrap();
+        assert_eq!(plugged.status_label(), "not charging");
+        assert!(!plugged.is_charging());
+        assert!(plugged.external_power());
+        assert!(plugged.show_power_icon());
+        let unplugged = fixture(false, true).unwrap();
+        assert!(!unplugged.show_power_icon());
+        assert_eq!(unplugged.status_label(), "discharging");
+        assert!(fixture(true, false).is_none());
+        // An outgoing USB port can be online but does not supply the host.
+        let outgoing = device(
+            "/USB",
+            &[("type", "USB"), ("online", "1"), ("status", "Discharging")],
+        );
+        assert!(!outgoing.external_power);
+        let incoming = device(
+            "/USB",
+            &[("type", "USB"), ("online", "1"), ("status", "Charging")],
+        );
+        assert!(incoming.external_power);
+    }
+
+    #[test]
+    fn event_during_settle_reopens_a_complete_refresh_window() {
+        let mut refresh = Refresh::default();
+        let generation = refresh.begin().unwrap();
+        let mut observed = Vec::new();
+        read_event_window(
+            &generation,
+            || Ok(None),
+            |_| {
+                generation.fetch_add(1, super::Relaxed);
+            },
+            |sample| {
+                observed.push(sample);
+                true
+            },
+        );
+        // The event occurred during the startup window, so neither sample
+        // can claim to represent a settled reading after that event.
+        assert_eq!(observed[0].generation, observed[1].generation);
+        assert!(!refresh.current(observed[1].generation));
+        assert!(refresh.complete(&observed[1]));
+        assert!(refresh.begin().is_some());
     }
 
     #[test]
