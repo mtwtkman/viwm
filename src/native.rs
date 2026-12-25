@@ -4,7 +4,7 @@ use smithay::backend::{
         gbm::{GbmAllocator, GbmBufferFlags},
         Fourcc,
     },
-    drm::{DrmDevice, DrmDeviceFd, DrmDeviceNotifier, GbmBufferedSurface},
+    drm::{DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmNode, GbmBufferedSurface, NodeType},
     egl::{EGLContext, EGLDisplay},
     renderer::gles::GlesRenderer,
     session::{
@@ -23,9 +23,11 @@ use smithay::reexports::{
 };
 use smithay::utils::DeviceFd;
 use std::{
+    cell::RefCell,
     collections::BTreeSet,
     os::fd::{AsFd, BorrowedFd},
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 mod identity;
@@ -254,7 +256,8 @@ fn confirm_presented(expected: FrameId, submitted: Option<FrameId>) -> std::io::
 // scanout buffers separate from GPU ownership so another output need not
 // create a second renderer or open a second libseat descriptor.
 struct NativeDevice {
-    renderer: GlesRenderer,
+    renderer: Rc<RefCell<GlesRenderer>>,
+    render_node: Option<DrmNode>,
     drm: DrmDevice,
     gbm: GbmDevice<DrmDeviceFd>,
     path: Option<PathBuf>,
@@ -360,8 +363,12 @@ impl NativeDevice {
                 }
             };
             println!("  GBM/EGL/GLES initialized");
+            let render_node = DrmNode::from_path(path)
+                .ok()
+                .and_then(|node| node.node_with_type(NodeType::Render)?.ok());
             let mut device = Self {
-                renderer,
+                renderer: Rc::new(RefCell::new(renderer)),
+                render_node,
                 drm,
                 gbm,
                 path: multi_monitor.then(|| path.to_path_buf()),
@@ -464,7 +471,8 @@ impl NativeDevice {
             self.gbm.clone(),
             GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
         );
-        let formats = self.renderer.egl_context().dmabuf_render_formats();
+        let renderer = self.renderer.borrow();
+        let formats = renderer.egl_context().dmabuf_render_formats();
         let buffered = GbmBufferedSurface::new(
             surface,
             allocator,

@@ -18,6 +18,10 @@ Optional programs: foot (default terminal), fuzzel (default launcher) or wofi,
 Fcitx 5 with an input engine such as Mozc, swaylock/swayidle, and Fontconfig.
 Install a color emoji font such as Noto Color Emoji for emoji titles.
 Same-GPU multi-monitor sessions can optionally use kanshi and libdisplay-info.
+Native sessions advertise linux-dmabuf when the selected GPU has a usable render
+node and import formats; otherwise applications can use wl_shm. Set
+`VIWM_DISABLE_DMABUF=1` before launch to use the shared-memory path for comparison
+or to work around a graphics-driver issue.
 
 ## Installation
 

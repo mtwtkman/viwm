@@ -653,6 +653,7 @@ impl Scanout {
             state.set_output_control_inventory(topology.clone());
         }
 
+        state.configure_native_dmabuf(&device.renderer, device.render_node);
         Ok(Self {
             outputs,
             device,
@@ -695,8 +696,9 @@ impl Scanout {
         state: &ViWm,
         next_frame: &mut u64,
     ) -> RunResult {
+        let mut renderer = self.device.renderer.borrow_mut();
         for output in self.outputs.iter_mut() {
-            output.render(&mut self.device.renderer, cursor, state, next_frame)?;
+            output.render(&mut renderer, cursor, state, next_frame)?;
         }
         Ok(())
     }
