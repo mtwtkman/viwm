@@ -149,6 +149,38 @@ active_workspace_foreground = #EFF2F6
 Use an installed font family (requires `fc-match`) or an absolute TTF/OTF
 file path. Sizes are in pixels: 8–32 for the font, 12–64 for the toolbar,
 with at least four pixels of vertical padding. Status icons use the same font size. The battery lightning icon indicates charging or connected external power; hover shows the reported battery state. Colors use `#RRGGBB`.
+Resource indicators color both the icon and value using the existing sampled
+metrics. Missing readings stay hidden. Memory uses percent used, temperature
+uses degrees Celsius, and CPU uses the one-minute load average normalized by
+the number of online logical CPUs at startup (100% = load equal to that
+count, not CPU utilization). The displayed load remains unnormalized.
+For each metric, values below the medium threshold are low, values at or
+above the high threshold are high, and the rest are medium. All settings
+below are optional; these are the defaults.
+
+```ini
+memory_medium_threshold = 60
+memory_high_threshold = 85
+memory_low_foreground = #A3D5A3
+memory_medium_foreground = #EBCB8B
+memory_high_foreground = #FF9AA2
+cpu_medium_threshold = 75
+cpu_high_threshold = 150
+cpu_low_foreground = #A3D5A3
+cpu_medium_foreground = #EBCB8B
+cpu_high_foreground = #FF9AA2
+temperature_medium_threshold = 60
+temperature_high_threshold = 80
+temperature_low_foreground = #A3D5A3
+temperature_medium_foreground = #EBCB8B
+temperature_high_foreground = #FF9AA2
+# Battery capacity bands (inclusive upper bounds: 20, 50, 80, 100)
+battery_20_foreground = #FF9AA2
+battery_50_foreground = #EBCB8B
+battery_80_foreground = #88C0D0
+battery_100_foreground = #A3D5A3
+```
+
 Restart viwm to apply changes.
 
 The launcher is an executable and optional arguments (quotes and backslash

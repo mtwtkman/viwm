@@ -10,6 +10,45 @@ use std::{
     sync::OnceLock,
 };
 
+type Color = [u8; 4];
+
+// Light enough to remain legible on all three default mode backgrounds.
+const HEALTHY: Color = [0xa3, 0xd5, 0xa3, 255];
+const WARNING: Color = [0xeb, 0xcb, 0x8b, 255];
+const CRITICAL: Color = [0xff, 0x9a, 0xa2, 255];
+const BATTERY_GOOD: Color = [0x88, 0xc0, 0xd0, 255];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ThresholdColors {
+    medium: i32,
+    high: i32,
+    colors: [Color; 3],
+}
+
+impl ThresholdColors {
+    const fn new(medium: i32, high: i32) -> Self {
+        Self {
+            medium,
+            high,
+            colors: [HEALTHY, WARNING, CRITICAL],
+        }
+    }
+
+    pub(crate) fn select(self, value: i32) -> Color {
+        self.colors[if value >= self.high {
+            2
+        } else if value >= self.medium {
+            1
+        } else {
+            0
+        }]
+    }
+
+    fn valid(self, min: i32, max: i32) -> bool {
+        self.medium >= min && self.high <= max && self.medium < self.high
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Appearance {
     pub(crate) font_size: i32,
@@ -25,6 +64,12 @@ pub(crate) struct Appearance {
     pub(crate) workspace_foreground: [u8; 4],
     pub(crate) active_workspace_background: [u8; 4],
     pub(crate) active_workspace_foreground: [u8; 4],
+    pub(crate) memory_colors: ThresholdColors,
+    pub(crate) cpu_colors: ThresholdColors,
+    pub(crate) temperature_colors: ThresholdColors,
+    pub(crate) battery_colors: [Color; 4],
+    // Read once at startup; global load average is normalized by online CPUs.
+    pub(crate) cpu_count: u32,
 }
 
 #[derive(Debug, Default, Eq, PartialEq)]
@@ -53,11 +98,21 @@ impl Appearance {
         workspace_foreground: [0xef, 0xf2, 0xf6, 0xff],
         active_workspace_background: [0x50, 0x7a, 0x52, 0xff],
         active_workspace_foreground: [0xef, 0xf2, 0xf6, 0xff],
+        memory_colors: ThresholdColors::new(60, 85),
+        cpu_colors: ThresholdColors::new(75, 150),
+        temperature_colors: ThresholdColors::new(60, 80),
+        battery_colors: [CRITICAL, WARNING, BATTERY_GOOD, HEALTHY],
+        cpu_count: 1,
     };
+
+    pub(crate) fn battery_color(self, percent: u8) -> Color {
+        self.battery_colors
+            [usize::from(percent > 20) + usize::from(percent > 50) + usize::from(percent > 80)]
+    }
 
     fn parse(text: &str) -> io::Result<ParsedConfig> {
         let mut value = Self::DEFAULT;
-        let mut seen = 0u16;
+        let mut seen = 0u64;
         let mut font = None;
         let mut multi_monitor = false;
         let mut session = SessionOptions::default();
@@ -207,6 +262,82 @@ impl Appearance {
                     font = (field != "builtin").then(|| field.to_owned());
                     16
                 }
+                "memory_medium_threshold" => {
+                    value.memory_colors.medium = field.parse().map_err(|_| invalid())?;
+                    1 << 16
+                }
+                "memory_high_threshold" => {
+                    value.memory_colors.high = field.parse().map_err(|_| invalid())?;
+                    1 << 17
+                }
+                "memory_low_foreground" => {
+                    value.memory_colors.colors[0] = color(field).ok_or_else(invalid)?;
+                    1 << 18
+                }
+                "memory_medium_foreground" => {
+                    value.memory_colors.colors[1] = color(field).ok_or_else(invalid)?;
+                    1 << 19
+                }
+                "memory_high_foreground" => {
+                    value.memory_colors.colors[2] = color(field).ok_or_else(invalid)?;
+                    1 << 20
+                }
+                "cpu_medium_threshold" => {
+                    value.cpu_colors.medium = field.parse().map_err(|_| invalid())?;
+                    1 << 21
+                }
+                "cpu_high_threshold" => {
+                    value.cpu_colors.high = field.parse().map_err(|_| invalid())?;
+                    1 << 22
+                }
+                "cpu_low_foreground" => {
+                    value.cpu_colors.colors[0] = color(field).ok_or_else(invalid)?;
+                    1 << 23
+                }
+                "cpu_medium_foreground" => {
+                    value.cpu_colors.colors[1] = color(field).ok_or_else(invalid)?;
+                    1 << 24
+                }
+                "cpu_high_foreground" => {
+                    value.cpu_colors.colors[2] = color(field).ok_or_else(invalid)?;
+                    1 << 25
+                }
+                "temperature_medium_threshold" => {
+                    value.temperature_colors.medium = field.parse().map_err(|_| invalid())?;
+                    1 << 26
+                }
+                "temperature_high_threshold" => {
+                    value.temperature_colors.high = field.parse().map_err(|_| invalid())?;
+                    1 << 27
+                }
+                "temperature_low_foreground" => {
+                    value.temperature_colors.colors[0] = color(field).ok_or_else(invalid)?;
+                    1 << 28
+                }
+                "temperature_medium_foreground" => {
+                    value.temperature_colors.colors[1] = color(field).ok_or_else(invalid)?;
+                    1 << 29
+                }
+                "temperature_high_foreground" => {
+                    value.temperature_colors.colors[2] = color(field).ok_or_else(invalid)?;
+                    1 << 30
+                }
+                "battery_20_foreground" => {
+                    value.battery_colors[0] = color(field).ok_or_else(invalid)?;
+                    1 << 31
+                }
+                "battery_50_foreground" => {
+                    value.battery_colors[1] = color(field).ok_or_else(invalid)?;
+                    1 << 32
+                }
+                "battery_80_foreground" => {
+                    value.battery_colors[2] = color(field).ok_or_else(invalid)?;
+                    1 << 33
+                }
+                "battery_100_foreground" => {
+                    value.battery_colors[3] = color(field).ok_or_else(invalid)?;
+                    1 << 34
+                }
                 _ => return Err(invalid()),
             };
             if seen & bit != 0 {
@@ -221,6 +352,15 @@ impl Appearance {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Appearance requires toolbar_height 12..64 and font_size 8..32 (at least 4px smaller than the height)",
+            ));
+        }
+        if !value.memory_colors.valid(1, 100)
+            || !value.cpu_colors.valid(1, 100_000)
+            || !value.temperature_colors.valid(-50, 200)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Resource thresholds require medium < high: memory 1..100%, CPU 1..100000% normalized load, temperature -50..200 C",
             ));
         }
         session.bindings = Binding::resolve(session.bindings)
@@ -308,7 +448,7 @@ fn default_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
 }
 
 fn read(path: &Path, required: bool) -> io::Result<ParsedConfig> {
-    const MAX_BYTES: u64 = 4096;
+    const MAX_BYTES: u64 = 16384;
     let result = (|| {
         let file = match OpenOptions::new()
             .read(true)
@@ -332,7 +472,7 @@ fn read(path: &Path, required: bool) -> io::Result<ParsedConfig> {
         if text.len() as u64 > MAX_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Appearance file is larger than 4096 bytes",
+                "Appearance file is larger than 16384 bytes",
             ));
         }
         Appearance::parse(&text)
@@ -401,6 +541,11 @@ pub(crate) fn initialize(explicit: Option<&OsStr>) -> io::Result<bool> {
     } else {
         None
     };
+    // Linux's load average is system-wide, not constrained to our affinity.
+    // Avoid querying CPU topology on every repaint.
+    value.cpu_count = u32::try_from(unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) })
+        .unwrap_or(1)
+        .max(1);
     crate::title_font::initialize(primary, value.font_size);
     APPEARANCE
         .set(value)
@@ -421,6 +566,123 @@ pub(crate) fn current() -> Appearance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resource_threshold_defaults_and_inclusive_boundaries() {
+        let style = Appearance::DEFAULT;
+        for (metric, medium, high) in [
+            (style.memory_colors, 60, 85),
+            (style.cpu_colors, 75, 150),
+            (style.temperature_colors, 60, 80),
+        ] {
+            assert_eq!(metric.select(medium - 1), HEALTHY);
+            assert_eq!(metric.select(medium), WARNING);
+            assert_eq!(metric.select(high - 1), WARNING);
+            assert_eq!(metric.select(high), CRITICAL);
+        }
+        for (percent, expected) in [
+            (0, CRITICAL),
+            (20, CRITICAL),
+            (21, WARNING),
+            (50, WARNING),
+            (51, BATTERY_GOOD),
+            (80, BATTERY_GOOD),
+            (81, HEALTHY),
+            (100, HEALTHY),
+        ] {
+            assert_eq!(style.battery_color(percent), expected);
+        }
+        // WCAG contrast ratio for text on the default mode backgrounds.
+        let luminance = |rgb: Color| {
+            let channel = |x: u8| {
+                let v = f64::from(x) / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2])
+        };
+        for background in [
+            style.insert_background,
+            style.normal_background,
+            style.command_background,
+        ] {
+            for foreground in [HEALTHY, WARNING, CRITICAL, BATTERY_GOOD] {
+                assert!((luminance(foreground) + 0.05) / (luminance(background) + 0.05) >= 4.5);
+            }
+        }
+    }
+
+    #[test]
+    fn resource_colors_and_thresholds_are_independently_configurable() {
+        let mut config = String::new();
+        for (index, metric) in ["memory", "cpu", "temperature"].into_iter().enumerate() {
+            use std::fmt::Write;
+            writeln!(
+                config,
+                "{metric}_medium_threshold={} # inclusive",
+                20 + index
+            )
+            .unwrap();
+            writeln!(config, "{metric}_high_threshold={}", 40 + index).unwrap();
+            for (level, channel) in [("low", 1), ("medium", 2), ("high", 3)] {
+                writeln!(
+                    config,
+                    "{metric}_{level}_foreground=#{:02x}{channel:02x}11 # color",
+                    index + 1
+                )
+                .unwrap();
+            }
+        }
+        for (index, band) in [20, 50, 80, 100].into_iter().enumerate() {
+            use std::fmt::Write;
+            writeln!(config, "battery_{band}_foreground=#09{:02x}22", index + 1).unwrap();
+        }
+        let (style, _, _, _) = Appearance::parse(&config).unwrap();
+        for (index, metric) in [
+            style.memory_colors,
+            style.cpu_colors,
+            style.temperature_colors,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let i = index as i32;
+            for (value, channel) in [(19 + i, 1), (20 + i, 2), (40 + i, 3)] {
+                assert_eq!(metric.select(value), [index as u8 + 1, channel, 0x11, 255]);
+            }
+        }
+        for (index, percent) in [20, 50, 80, 100].into_iter().enumerate() {
+            assert_eq!(
+                style.battery_color(percent),
+                [9, index as u8 + 1, 0x22, 255]
+            );
+        }
+        let partial = Appearance::parse("battery_20_foreground=#112233")
+            .unwrap()
+            .0;
+        assert_eq!(partial.battery_color(20), [0x11, 0x22, 0x33, 255]);
+        assert_eq!(partial.battery_color(21), WARNING);
+        assert_eq!(partial.memory_colors, Appearance::DEFAULT.memory_colors);
+        for invalid in [
+            "memory_medium_threshold=0",
+            "memory_high_threshold=101",
+            "memory_medium_threshold=85",
+            "cpu_high_threshold=75",
+            "cpu_medium_threshold=NaN",
+            "temperature_medium_threshold=-51",
+            "temperature_high_threshold=201",
+            "temperature_medium_threshold=80",
+            "battery_20_foreground=#bad",
+            "cpu_low_foreground=#gggggg",
+            "memory_medium_threshold=50\nmemory_medium_threshold=40",
+            "battery_80_foreground=#112233\nbattery_80_foreground=#334455",
+        ] {
+            assert!(Appearance::parse(invalid).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn partial_config_uses_defaults_and_parses_rgb_colors() {
