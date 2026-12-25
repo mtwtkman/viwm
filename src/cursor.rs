@@ -186,7 +186,7 @@ impl ViWm {
             Kind::Cursor,
         )
         .into_iter()
-        .map(DesktopOverlay::ClientCursor)
+        .map(DesktopOverlay::Surface)
         .collect()
     }
 

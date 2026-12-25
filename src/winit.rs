@@ -108,18 +108,16 @@ pub fn init_winit(
                                 .elements(renderer, size.w, size.h, state, &output)
                                 .unwrap();
                             overlays.extend(bar.into_iter().flatten().map(DesktopOverlay::Memory));
-                            smithay::desktop::space::render_output(
-                                &output,
-                                renderer,
-                                &mut framebuffer,
-                                1.0,
-                                0,
-                                [&state.space],
-                                &overlays,
-                                &mut damage_tracker,
-                                [0.1, 0.1, 0.1, 1.0],
-                            )
-                            .unwrap();
+                            state.append_desktop(renderer, &output, &mut overlays);
+                            damage_tracker
+                                .render_output(
+                                    renderer,
+                                    &mut framebuffer,
+                                    0,
+                                    &overlays,
+                                    [0.1, 0.1, 0.1, 1.0],
+                                )
+                                .unwrap();
                         }
                     }
                     backend.submit(Some(&[damage])).unwrap();

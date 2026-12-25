@@ -154,15 +154,12 @@ impl OutputScanout {
                     .toolbar
                     .elements(renderer, size.w, size.h, state, &self.output)?;
                 overlays.extend(bar.into_iter().flatten().map(DesktopOverlay::Memory));
-                smithay::desktop::space::render_output(
-                    &self.output,
+                state.append_desktop(renderer, &self.output, &mut overlays);
+                self.damage.render_output(
                     renderer,
                     &mut target,
-                    1.0,
                     age,
-                    [&state.space],
                     &overlays,
-                    &mut self.damage,
                     [0.1, 0.1, 0.1, 1.0],
                 )?
             }
