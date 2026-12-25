@@ -520,6 +520,7 @@ impl ViWm {
         intent: std::sync::Arc<LaunchIntent>,
     ) -> bool {
         if intent.placement(false).is_none() {
+            crate::launch_route::trace(format_args!("route {}: already placed", intent.id));
             return false; // The dedicated launch socket already placed it.
         }
         let fresh = with_states(surface, |states| {
@@ -529,6 +530,10 @@ impl ViWm {
                 .is_some_and(|created| created.0 >= intent.created)
         });
         if !fresh {
+            crate::launch_route::trace(format_args!(
+                "route {}: target predates launch",
+                intent.id
+            ));
             // Activation of an existing toplevel is not a newly opened window.
             intent.placement(true);
             return false;
@@ -537,6 +542,7 @@ impl ViWm {
             if pending.previous_tab.is_some() {
                 return false; // A remap is not a fresh launch.
             }
+            crate::launch_route::trace(format_args!("route {}: pending placement", intent.id));
             pending.origin_tab = intent.tab_id;
             pending.output = intent.output.clone();
             pending.routed_intent = Some(intent);
@@ -566,6 +572,7 @@ impl ViWm {
             intent.placement(true);
             return false;
         }
+        crate::launch_route::trace(format_args!("route {}: late placement", intent.id));
         let previous_floating = page.floating_geometry(window);
         let fullscreen = page.fullscreen.as_ref() == Some(surface);
         let window = window.clone();

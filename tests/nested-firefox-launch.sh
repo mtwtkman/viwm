@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 binary=$(realpath "$1")
-xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp -noreset' dbus-run-session -- bash -s -- "$binary" "${2:-fuzzel}" <<'INNER'
+xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp -noreset' dbus-run-session -- bash -s -- "$binary" "${2:-fuzzel}" "${3:-plain}" <<'INNER'
 set -euo pipefail
 unset WAYLAND_DISPLAY WAYLAND_SOCKET XDG_ACTIVATION_TOKEN
 export LIBGL_ALWAYS_SOFTWARE=1 MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland NO_AT_BRIDGE=1 GTK_USE_PORTAL=0
@@ -29,7 +29,8 @@ cleanup() {
         if [[ -s $f ]]; then kill "$(cat "$f")" 2>/dev/null || :; fi
     done
     if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; fi
-    if (( rc )); then tail -n 40 "$d/viwm.log" >&2 || :; fi
+    grep -F 'viwm-launch:' "$d/viwm.log" >&2 || :
+    if (( rc )); then tail -n 80 "$d/viwm.log" >&2 || :; fi
     rm -rf -- "$d"
 }
 trap cleanup EXIT
@@ -61,6 +62,12 @@ cat >"$d/remote" <<'REMOTE'
 #!/bin/sh
 # Do not log the token itself.
 printf '%s token-present=%s\n' "$WAYLAND_DISPLAY" "${XDG_ACTIVATION_TOKEN:+yes}" >>"$XDG_RUNTIME_DIR/remote.log"
+if [ ! -e "$XDG_RUNTIME_DIR/browser.pid" ]; then
+    printf "%s\n" "$" >"$XDG_RUNTIME_DIR/browser.pid"
+    printf "%s\n" "$WAYLAND_DISPLAY" >"$XDG_RUNTIME_DIR/socket"
+    export WAYLAND_DEBUG=client
+    exec "$REAL_FIREFOX" --profile "$XDG_RUNTIME_DIR/profile" about:blank >"$XDG_RUNTIME_DIR/firefox.log" 2>&1
+fi
 exec "$REAL_FIREFOX" --profile "$XDG_RUNTIME_DIR/profile" >>"$XDG_RUNTIME_DIR/remote.stderr.log" 2>&1
 REMOTE
 chmod +x "$d/client" "$d/bin/$2" "$d/remote"
@@ -73,7 +80,12 @@ DBusActivatable=false
 DESKTOP
 export PATH="$d/bin:$PATH"
 if [[ $2 == wofi ]]; then printf "launcher = wofi --show drun\n" >"$d/config-file"; else printf "launcher = fuzzel\n" >"$d/config-file"; fi
-"$1" --config "$d/config-file" --no-startup -c "$d/client" >"$d/viwm.log" 2>&1 &
+args=(--config "$d/config-file" --no-startup -c "$d/client")
+if [[ $3 == ime ]]; then
+    # Reproduce the user launching the first browser through Fuzzel, too.
+    args=(--config "$d/config-file" --no-startup --ime "$(command -v fcitx5)")
+fi
+VIWM_LAUNCH_DIAGNOSTIC=1 "$1" "${args[@]}" >"$d/viwm.log" 2>&1 &
 pid=$!
 wait_for() {
     for ((i=0; i<600; ++i)); do
@@ -96,8 +108,7 @@ w=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^WIDTH=//p')
 h=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^HEIGHT=//p')
 h=$((h-24))
 log=$d/firefox.log
-wait_for grep -Eq 'xdg_toplevel[@#][0-9]+\.configure\(' "$log"
-wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$log"
+touch "$log"
 # Use actual Firefox process, not a Wayland fixture, for both launches.
 count_tops() { grep -Ec 'xdg_surface[@#][0-9]+\.get_toplevel\(' "$log" || :; }
 launch() {
@@ -115,18 +126,43 @@ launch() {
     wait_for new_top
     sleep 2
 }
+latest_top() {
+    sed -nE 's/.*get_toplevel\(new id (xdg_toplevel[@#][0-9]+)\).*/\1/p' "$log" | tail -n1
+}
 last_size() {
     # Last configure for the newest toplevel, ignoring later configures to
     # the older windows while they are deactivated.
     local id
-    id=$(sed -nE 's/.*get_toplevel\(new id (xdg_toplevel[@#][0-9]+)\).*/\1/p' "$log" | tail -n1)
+    id=$(latest_top)
     [[ -n $id ]] || return 1
     grep -F "$id.configure(" "$log" | tail -n1
 }
+if [[ $3 == ime ]]; then launch app; fi
+wait_for grep -Eq 'xdg_toplevel[@#][0-9]+\.configure\(' "$log"
+wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$log"
 launch sp
 printf 'After sp, latest configure: %s\n' "$(last_size)"
 launch tab
 printf 'After tab, latest configure: %s\n' "$(last_size)"
-last_size | grep -Fq "configure($w, $h,"
-printf 'Real Firefox remote :tab received the entire output rectangle.\n'
+full_size() { last_size | grep -Fq "configure($w, $h,"; }
+wait_for full_size
+# Verify actual client input after every tab launch, not just its configure.
+# Unique local document titles prove that the latest focused browser can navigate.
+verify_input() {
+    local marker=$1 id
+    id=$(latest_top)
+    printf '<title>%s</title>\n' "$marker" >"$d/$marker.html"
+    xdotool key ctrl+l
+    xdotool type --delay 15 "file://$d/$marker.html"
+    xdotool key Return
+    wait_for grep -Fq "$id.set_title(\"$marker" "$log"
+}
+verify_input viwm-tab-first
+launch tab
+wait_for full_size
+verify_input viwm-tab-second
+launch tab
+wait_for full_size
+verify_input viwm-tab-third
+printf 'Three consecutive Firefox remote :tab launches received the entire output and handled client input.\n'
 INNER

@@ -113,10 +113,11 @@ jobs:
           bash tests/nested-remote-launch.sh ./target/debug/viwm serialless
       - name: Reproduce Firefox native Wayland placement
         if: github.event_name == 'pull_request'
-        timeout-minutes: 5
+        timeout-minutes: 8
         run: |
           bash tests/nested-firefox-launch.sh ./target/debug/viwm fuzzel
           bash tests/nested-firefox-launch.sh ./target/debug/viwm wofi
+          bash tests/nested-firefox-launch.sh ./target/debug/viwm fuzzel ime
       - name: Verify per-tab minimize and restore
         if: github.event_name == 'pull_request'
         timeout-minutes: 2

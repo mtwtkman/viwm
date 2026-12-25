@@ -117,6 +117,11 @@ impl XdgActivationHandler for ViWm {
                 {
                     return false;
                 }
+                crate::launch_route::trace(format_args!(
+                    "route {}: launcher token accepted, serial={}",
+                    intent.id,
+                    data.serial.is_some()
+                ));
                 // Bound grants to the inherited token and the latest token
                 // from this launcher; both are revoked on use or cancel.
                 self.activation_state.retain_tokens(|_, token| {
@@ -163,6 +168,17 @@ impl XdgActivationHandler for ViWm {
             .user_data
             .get::<RoutedActivation>()
             .map(|route| route.0.clone());
+        if let Some(intent) = &route {
+            crate::launch_route::trace(format_args!(
+                "route {}: activation, pending={}, mapped={}, keyboard_grab={}, ime_grab={}, pointer_grab={}",
+                intent.id,
+                self.pending_toplevels.contains_key(&surface),
+                self.workspaces.locate_window(&surface).is_some(),
+                self.seat.get_keyboard().unwrap().is_grabbed(),
+                self.ime_has_grab(),
+                self.seat.get_pointer().unwrap().is_grabbed()
+            ));
+        }
         // GTK launchers can try to activate their own layer-shell surface
         // using the inherited token. A layer is never an app launch target.
         // Leave the grant available only for a real toplevel.

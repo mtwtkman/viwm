@@ -36,7 +36,16 @@ pub(crate) enum LaunchPlacement {
 const LAUNCH_GRACE: Duration = Duration::from_secs(30);
 const MAX_ROUTES: usize = 32;
 
+/// Optional lifecycle diagnostics; never print activation tokens, titles or input.
+pub(crate) fn trace(args: std::fmt::Arguments<'_>) {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ENABLED.get_or_init(|| std::env::var_os("VIWM_LAUNCH_DIAGNOSTIC").is_some()) {
+        eprintln!("viwm-launch: {args}");
+    }
+}
+
 pub(crate) struct LaunchIntent {
+    pub(crate) id: u64,
     pub(crate) created: Instant,
     mode: Mutex<Option<LaunchPlacement>>,
     pub(crate) output: Option<Output>,
@@ -136,6 +145,7 @@ impl ViWm {
         let socket = ListeningSocketSource::with_name(&name)
             .map_err(|error| io::Error::other(error.to_string()))?;
         let intent = Arc::new(LaunchIntent {
+            id,
             created: Instant::now(),
             mode: Mutex::new(Some(mode)),
             output: self.active_output().cloned(),
@@ -164,6 +174,7 @@ impl ViWm {
                 expired: false,
             },
         );
+        trace(format_args!("route {id}: prepared {mode:?}"));
         self.launch_routes.active = Some(id);
         self.launch_routes.authorized = Some(id);
         // A single-instance application may accept a D-Bus/remote request
@@ -177,6 +188,7 @@ impl ViWm {
         let Some(id) = self.launch_routes.active.take() else {
             return;
         };
+        trace(format_args!("route {id}: launcher exited, success={launched}"));
         // fuzzel may exit before the chosen app connects. Keep the display
         // available during startup, then remove it once it has no clients.
         if launched
@@ -195,6 +207,7 @@ impl ViWm {
 
     fn expire_launch_route(&mut self, id: u64) {
         if let Some(route) = self.launch_routes.routes.get_mut(&id) {
+            trace(format_args!("route {id}: expired"));
             route.expired = true;
             route.intent.placement(true);
             let intent = route.intent.clone();
