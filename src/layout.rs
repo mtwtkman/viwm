@@ -623,6 +623,104 @@ impl<T: Clone + PartialEq> Layout<T> {
         }
     }
 
+    /// Honor client minimum sizes when the existing split topology can fit
+    /// them. Aggregate each subtree's requirements before adjusting any
+    /// divider, so a deeply nested split can borrow space from its ancestors.
+    /// Leave impossible splits clipped as before; never overlap their tiles.
+    pub(crate) fn constrain_minimums(
+        &mut self,
+        bounds: TileRect,
+        minimum: &impl Fn(&T) -> (i32, i32),
+    ) {
+        if bounds.size.w <= 0 || bounds.size.h <= 0 {
+            return;
+        }
+        let mut minima = Vec::new();
+        self.collect_minimums(minimum, true, true, &mut minima);
+        self.apply_minimums(bounds, &minima, 0);
+    }
+
+    fn collect_minimums(
+        &self,
+        minimum: &impl Fn(&T) -> (i32, i32),
+        right_edge: bool,
+        bottom_edge: bool,
+        nodes: &mut Vec<MinimumNode>,
+    ) -> (i32, i32) {
+        let index = nodes.len();
+        nodes.push(MinimumNode {
+            size: (0, 0),
+            end: 0,
+        });
+        let size = match self {
+            Self::Empty => (0, 0),
+            Self::Leaf(item) => {
+                let (w, h) = minimum(item);
+                (
+                    w.max(1).saturating_add(if right_edge { 0 } else { 1 }),
+                    h.max(1).saturating_add(if bottom_edge { 0 } else { 1 }),
+                )
+            }
+            Self::Split {
+                axis,
+                first,
+                second,
+                ..
+            } => {
+                let a = first.collect_minimums(
+                    minimum,
+                    right_edge && *axis != Axis::X,
+                    bottom_edge && *axis != Axis::Y,
+                    nodes,
+                );
+                let b = second.collect_minimums(minimum, right_edge, bottom_edge, nodes);
+                match axis {
+                    Axis::X => (a.0.saturating_add(b.0), a.1.max(b.1)),
+                    Axis::Y => (a.0.max(b.0), a.1.saturating_add(b.1)),
+                }
+            }
+        };
+        nodes[index] = MinimumNode {
+            size,
+            end: nodes.len(),
+        };
+        size
+    }
+
+    fn apply_minimums(&mut self, bounds: TileRect, nodes: &[MinimumNode], index: usize) {
+        if let Self::Split {
+            axis,
+            first_ratio,
+            first,
+            second,
+        } = self
+        {
+            let first_index = index + 1;
+            let second_index = nodes[first_index].end;
+            let a = nodes[first_index].size;
+            let b = nodes[second_index].size;
+            let (length, min_a, min_b) = match axis {
+                Axis::X => (bounds.size.w, a.0, b.0),
+                Axis::Y => (bounds.size.h, a.1, b.1),
+            };
+            let min_a = min_a.max(1);
+            let min_b = min_b.max(1);
+            if length > 1 && min_a.saturating_add(min_b) <= length {
+                let cut = first_ratio.cut(length);
+                let constrained = cut.clamp(min_a, length - min_b);
+                if constrained != cut {
+                    *first_ratio = SplitRatio {
+                        first: constrained as u32,
+                        total: length as u32,
+                    };
+                }
+            }
+            let (first_bounds, second_bounds) = axis.split(bounds, *first_ratio);
+            first.apply_minimums(first_bounds, nodes, first_index);
+            second.apply_minimums(second_bounds, nodes, second_index);
+        }
+    }
+
     pub(crate) fn placements(&self, bounds: TileRect) -> Vec<(T, TileRect)> {
         let mut placed = Vec::new();
         if bounds.size.w > 0 && bounds.size.h > 0 {
@@ -649,12 +747,91 @@ impl<T: Clone + PartialEq> Layout<T> {
     }
 }
 
+struct MinimumNode {
+    size: (i32, i32),
+    end: usize,
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Axis, Layout, TileRect};
+    use super::{inset_internal_edges, Axis, Layout, TileRect};
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> TileRect {
         TileRect::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn minimum_sizes_borrow_space_from_ancestors_on_both_axes() {
+        for axis in [Axis::X, Axis::Y] {
+            let bounds = match axis {
+                Axis::X => rect(0, 0, 1920, 1000),
+                Axis::Y => rect(0, 0, 1000, 1920),
+            };
+            let mut layout = Layout::Empty;
+            layout.insert(1, None, bounds, Some(axis));
+            layout.insert(2, Some(&1), bounds, Some(axis));
+            layout.insert(3, Some(&2), bounds, Some(axis));
+            layout.constrain_minimums(bounds, &|_| (500, 500));
+            let tiles: Vec<_> = layout
+                .placements(bounds)
+                .into_iter()
+                .map(|(_, tile)| inset_internal_edges(tile, bounds))
+                .collect();
+            let lengths: Vec<_> = tiles
+                .iter()
+                .map(|tile| match axis {
+                    Axis::X => tile.size.w,
+                    Axis::Y => tile.size.h,
+                })
+                .collect();
+            assert_eq!(lengths, vec![918, 500, 500]);
+            let snapshot = layout.placements(bounds);
+            layout.constrain_minimums(bounds, &|_| (500, 500));
+            assert_eq!(layout.placements(bounds), snapshot);
+        }
+    }
+
+    #[test]
+    fn minimum_constraints_handle_mixed_axes_and_gaps() {
+        let bounds = rect(100, 30, 1200, 900);
+        let mut layout = Layout::Empty;
+        layout.insert(1, None, bounds, Some(Axis::X));
+        layout.insert(2, Some(&1), bounds, Some(Axis::X));
+        layout.insert(3, Some(&2), bounds, Some(Axis::Y));
+        layout.constrain_minimums(bounds, &|id| match id {
+            1 => (700, 100),
+            2 => (300, 500),
+            _ => (400, 300),
+        });
+        let tiles: Vec<_> = layout
+            .placements(bounds)
+            .into_iter()
+            .map(|(item, tile)| (item, inset_internal_edges(tile, bounds)))
+            .collect();
+        assert_eq!(
+            tiles,
+            vec![
+                (1, rect(100, 30, 700, 900)),
+                (2, rect(801, 30, 499, 500)),
+                (3, rect(801, 531, 499, 399)),
+            ]
+        );
+    }
+
+    #[test]
+    fn minimum_constraints_preserve_satisfied_and_impossible_ratios() {
+        let bounds = rect(0, 0, 1280, 800);
+        let mut layout = Layout::Empty;
+        layout.insert(1, None, bounds, Some(Axis::X));
+        layout.insert(2, Some(&1), bounds, Some(Axis::X));
+        let existing = layout.placements(bounds);
+        layout.constrain_minimums(bounds, &|_| (500, 120));
+        assert_eq!(layout.placements(bounds), existing);
+
+        layout.insert(3, Some(&2), bounds, Some(Axis::X));
+        let existing = layout.placements(bounds);
+        layout.constrain_minimums(bounds, &|_| (500, 120));
+        assert_eq!(layout.placements(bounds), existing);
     }
 
     #[test]

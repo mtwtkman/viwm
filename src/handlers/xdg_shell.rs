@@ -20,8 +20,8 @@ use smithay::{
     wayland::{
         compositor::{get_parent, with_states},
         shell::xdg::{
-            decoration::XdgDecorationHandler, PopupSurface, PositionerState, ToplevelSurface,
-            XdgShellHandler, XdgShellState, XdgToplevelSurfaceData,
+            decoration::XdgDecorationHandler, PopupSurface, PositionerState, SurfaceCachedState,
+            ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData,
         },
     },
 };
@@ -411,6 +411,21 @@ impl ViWm {
         } else {
             window.on_commit();
             crate::layout_trace::committed(window);
+            // XDG minimum size is double-buffered and may change when a
+            // newly mapped client decides how to decorate its window.
+            if is_root_commit && remember_minimum(window, window_minimum(window)) {
+                let workspace = self.workspaces.get(output).unwrap();
+                if index == workspace.active_tab
+                    && workspace
+                        .tab()
+                        .layout
+                        .find(&|item| item == window)
+                        .is_some()
+                {
+                    let output = output.clone();
+                    self.retile_output(&output);
+                }
+            }
         }
     }
 
@@ -502,6 +517,7 @@ impl ViWm {
                     bounds,
                     axis,
                 );
+                preview.constrain_minimums(bounds, &window_minimum);
                 if let Some((_, tile)) = preview
                     .placements(bounds)
                     .into_iter()
@@ -2305,9 +2321,17 @@ impl ViWm {
         let Some(bounds) = self.tile_bounds_for_output(output) else {
             return;
         };
-        let Some(workspace) = self.workspace_for_output(output) else {
+        let Some(workspace) = self.workspaces.get_mut(output) else {
             return;
         };
+        workspace
+            .tab_mut()
+            .layout
+            .constrain_minimums(bounds, &|window| {
+                let minimum = window_minimum(window);
+                remember_minimum(window, minimum);
+                minimum
+            });
         let fullscreen = workspace.tab().fullscreen.clone();
         let placements = workspace.tab().placements(bounds);
         let tiled_count = placements.len() - workspace.tab().floating.len();
@@ -2448,6 +2472,31 @@ fn surface_title(root: &WlSurface) -> String {
         state.title.as_deref().map(crate::toolbar::display_title)
     })
     .unwrap_or_default()
+}
+
+struct KnownMinimum(std::cell::Cell<(i32, i32)>);
+
+fn window_minimum(window: &Window) -> (i32, i32) {
+    window.toplevel().map_or((0, 0), |top| {
+        with_states(top.wl_surface(), |states| {
+            let mut cached = states.cached_state.get::<SurfaceCachedState>();
+            let min = cached.current().min_size;
+            (min.w, min.h)
+        })
+    })
+}
+
+fn remember_minimum(window: &Window, minimum: (i32, i32)) -> bool {
+    window
+        .user_data()
+        .insert_if_missing(|| KnownMinimum(std::cell::Cell::new(minimum)));
+    window
+        .user_data()
+        .get::<KnownMinimum>()
+        .unwrap()
+        .0
+        .replace(minimum)
+        != minimum
 }
 
 fn configure_window(top: &ToplevelSurface, tile: TileRect, expanded: bool, floating: bool) {
