@@ -31,7 +31,7 @@ use crate::{
     launch_route::{launch_origin, launch_origin_tab, launch_placement, LaunchPlacement},
     layout::{
         entry_neighbor, focus_neighbor, inset_internal_edges, neighbor, neighbor_from, Axis,
-        Direction, Layout, TileRect,
+        Direction, TileRect,
     },
     output::{OutputWorkspace, TabPage},
     state::PendingToplevel,
@@ -475,28 +475,25 @@ impl ViWm {
                     .target_tab()
                     .and_then(|id| workspace.tabs.iter().find(|page| page.id == id))
                     .unwrap_or_else(|| workspace.tab());
-                let (mut preview, axis) = match placement {
-                    Some(LaunchPlacement::Workspace | LaunchPlacement::Tab) => {
-                        (Layout::Empty, None)
+                let tile = match placement {
+                    Some(LaunchPlacement::Workspace | LaunchPlacement::Tab) => Some(bounds),
+                    _ => {
+                        let axis = match placement {
+                            Some(LaunchPlacement::Split(axis)) => Some(axis),
+                            _ => page.next_split,
+                        };
+                        page.layout.insertion_rect(
+                            if active && page.id == self.tab().id {
+                                self.placement_anchor()
+                            } else {
+                                remembered_window(page)
+                            },
+                            bounds,
+                            axis,
+                        )
                     }
-                    Some(LaunchPlacement::Split(axis)) => (page.layout.clone(), Some(axis)),
-                    None | Some(LaunchPlacement::Auto) => (page.layout.clone(), page.next_split),
                 };
-                preview.insert(
-                    pending.window.clone(),
-                    if active && page.id == self.tab().id {
-                        self.placement_anchor()
-                    } else {
-                        remembered_window(page)
-                    },
-                    bounds,
-                    axis,
-                );
-                if let Some((_, tile)) = preview
-                    .placements(bounds)
-                    .into_iter()
-                    .find(|(window, _)| window == &pending.window)
-                {
+                if let Some(tile) = tile {
                     configure_window(top, inset_internal_edges(tile, bounds), false, false);
                 }
             }
@@ -1291,10 +1288,8 @@ impl ViWm {
             }
             self.tab()
                 .layout
-                .placements(bounds)
-                .into_iter()
-                .find(|(candidate, _)| candidate == window)
-                .map(|(_, rect)| inset_internal_edges(rect, bounds))
+                .tile_rect(window, bounds)
+                .map(|rect| inset_internal_edges(rect, bounds))
         });
         if let Some(rect) = rect {
             let position = rect.loc.to_f64()
