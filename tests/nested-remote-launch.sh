@@ -15,6 +15,7 @@ export REAL_LAUNCHER
 if [[ $3 == serialless ]]; then REAL_LAUNCHER="$d/serialless"; else REAL_LAUNCHER=$(command -v "$3"); fi
 mkdir -p "$d/bin" "$XDG_DATA_HOME/applications" "$d/system"
 pid=
+launcher_kind=$3
 cleanup() {
     local rc=$?
     if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; fi
@@ -106,7 +107,7 @@ launch() {
     xdotool key Super_L+Escape colon
     xdotool type "$ex"
     xdotool key Return
-    if [[ $3 != serialless ]]; then
+    if [[ $launcher_kind != serialless ]]; then
         wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$d/launcher.log"
         xdotool type --delay 25 'VIWM Remote Fixture'
         sleep .3
