@@ -8,13 +8,12 @@ use smithay::{
             element::{
                 surface::WaylandSurfaceRenderElement,
                 utils::{CropRenderElement, Relocate, RelocateRenderElement},
-                AsRenderElements, Element,
+                Element,
             },
             gles::GlesRenderer,
         },
         winit::{self, WinitEvent},
     },
-    desktop::{space::SpaceRenderElements, Window},
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{calloop::EventLoop, wayland_server::backend::GlobalId},
     utils::{Logical, Point, Rectangle, Transform},
@@ -30,12 +29,10 @@ use crate::{
     ViWm,
 };
 
-type WindowElement = <Window as AsRenderElements<GlesRenderer>>::RenderElement;
 type Placed<T> = RelocateRenderElement<CropRenderElement<T>>;
 smithay::backend::renderer::element::render_elements! {
     FixtureElement<=GlesRenderer>;
     Overlay=Placed<DesktopOverlay<GlesRenderer>>,
-    Space=Placed<SpaceRenderElements<GlesRenderer, WindowElement>>,
     Lock=Placed<WaylandSurfaceRenderElement<GlesRenderer>>,
 }
 
@@ -343,24 +340,12 @@ pub(super) fn init(
                                         .flatten()
                                         .map(DesktopOverlay::Memory),
                                 );
+                                state.append_desktop(renderer, output, &mut overlay);
                                 elements.extend(
                                     overlay
                                         .into_iter()
                                         .filter_map(|element| place(element, bounds))
                                         .map(FixtureElement::Overlay),
-                                );
-                                let windows = smithay::desktop::space::space_render_elements(
-                                    renderer,
-                                    [&state.space],
-                                    output,
-                                    1.0,
-                                )
-                                .unwrap();
-                                elements.extend(
-                                    windows
-                                        .into_iter()
-                                        .filter_map(|element| place(element, bounds))
-                                        .map(FixtureElement::Space),
                                 );
                             }
                         }
