@@ -2,7 +2,9 @@
 set -euo pipefail
 binary=$(realpath "$1")
 test_sources=$(realpath "$(dirname "$0")")
-xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp -noreset' dbus-run-session -- bash -s -- "$binary" "${2:-fuzzel}" "${3:-plain}" "$test_sources" <<'INNER'
+screen=1600x900x24
+if [[ ${3:-plain} == parallel ]]; then screen=2400x1400x24; fi
+xvfb-run -a -s "-screen 0 $screen -nolisten tcp -noreset" dbus-run-session -- bash -s -- "$binary" "${2:-fuzzel}" "${3:-plain}" "$test_sources" <<'INNER'
 set -euo pipefail
 unset WAYLAND_DISPLAY WAYLAND_SOCKET XDG_ACTIVATION_TOKEN
 export LIBGL_ALWAYS_SOFTWARE=1 MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland NO_AT_BRIDGE=1 GTK_USE_PORTAL=0
@@ -106,6 +108,9 @@ host_ready() {
 }
 wait_for host_ready
 xdotool windowfocus --sync "$host"
+if [[ $3 == parallel ]]; then
+    xdotool windowsize --sync "$host" 1920 1000
+fi
 w=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^WIDTH=//p')
 h=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^HEIGHT=//p')
 h=$((h-24))
@@ -150,7 +155,8 @@ verify_input() {
     id=$(latest_top)
     cat >"$d/$marker.html" <<HTML
 <!doctype html><title>Waiting for frames</title>
-<style>html,body { background:#$color; }</style>
+<style>html,body { background:#$color; overflow:hidden; } #edge { position:fixed; right:0; bottom:0; width:24px; height:24px; background:#f7e239; }</style>
+<div id="edge"></div>
 <canvas width="160" height="90"></canvas><video muted autoplay playsinline></video>
 <script>
 const canvas = document.querySelector("canvas");
@@ -179,7 +185,7 @@ HTML
 # The resize regression uses visible, uniquely colored local documents, and
 # checks the *committed* XDG geometry of every old/new window as well as pixels
 # near each shared edge. Use dimensions above Firefox's minimum width.
-if [[ $3 == resize ]]; then
+if [[ $3 == resize || $3 == parallel ]]; then
     geometry_matches() {
         local top=$1 width=$2 height=$3 surface
         surface=$(sed -nE "s/.*(xdg_surface[@#][0-9]+)\\.get_toplevel\\(new id $top\\).*/\\1/p" "$log" | tail -n1)
@@ -189,6 +195,57 @@ if [[ $3 == resize ]]; then
     }
     helper="$4/toolbar-pixels.py"
     pixel() { python3 "$helper" "$host" pixel "$1" "$2" "$3"; }
+    if [[ $3 == parallel ]]; then
+        # Same-axis new windows normalize to three equal columns.
+        # Then shrink to X121e's resolution and check clipping, not overlap.
+        [[ $w == 1920 ]]
+        first=$(latest_top)
+        verify_input viwm-min-first 8a172d
+        wait_for geometry_matches "$first" "$w" "$h"
+        launch vsp
+        second=$(latest_top)
+        verify_input viwm-min-second 168040
+        launch vsp
+        third=$(latest_top)
+        verify_input viwm-min-third 284bad
+        latest_width() {
+            grep -F "$1.configure(" "$log" | tail -n1 |
+                sed -nE 's/.*configure\(([0-9]+), [0-9]+,.*/\1/p'
+        }
+        three_fit() {
+            a=$(latest_width "$first")
+            b=$(latest_width "$second")
+            c=$(latest_width "$third")
+            [[ -n $a && -n $b && -n $c ]] || return 1
+            (( a == w/3-1 && b == (w-w/3)/2-1 && c == w-w/3-(w-w/3)/2 )) || return 1
+            geometry_matches "$first" "$a" "$h" &&
+                geometry_matches "$second" "$b" "$h" &&
+                geometry_matches "$third" "$c" "$h"
+        }
+        wait_for three_fit
+        # The right-bottom marker moves with each document's actual viewport.
+        # A stale oversized browser buffer can pass a background pixel test
+        # while its right edge remains cropped; require all three markers.
+        wait_for pixel "$((a-8))" "$((24+h-8))" f7e239
+        wait_for pixel "$((a+1+b-8))" "$((24+h-8))" f7e239
+        wait_for pixel "$((w-8))" "$((24+h-8))" f7e239
+        printf 'Three equal Firefox columns paint all document edges: %s %s %s.\\n' "$a" "$b" "$c"
+        xdotool windowsize --sync "$host" 1366 768
+        narrow_configured() {
+            [[ $(latest_width "$first") == 454 && $(latest_width "$second") == 454 && $(latest_width "$third") == 456 ]]
+        }
+        wait_for narrow_configured
+        wait_for pixel 410 718 8a172d
+        wait_for pixel 865 718 168040
+        wait_for pixel 1310 718 284bad
+        printf 'At 1366px, below-minimum browser buffers remain within their assigned columns.\\n'
+        xdotool windowsize --sync "$host" 1920 1000
+        wait_for three_fit
+        wait_for pixel "$((a-8))" "$((24+h-8))" f7e239
+        wait_for pixel "$((a+1+b-8))" "$((24+h-8))" f7e239
+        wait_for pixel "$((w-8))" "$((24+h-8))" f7e239
+        exit 0
+    fi
     # Keep the outer viewport 1280x800: all panes are at least 639px wide.
     left=$((w/2))
     right=$((w-left))

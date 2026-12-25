@@ -111,6 +111,8 @@ and cancel with Esc (or Backspace on an empty command).
 
 `:ls` uses a transient dmenu-compatible picker to search live titles across all outputs, workspaces and tabs. Selecting a row focuses that existing window in Insert mode; Escape preserves the previous focus and layout. Known fuzzel/wofi launchers are inferred, or set `window_picker = wofi --dmenu` (a non-forking command returning the exact selected row on stdout). Picker titles are not cached by viwm. Optional action binding: `list_windows = Alt+Tab`.
 
+New windows in the same split direction join the parallel group, normalizing existing relative sizes; perpendicular groups stay independent. Tiled content is clipped to its assigned area if an application cannot shrink any further.
+
 Each tab can minimize one tiled window; floating windows cannot be minimized. `Super+m` restores the hidden window regardless of current focus, restoring its prior split tree if the remaining layout is unchanged or inserting it like a new app otherwise. A minimized window keeps its tab/workspace alive; the workspace badge gains a `*` prefix. `:ls` includes and restores minimized windows, and `:tabc` / `:qa` include them in their close scope.
 
 The scoped close commands request ordinary application close, respecting save dialogs. The compositor remains running and removes empty tabs/workspaces after the clients close; at least one visible empty page remains per connected output if necessary.
