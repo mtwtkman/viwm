@@ -103,7 +103,6 @@ impl RenderDiagnostic {
 /// schedule a new repaint merely because an undamaged page flip completed.
 struct DiagnosticProbe {
     damage: OutputDamageTracker,
-    overlays: OutputDamageTracker,
     locked: Option<bool>,
 }
 
@@ -113,10 +112,6 @@ impl DiagnosticProbe {
         let transitioned = self.locked != Some(locked);
         self.locked = Some(locked);
         Ok(changed || transitioned)
-    }
-
-    fn overlays_changed<E: Element>(&mut self, elements: &[E]) -> RunResult<bool> {
-        Ok(self.overlays.damage_output(1, elements)?.0.is_some())
     }
 }
 
@@ -214,7 +209,6 @@ impl OutputScanout {
         let probe = (diagnostic == RenderDiagnostic::Full).then(|| {
             Box::new(DiagnosticProbe {
                 damage: OutputDamageTracker::from_output(&output),
-                overlays: OutputDamageTracker::from_output(&output),
                 locked: None,
             })
         });
@@ -323,32 +317,19 @@ impl OutputScanout {
                     .toolbar
                     .elements(renderer, size.w, size.h, state, &self.output)?;
                 overlays.extend(bar.into_iter().flatten().map(DesktopOverlay::Memory));
-                let changed = if let Some(probe) = self.probe.as_mut() {
-                    // Use the release renderer's stock Space elements, not
-                    // the later scene/clip pipeline. Track overlays too so
-                    // cursor and toolbar changes still cause a full repaint.
-                    let elements = smithay::desktop::space::space_render_elements(
-                        renderer,
-                        [&state.space],
-                        &self.output,
-                        1.0,
-                    )?;
-                    let scene_changed = probe.changed(&elements, false)?;
-                    let overlays_changed = probe.overlays_changed(&overlays)?;
-                    scene_changed || overlays_changed
-                } else {
-                    true
-                };
+                state.append_desktop(renderer, &self.output, &mut overlays);
+                let changed = self
+                    .probe
+                    .as_mut()
+                    .map(|probe| probe.changed(&overlays, false))
+                    .transpose()?
+                    .unwrap_or(true);
                 if changed {
-                    Some(smithay::desktop::space::render_output(
-                        &self.output,
+                    Some(self.damage.render_output(
                         renderer,
                         &mut target,
-                        1.0,
                         age,
-                        [&state.space],
                         &overlays,
-                        &mut self.damage,
                         [0.1, 0.1, 0.1, 1.0],
                     )?)
                 } else {
@@ -1329,7 +1310,6 @@ mod tests {
         };
         let mut probe = DiagnosticProbe {
             damage: OutputDamageTracker::new((100, 80), 1.0, Transform::Normal),
-            overlays: OutputDamageTracker::new((100, 80), 1.0, Transform::Normal),
             locked: None,
         };
         let mut buffer = SolidColorBuffer::new((20, 20), [1.0, 0.0, 0.0, 1.0]);
@@ -1337,8 +1317,6 @@ mod tests {
             SolidColorRenderElement::from_buffer(buffer, (x, 0), 1.0, 1.0, Kind::Unspecified)
         };
         assert!(probe.changed(&[element(&buffer, 0)], false).unwrap());
-        assert!(probe.overlays_changed(&[element(&buffer, 50)]).unwrap());
-        assert!(!probe.overlays_changed(&[element(&buffer, 50)]).unwrap());
         assert!(!probe.changed(&[element(&buffer, 0)], false).unwrap());
         buffer.set_color([0.0, 1.0, 0.0, 1.0]);
         assert!(probe.changed(&[element(&buffer, 0)], false).unwrap());

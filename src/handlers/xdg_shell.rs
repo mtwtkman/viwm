@@ -2324,6 +2324,7 @@ impl ViWm {
             } else {
                 inset_internal_edges(tile, bounds)
             };
+            crate::scene::assign(&window, tile, !floating || expanded);
             if fullscreen.is_some() && !expanded {
                 window.set_activated(false);
                 self.space.unmap_elem(&window);
