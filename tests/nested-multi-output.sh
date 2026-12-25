@@ -102,13 +102,13 @@ WAYLAND_DISPLAY=$(cat "$d/socket") stdbuf -oL wev >"$rightlog" 2>&1 &
 right=$!
 wait_for grep -Eq "$enter_pattern" "$rightlog"
 wait_for full_tile "$rightlog" "$((host_width - half))"
-wait_for python3 "$2/toolbar-pixels.py" "$host" workspace 8 24 467a58 f4f0d0
+wait_for python3 "$2/toolbar-pixels.py" "$host" workspace 8 24 243148 fae29c
 wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 8))" 24 467a58 f4f0d0
 
 xdotool key Super_L+w h a
 wait_for grep -Fq "utf8: 'a'" "$left"
 wait_for python3 "$2/toolbar-pixels.py" "$host" workspace 8 24 467a58 f4f0d0
-wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 8))" 24 467a58 f4f0d0
+wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 8))" 24 243148 fae29c
 xdotool key Super_L+w l b
 wait_for grep -Fq "utf8: 'b'" "$rightlog"
 printf 'Directional focus crosses two adjacent outputs without changing Insert mode.\n'
@@ -177,14 +177,19 @@ printf 'Delayed real fuzzel launch stayed on its originating output without stea
 xdotool key Super_L+Escape t
 wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 8))" 24 243148 fae29c
 wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 32))" 24 467a58 f4f0d0
-wait_for python3 "$2/toolbar-pixels.py" "$host" workspace 8 24 467a58 f4f0d0
+wait_for python3 "$2/toolbar-pixels.py" "$host" workspace 8 24 243148 fae29c
 wait_for python3 "$2/toolbar-pixels.py" "$host" pixel 32 0 314533
 xdotool key Super_L+w h i c
 wait_for grep -Fq "utf8: 'c'" "$left"
+wait_for python3 "$2/toolbar-pixels.py" "$host" workspace 8 24 467a58 f4f0d0
+wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 8))" 24 243148 fae29c
+wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 32))" 24 243148 fae29c
 xdotool key Super_L+w l Super_L+Escape g t i d
 wait_for grep -Fq "utf8: 'd'" "$rightlog"
 wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 8))" 24 467a58 f4f0d0
 wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 32))" 24 243148 fae29c
+wait_for python3 "$2/toolbar-pixels.py" "$host" workspace 8 24 243148 fae29c
+printf 'Only the focused output workspace badge is highlighted, including empty workspaces.\n'
 printf 'Tab switching on one output preserves the other output layout and focus routing.\n'
 
 # At a monitor edge, the Super+w Shift+h chord transfers the right tile
