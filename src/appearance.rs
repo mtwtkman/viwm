@@ -568,6 +568,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn documented_default_config_matches_built_in_defaults() {
+        let template = include_str!("../example/default.config");
+        assert!(template.len() <= 16384);
+        assert_eq!(
+            Appearance::parse(template).unwrap(),
+            Appearance::parse("").unwrap()
+        );
+        // Verify that the optional configuration examples can also be enabled.
+        let examples = template
+            .lines()
+            .filter_map(|line| line.strip_prefix("# "))
+            .filter(|line| {
+                line.starts_with("float = ")
+                    || line.starts_with("output.")
+                    || line.starts_with("window_picker = ")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (_, _, _, session) = Appearance::parse(&examples).unwrap();
+        assert_eq!(session.float_rules.len(), 3);
+        assert_eq!(session.positions.len(), 2);
+        assert_eq!(session.window_picker.as_deref(), Some("fuzzel --dmenu"));
+    }
+
+    #[test]
     fn resource_threshold_defaults_and_inclusive_boundaries() {
         let style = Appearance::DEFAULT;
         for (metric, medium, high) in [

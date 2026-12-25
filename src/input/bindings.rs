@@ -365,6 +365,25 @@ pub(super) fn lookup(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn documented_bindings_match_static_defaults_and_optional_actions_parse() {
+        let template = include_str!("../../example/default.config");
+        let (defaults, optional) = template.split_once("# ---- Optional actions").unwrap();
+        let parse = |text: &str| {
+            text.lines()
+                .filter_map(|line| line.strip_prefix("# "))
+                .filter_map(|line| line.split_once(" = "))
+                .filter_map(|(name, value)| super::Binding::parse(name, value))
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        let documented = parse(defaults);
+        assert_eq!(documented, super::DEFAULT);
+        let optional = parse(optional);
+        assert_eq!(optional.len(), 12);
+        assert!(super::Binding::resolve(optional).is_ok());
+    }
+
     use super::*;
     fn binding(name: &str, value: &str) -> Binding {
         Binding::parse(name, value).unwrap().unwrap()
