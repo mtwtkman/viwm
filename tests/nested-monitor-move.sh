@@ -93,11 +93,20 @@ wait_for geometry b2 "$br" "$((ht - 1))"
 wait_for geometry b3 "$br" "$hb"
 click_key "$((half + bl + 20))" 80 a b2
 
-# First move restructures the asymmetric local boundary, not a swap
-# of the entire long pane. Second move crosses to A's right-hand edge.
+# First move promotes the short tile beside the long pane on its approach
+# side (Sway's cousin promotion). Second move swaps the now-aligned tiles.
+# Only the third move crosses to A's right-hand edge.
 xdotool key Super_L+Shift_L+h b
 wait_for key_received b2 b
 wait_for geometry b3 "$br" "$h"
+wait_for geometry b1 "$((bl / 2 - 1))" "$h"
+wait_for geometry b2 "$((bl - bl / 2 - 1))" "$h"
+click_key "$((half + 20))" 80 u b1
+click_key "$((half + bl / 2 + 10))" 80 v b2
+xdotool key Super_L+Shift_L+h w
+wait_for key_received b2 w
+wait_for geometry b2 "$((bl / 2 - 1))" "$h"
+click_key "$((half + 20))" 80 z b2
 xdotool key Super_L+Shift_L+h c
 wait_for key_received b2 c
 wait_for geometry b1 "$((bl - 1))" "$h"

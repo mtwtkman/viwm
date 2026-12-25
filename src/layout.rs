@@ -520,7 +520,8 @@ impl<T: Clone + PartialEq> Layout<T> {
     /// Move across a local divider without exchanging tiles of different
     /// perpendicular spans. Exchanging such leaves moves an entire logical
     /// row/column into the wrong branch, so a subsequent removal can collapse
-    /// an unrelated divider. Reparent only the moving leaf instead. Equal
+    /// an unrelated divider. Like Sway's promotion to a cousin's sibling,
+    /// insert on the approach side of the destination, not beyond it. Equal
     /// spans retain the existing swap semantics and their exact ratios.
     pub(crate) fn move_toward(
         &mut self,
@@ -542,7 +543,7 @@ impl<T: Clone + PartialEq> Layout<T> {
             self.swap_leaves(item, target);
         } else {
             self.remove_local(item);
-            self.insert_at_edge(item.clone(), Some(target), bounds, direction);
+            self.insert_at_edge(item.clone(), Some(target), bounds, direction.opposite());
         }
     }
 
@@ -1331,7 +1332,8 @@ mod tests {
     fn asymmetric_move_out_and_back_preserves_surviving_divider_in_all_directions() {
         use super::{entry_neighbor, neighbor, Direction::*};
         // Build the same T junction in each orientation, with a non-50/50
-        // outer ratio. Move the short tile across the long tile, then out.
+        // outer ratio. Promote the short tile beside the long tile, swap
+        // across it on the next move, then leave for the adjacent output.
         // Previously this swapped the leaves and collapsed the outer axis.
         for direction in [Left, Right, Up, Down] {
             let b = rect(1000, 1000, 800, 800);
@@ -1352,6 +1354,12 @@ mod tests {
             let small = original.iter().find(|(id, _)| *id == 2).unwrap().1;
             assert_eq!(neighbor(&original, Some(&2), direction), Some(&1));
             source.move_toward(&2, &1, b, small, long, direction);
+            let promoted = source.placements(b);
+            let approach = promoted.iter().find(|(id, _)| *id == 2).unwrap().1;
+            let target = promoted.iter().find(|(id, _)| *id == 1).unwrap().1;
+            assert_eq!(neighbor(&promoted, Some(&2), direction), Some(&1));
+            assert_eq!(neighbor(&promoted, Some(&2), direction.opposite()), Some(&3));
+            source.move_toward(&2, &1, b, approach, target, direction);
             let moved = source.placements(b);
             let edge_tile = moved.iter().find(|(id, _)| *id == 2).unwrap().1;
             assert_eq!(neighbor(&moved, Some(&2), direction), None);
@@ -1389,6 +1397,44 @@ mod tests {
             );
             assert_eq!(other.placements(a), [(4, a)]);
             assert!(edge_tile.size.w > 0 && edge_tile.size.h > 0);
+        }
+    }
+
+    #[test]
+    fn asymmetric_promotion_inserts_either_short_tile_on_approach_side() {
+        use super::{neighbor, Direction::*};
+        let bounds = rect(0, 0, 900, 600);
+        for direction in [Left, Right, Up, Down] {
+            let axis = direction.axis();
+            let perpendicular = if axis == Axis::X { Axis::Y } else { Axis::X };
+            for (item, remainder) in [(2, 3), (3, 2)] {
+                let mut layout = Layout::Leaf(1);
+                layout.insert_at_edge(2, Some(&1), bounds, direction.opposite());
+                layout.insert(3, Some(&2), bounds, Some(perpendicular));
+                let before = layout.placements(bounds);
+                let origin = before.iter().find(|(id, _)| *id == item).unwrap().1;
+                let target = before.iter().find(|(id, _)| *id == 1).unwrap().1;
+                assert_eq!(neighbor(&before, Some(&item), direction), Some(&1));
+                layout.move_toward(&item, &1, bounds, origin, target, direction);
+                let after = layout.placements(bounds);
+                assert_eq!(after.len(), 3);
+                assert_eq!(neighbor(&after, Some(&item), direction), Some(&1));
+                assert_eq!(
+                    neighbor(&after, Some(&item), direction.opposite()),
+                    Some(&remainder)
+                );
+                let rest = after.iter().find(|(id, _)| *id == remainder).unwrap().1;
+                match axis {
+                    Axis::X => {
+                        assert_eq!(rest.size.w, origin.size.w);
+                        assert_eq!(rest.size.h, bounds.size.h);
+                    }
+                    Axis::Y => {
+                        assert_eq!(rest.size.h, origin.size.h);
+                        assert_eq!(rest.size.w, bounds.size.w);
+                    }
+                }
+            }
         }
     }
 
