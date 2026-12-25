@@ -18,7 +18,7 @@ use smithay::{
             timer::{TimeoutAction, Timer},
             RegistrationToken,
         },
-        wayland_server::{protocol::wl_surface::WlSurface, Resource},
+        wayland_server::{backend::ClientId, protocol::wl_surface::WlSurface, Resource},
     },
     wayland::socket::ListeningSocketSource,
 };
@@ -42,6 +42,7 @@ pub(crate) struct LaunchIntent {
     pub(crate) output: Option<Output>,
     pub(crate) tab_id: Option<u64>,
     clients: AtomicUsize,
+    launcher_client: Mutex<Option<ClientId>>,
 }
 
 impl LaunchIntent {
@@ -51,6 +52,15 @@ impl LaunchIntent {
             mode.take()
         } else {
             *mode
+        }
+    }
+
+    pub(crate) fn register_launcher(&self, surface: &WlSurface) {
+        if let Some(client) = surface.client() {
+            let mut owner = self.launcher_client.lock().unwrap();
+            if owner.is_none() {
+                *owner = Some(client.id());
+            }
         }
     }
 
@@ -73,6 +83,7 @@ struct Route {
 pub(crate) struct LaunchRoutes {
     sequence: u64,
     active: Option<u64>,
+    authorized: Option<u64>,
     routes: HashMap<u64, Route>,
 }
 
@@ -81,6 +92,32 @@ impl LaunchRoutes {
         self.routes
             .get(&self.active?)
             .map(|route| route.intent.clone())
+    }
+
+    pub(crate) fn authorized_launcher(&self, client: &ClientId) -> Option<Arc<LaunchIntent>> {
+        let route = self.routes.get(&self.authorized?)?;
+        (!route.expired && route.intent.launcher_client.lock().unwrap().as_ref() == Some(client))
+            .then(|| route.intent.clone())
+    }
+
+    pub(crate) fn revoke_activation_except(&mut self, keep: Option<&Arc<LaunchIntent>>) {
+        if self
+            .authorized
+            .and_then(|id| self.routes.get(&id))
+            .is_some_and(|route| keep.is_none_or(|intent| !Arc::ptr_eq(intent, &route.intent)))
+        {
+            self.authorized = None;
+        }
+    }
+
+    pub(crate) fn revoke_activation(&mut self, intent: &Arc<LaunchIntent>) {
+        if self
+            .authorized
+            .and_then(|id| self.routes.get(&id))
+            .is_some_and(|route| Arc::ptr_eq(intent, &route.intent))
+        {
+            self.authorized = None;
+        }
     }
 }
 
@@ -104,6 +141,7 @@ impl ViWm {
             output: self.active_output().cloned(),
             tab_id: self.active_output().map(|_| self.tab().id),
             clients: AtomicUsize::new(0),
+            launcher_client: Mutex::new(None),
         });
         let for_clients = intent.clone();
         let source = self
@@ -127,6 +165,7 @@ impl ViWm {
             },
         );
         self.launch_routes.active = Some(id);
+        self.launch_routes.authorized = Some(id);
         // A single-instance application may accept a D-Bus/remote request
         // instead of connecting to this display. Pass an explicit activation
         // capability as a second, independent correlation path.

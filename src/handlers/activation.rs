@@ -12,10 +12,7 @@ use smithay::{
     },
 };
 
-use crate::{
-    launch_route::{launch_intent, LaunchIntent},
-    ViWm,
-};
+use crate::{launch_route::LaunchIntent, ViWm};
 
 const VALID_FOR: Duration = Duration::from_secs(5);
 
@@ -39,6 +36,7 @@ fn is_route(data: &XdgActivationTokenData, intent: &Arc<LaunchIntent>) -> bool {
 impl ViWm {
     pub(crate) fn clear_activation(&mut self) {
         self.activation_input = None;
+        self.launch_routes.revoke_activation_except(None);
         self.activation_state.retain_tokens(|_, _| false);
     }
 
@@ -49,9 +47,9 @@ impl ViWm {
             .is_some()
             .then(|| self.launch_routes.active_intent())
             .flatten();
-        self.activation_state.retain_tokens(|_, data| {
-            data.client_id.is_none() && active.as_ref().is_some_and(|intent| is_route(data, intent))
-        });
+        self.launch_routes.revoke_activation_except(active.as_ref());
+        self.activation_state
+            .retain_tokens(|_, data| active.as_ref().is_some_and(|intent| is_route(data, intent)));
     }
 
     pub(crate) fn create_launch_activation_token(&mut self, intent: Arc<LaunchIntent>) -> String {
@@ -62,6 +60,7 @@ impl ViWm {
     }
 
     pub(crate) fn revoke_launch_activation(&mut self, intent: &Arc<LaunchIntent>) {
+        self.launch_routes.revoke_activation(intent);
         self.activation_state
             .retain_tokens(|_, data| !is_route(data, intent));
     }
@@ -101,6 +100,33 @@ impl XdgActivationHandler for ViWm {
             token.user_data.get::<RoutedActivation>().is_some()
                 || token.timestamp.elapsed() < VALID_FOR
         });
+        // Starting this particular launcher was already an explicit WM
+        // action. Some launchers request their token before (or without) a
+        // recent keyboard serial. Authorize only the accepted layer's
+        // connection on the still-live route, not arbitrary clients.
+        if !self.desktop_hidden {
+            if let Some(intent) = data
+                .client_id
+                .as_ref()
+                .and_then(|client| self.launch_routes.authorized_launcher(client))
+            {
+                if data
+                    .serial
+                    .as_ref()
+                    .is_some_and(|(_, seat)| !self.seat.owns(seat))
+                {
+                    return false;
+                }
+                // Bound grants to the inherited token and the latest token
+                // from this launcher; both are revoked on use or cancel.
+                self.activation_state.retain_tokens(|_, token| {
+                    token.client_id.is_none() || !is_route(token, &intent)
+                });
+                data.user_data
+                    .insert_if_missing(|| RoutedActivation(intent));
+                return true;
+            }
+        }
         let Some((serial, seat)) = &data.serial else {
             return false;
         };
@@ -122,21 +148,8 @@ impl XdgActivationHandler for ViWm {
             return false;
         }
         input.issued = true;
-        let launcher = self.launcher_focus.is_some();
-        data.user_data.insert_if_missing(|| FromLauncher(launcher));
-        if launcher {
-            if let Some(intent) = launch_intent(&input.surface) {
-                if self
-                    .launch_routes
-                    .active_intent()
-                    .as_ref()
-                    .is_some_and(|active| Arc::ptr_eq(active, &intent))
-                {
-                    data.user_data
-                        .insert_if_missing(|| RoutedActivation(intent));
-                }
-            }
-        }
+        data.user_data
+            .insert_if_missing(|| FromLauncher(self.launcher_focus.is_some()));
         true
     }
 
