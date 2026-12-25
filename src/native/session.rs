@@ -125,6 +125,16 @@ struct FramePacer {
 }
 
 impl FramePacer {
+    /// A completed KMS page flip is already paced by the real display.
+    /// Do not apply a second nominal refresh interval: a small scheduling
+    /// jitter would otherwise suppress a refresh while another client
+    /// continuously damages the output.
+    fn presented(&mut self, now: Instant, requested: bool) -> bool {
+        self.last = Some(now);
+        self.deadline = None;
+        requested
+    }
+
     fn ready(&mut self, now: Instant, requested: bool, refresh_mhz: i32) -> bool {
         self.deadline = None;
         if !requested {
@@ -183,6 +193,73 @@ fn window_has_frame_request(window: &Window) -> bool {
             .any(|(popup, _)| surface_has_frame_request(popup.wl_surface()))
 }
 
+/// Opt-in, aggregate timing only. No timer, per-frame log, client title,
+/// or additional request traversal in the normal rendering path.
+struct FrameStats {
+    since: Instant,
+    flips: u64,
+    flip_wait: Duration,
+    max_flip_wait: Duration,
+    renders: u64,
+    queued: u64,
+    render_time: Duration,
+    max_render_time: Duration,
+    callbacks_on_flip: u64,
+    callbacks_without_flip: u64,
+}
+
+impl FrameStats {
+    fn new(now: Instant) -> Self {
+        Self {
+            since: now,
+            flips: 0,
+            flip_wait: Duration::ZERO,
+            max_flip_wait: Duration::ZERO,
+            renders: 0,
+            queued: 0,
+            render_time: Duration::ZERO,
+            max_render_time: Duration::ZERO,
+            callbacks_on_flip: 0,
+            callbacks_without_flip: 0,
+        }
+    }
+
+    fn flip(&mut self, wait: Duration) {
+        self.flips += 1;
+        self.flip_wait += wait;
+        self.max_flip_wait = self.max_flip_wait.max(wait);
+    }
+
+    fn render(&mut self, elapsed: Duration, queued: bool) {
+        self.renders += 1;
+        self.queued += u64::from(queued);
+        self.render_time += elapsed;
+        self.max_render_time = self.max_render_time.max(elapsed);
+    }
+
+    fn report(&mut self, output: &str, now: Instant) {
+        let elapsed = now.saturating_duration_since(self.since);
+        if elapsed < Duration::from_secs(5) {
+            return;
+        }
+        eprintln!(
+            "viwm-frame: output={} interval_s={:.2} flips={} render_attempts={} queued={} callback_flip={} callback_timer={} render_avg_ms={:.2} render_max_ms={:.2} queue_to_flip_avg_ms={:.2} queue_to_flip_max_ms={:.2}",
+            output,
+            elapsed.as_secs_f64(),
+            self.flips,
+            self.renders,
+            self.queued,
+            self.callbacks_on_flip,
+            self.callbacks_without_flip,
+            self.render_time.as_secs_f64() * 1000.0 / self.renders.max(1) as f64,
+            self.max_render_time.as_secs_f64() * 1000.0,
+            self.flip_wait.as_secs_f64() * 1000.0 / self.flips.max(1) as f64,
+            self.max_flip_wait.as_secs_f64() * 1000.0,
+        );
+        *self = Self::new(now);
+    }
+}
+
 struct OutputScanout {
     native: NativeOutput,
     output: Output,
@@ -192,6 +269,7 @@ struct OutputScanout {
     toolbar: Toolbar,
     pending: Option<PendingFrame>,
     frame_pacer: FramePacer,
+    frame_stats: Option<Box<FrameStats>>,
     presented: bool,
 }
 
@@ -221,6 +299,9 @@ impl OutputScanout {
             toolbar: Toolbar::default(),
             pending: None,
             frame_pacer: FramePacer::default(),
+            frame_stats: std::env::var_os("VIWM_FRAME_DIAGNOSTIC")
+                .is_some_and(|value| value == "1")
+                .then(|| Box::new(FrameStats::new(Instant::now()))),
             presented: false,
         }
     }
@@ -231,6 +312,10 @@ impl OutputScanout {
         }
         if let Some(frame) = self.pending.take() {
             confirm_presented(frame.id, self.native.buffered.frame_submitted()?)?;
+            if let Some(stats) = self.frame_stats.as_mut() {
+                let now = Instant::now();
+                stats.flip(now.saturating_duration_since(frame.deadline - PAGE_FLIP_TIMEOUT));
+            }
             if let Some(lock) = frame.lock {
                 if let Some(surface) = &lock.callback_surface {
                     smithay::desktop::utils::send_frames_surface_tree(
@@ -243,7 +328,7 @@ impl OutputScanout {
                 }
                 state.lock_frame_presented(lock);
             } else if !state.desktop_hidden {
-                self.window_frames(state);
+                self.window_frames(state, true);
             }
             self.presented = true;
         }
@@ -252,7 +337,7 @@ impl OutputScanout {
 
     /// Like Sway's primary-output scene traversal, only notify a window on
     /// its owning output, even while an old oversized buffer crosses an edge.
-    fn window_frames(&mut self, state: &ViWm) {
+    fn window_frames(&mut self, state: &ViWm, presented: bool) {
         let output = &self.output;
         let visible = || {
             state.space.elements_for_output(output).filter(|window| {
@@ -266,11 +351,27 @@ impl OutputScanout {
         };
         let requested = visible().any(window_has_frame_request);
         let refresh = output.current_mode().map_or(60_000, |mode| mode.refresh);
-        if self.frame_pacer.ready(Instant::now(), requested, refresh) {
+        let now = Instant::now();
+        let notify = if presented {
+            self.frame_pacer.presented(now, requested)
+        } else {
+            self.frame_pacer.ready(now, requested, refresh)
+        };
+        if notify {
             let time = state.start_time.elapsed();
             for window in visible() {
                 window.send_frame(output, time, None, |_, _| Some(output.clone()));
             }
+        }
+        if let Some(stats) = self.frame_stats.as_mut() {
+            if notify {
+                if presented {
+                    stats.callbacks_on_flip += 1;
+                } else {
+                    stats.callbacks_without_flip += 1;
+                }
+            }
+            stats.report(&output.name(), now);
         }
     }
 
@@ -284,6 +385,7 @@ impl OutputScanout {
         if self.pending.is_some() {
             return Ok(());
         }
+        let measured_at = self.frame_stats.as_ref().map(|_| Instant::now());
         let (mut buffer, age) = self.native.next_buffer()?;
         let age = if self.probe.is_some() { 0 } else { age };
         let mut lock_frame = None;
@@ -374,6 +476,9 @@ impl OutputScanout {
                 |_, _| Some(self.output.clone()),
             );
         }
+        if let (Some(stats), Some(start)) = (self.frame_stats.as_mut(), measured_at) {
+            stats.render(start.elapsed(), self.pending.is_some());
+        }
         // An undamaged frame may still carry a client frame request.
         if !state.desktop_hidden {
             state.launcher_frame(&self.output);
@@ -382,7 +487,7 @@ impl OutputScanout {
             // If there was no damage, schedule only a requested callback at
             // the next refresh; never manufacture an idle repaint.
             if self.pending.is_none() {
-                self.window_frames(state);
+                self.window_frames(state, false);
             }
         } else {
             self.frame_pacer.deadline = None;
@@ -1293,6 +1398,53 @@ mod tests {
             Duration::from_nanos(8_333_333)
         );
         assert!(pace.ready(next + Duration::from_millis(20), true, 0));
+    }
+
+    #[test]
+    fn real_page_flips_bypass_the_callback_only_timer() {
+        use super::FramePacer;
+        use std::time::{Duration, Instant};
+
+        for refresh in [60_000, 120_000] {
+            let interval = 1_000_000_000_000 / refresh as u64;
+            let start = Instant::now();
+            let mut pace = FramePacer::default();
+            let mut legacy = FramePacer::default();
+            let mut legacy_callbacks = 0;
+            // Scroll damage keeps a flip queued; event delivery has
+            // alternating jitter around the actual hardware period.
+            // A video surface independently asks for a frame each time.
+            for frame in 0..240 {
+                let jitter = if frame % 2 == 0 { 200_000 } else { 0 };
+                let now = start + Duration::from_nanos(frame * interval + jitter);
+                legacy_callbacks += usize::from(legacy.ready(now, true, refresh));
+                assert!(pace.presented(now, true));
+                assert!(pace.deadline.is_none());
+                // No second callback in the same refresh on an undamaged
+                // render immediately after the actual flip.
+                assert!(!pace.ready(now + Duration::from_millis(1), true, refresh));
+            }
+            assert!(legacy_callbacks < 240, "old timer suppressed real flips");
+        }
+    }
+
+    #[test]
+    fn a_flip_without_requested_frames_anchors_but_does_not_wake_idle_clients() {
+        use super::FramePacer;
+        use std::time::{Duration, Instant};
+
+        let mut pace = FramePacer::default();
+        let start = Instant::now();
+        assert!(!pace.presented(start, false));
+        assert!(pace.deadline.is_none());
+        assert!(!pace.ready(start + Duration::from_millis(1), false, 60_000));
+        assert!(pace.deadline.is_none());
+        assert!(!pace.ready(start + Duration::from_millis(2), true, 60_000));
+        assert_eq!(
+            pace.deadline.unwrap() - start,
+            Duration::from_nanos(16_666_666)
+        );
+        assert!(pace.ready(pace.deadline.unwrap(), true, 60_000));
     }
 
     #[test]
