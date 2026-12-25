@@ -144,7 +144,7 @@ last_size() {
     [[ -n $id ]] || return 1
     grep -F "$id.configure(" "$log" | tail -n1
 }
-if [[ $3 == ime ]]; then launch app; fi
+if [[ $3 == ime ]]; then launch new; fi
 wait_for grep -Eq 'xdg_toplevel[@#][0-9]+\.configure\(' "$log"
 wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$log"
 full_size() { last_size | grep -Fq "configure($w, $h,"; }

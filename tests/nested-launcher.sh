@@ -146,7 +146,7 @@ command_calls=$XDG_RUNTIME_DIR/fuzzel.calls
 start_command() {
     : >"$command_log"
     xdotool key "${2:-colon}"
-    xdotool type "${1:-app}"
+    xdotool type "${1:-new}"
     xdotool key Return
     wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$command_log"
 }
@@ -161,7 +161,7 @@ command_reaped() {
     app_pid=$(tail -n1 "$command_calls")
     ! kill -0 "$app_pid" 2>/dev/null
 }
-xdotool key Super_L+Escape colon a p p Escape
+xdotool key Super_L+Escape colon n e w Escape
 start_command
 xdotool key Escape
 wait_for command_reaped
@@ -176,10 +176,10 @@ wait_for enters 5
 xdotool key h i m
 wait_for grep -Fq "utf8: 'm'" "$client"
 if grep -Fq "utf8: 'h'" "$client"; then
-    echo ':app changed mode even though no window opened.' >&2
+    echo ':new changed mode even though no window opened.' >&2
     exit 1
 fi
-printf ':app opens and reaps fuzzel; launching a command without a window leaves Normal mode unchanged.\n'
+printf ':new opens and reaps fuzzel; launching a command without a window leaves Normal mode unchanged.\n'
 
 # The visible launcher keeps exclusive keyboard input while a background tile
 # exits. When dismissed, focus must go to the tile that fills the closed one.
@@ -297,11 +297,11 @@ run_placement() {
         wait_for grep -Fq "utf8: 't'" "$client"
     fi
 }
-run_placement app "$((host_width - host_width / 2))" "$tile_height"
+run_placement new "$((host_width - host_width / 2))" "$tile_height"
 run_placement sp "$host_width" "$((tile_height - tile_height / 2))"
 run_placement vsp "$((host_width - host_width / 2))" "$tile_height"
 run_placement ws "$host_width" "$tile_height"
-printf ':app, :sp, :vsp, and :ws focused real fuzzel-launched windows in Insert mode; cancel left the layout unchanged.\n'
+printf ':new, :sp, :vsp, and :ws focused real fuzzel-launched windows in Insert mode; cancel left the layout unchanged.\n'
 
 # From Insert, the command shortcut captures text without a mode switch.
 # Canceling the command line, canceling fuzzel, and successful launch must
@@ -326,7 +326,7 @@ run_placement sp "$host_width" "$((tile_height - tile_height / 2))" direct
 run_placement vsp "$((host_width - host_width / 2))" "$tile_height" direct
 printf 'Super+: directly opened commands; Escape returned to Insert and explicit splits launched correctly.\n'
 
-# Alt+Space uses the same launch route as :app in both modes.
+# Alt+Space uses the same launch route as :new in both modes.
 # Escape preserves the previous mode and does not leak the shortcut or create a tile.
 before_cancel=$(grep -Ec 'wl_keyboard[^]]*\][[:space:]]+enter:' "$client")
 start_alt_space
@@ -348,9 +348,9 @@ if grep -Fq "utf8: 'j'" "$client"; then
     echo 'Alt+Space cancellation changed the previous Normal mode.' >&2
     exit 1
 fi
-run_placement app "$((host_width - host_width / 2))" "$tile_height" alt-space
+run_placement new "$((host_width - host_width / 2))" "$tile_height" alt-space
 xdotool key Super_L+Escape
-run_placement app "$((host_width - host_width / 2))" "$tile_height" alt-space
+run_placement new "$((host_width - host_width / 2))" "$tile_height" alt-space
 printf 'Alt+Space launches and focuses real applications from Insert and Normal, preserving the prior mode on cancel.\n'
 
 # Direct split shortcuts must use the identical placement route in Insert,

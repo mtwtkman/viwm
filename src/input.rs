@@ -137,7 +137,7 @@ impl ModalSequence {
                                 "qa" => KeyboardAction::CloseWorkspace,
                                 "exit" => KeyboardAction::Native(NativeKeyAction::Quit),
                                 "float" => KeyboardAction::ToggleFloating,
-                                "app" => KeyboardAction::LaunchFuzzel(None),
+                                "new" => KeyboardAction::LaunchFuzzel(None),
                                 "sp" => KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Split(
                                     SplitAxis::Y,
                                 ))),
@@ -1289,28 +1289,28 @@ mod tests {
             command("workspace_7"),
             Some(KeyboardAction::SelectWorkspace(7))
         );
-        for invalid in ["ws 0", "ws -1", "ws x", "ws 4294967296", "tab 0"] {
+        for invalid in ["ws 0", "ws -1", "ws x", "ws 4294967296", "tab 0", "app"] {
             assert_eq!(command(invalid), Some(KeyboardAction::UnknownCommand));
         }
     }
 
     #[test]
-    fn fuzzel_requires_the_exact_confirmed_app_command() {
+    fn launcher_requires_the_exact_confirmed_new_command() {
         use super::{KeyboardAction, ModalSequence};
         let mut seq = ModalSequence::default();
-        let app = [
+        let new = [
             keysyms::KEY_colon,
-            keysyms::KEY_a,
-            keysyms::KEY_p,
-            keysyms::KEY_p,
+            keysyms::KEY_n,
+            keysyms::KEY_e,
+            keysyms::KEY_w,
         ];
         let mut key = |sym: u32| seq.handle(sym.into(), sym.into(), true, false);
         for invalid in [keysyms::KEY_Escape, keysyms::KEY_x, keysyms::KEY_space] {
-            for sym in app.into_iter().chain([invalid, keysyms::KEY_Return]) {
+            for sym in new.into_iter().chain([invalid, keysyms::KEY_Return]) {
                 assert_ne!(key(sym), Some(KeyboardAction::LaunchFuzzel(None)));
             }
         }
-        for sym in app {
+        for sym in new {
             assert_eq!(key(sym), Some(KeyboardAction::Swallow));
         }
         assert_eq!(
