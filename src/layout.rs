@@ -1358,7 +1358,10 @@ mod tests {
             let approach = promoted.iter().find(|(id, _)| *id == 2).unwrap().1;
             let target = promoted.iter().find(|(id, _)| *id == 1).unwrap().1;
             assert_eq!(neighbor(&promoted, Some(&2), direction), Some(&1));
-            assert_eq!(neighbor(&promoted, Some(&2), direction.opposite()), Some(&3));
+            assert_eq!(
+                neighbor(&promoted, Some(&2), direction.opposite()),
+                Some(&3)
+            );
             source.move_toward(&2, &1, b, approach, target, direction);
             let moved = source.placements(b);
             let edge_tile = moved.iter().find(|(id, _)| *id == 2).unwrap().1;

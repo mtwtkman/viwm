@@ -142,14 +142,14 @@ indicates the current mode.
 | `Super+Shift+Space` / `:float` | Toggle the focused window between tiled and floating |
 | `Super+Space` | Switch focus between floating and tiled layers |
 | `Super+m` | Minimize the focused tile, or restore the current tab's single minimized window |
-| `Alt+Space` | Launch an app with the configured launcher (same as `:app`) |
+| `Alt+Space` | Launch an app with the configured launcher (same as `:new`) |
 | `Super+Enter` | Reopen the startup client (native) |
 | `Ctrl+Alt+F1–F12` | Switch TTY (native) |
 | `Super+Shift+e` | Exit viwm |
 
 | Command | Action |
 | --- | --- |
-| `:app` | Launch an app with automatic placement |
+| `:new` | Launch an app with automatic placement |
 | `:sp` / `:vsp` | Launch in a top/bottom or side-by-side split |
 | `:ws` | Launch in a new workspace |
 | `:ws N` | Select workspace number N (create if absent) |
