@@ -528,7 +528,7 @@ wait_for toolbar_restored 314533 "$foot_bar"
 xdotool key Shift_L+semicolon
 wait_for toolbar_changed 4A3753 "$foot_bar"
 partial_command=$bar_hash
-for letter in a p p; do
+for letter in n e w; do
     xdotool key "$letter"
     wait_for toolbar_changed 4A3753 "$partial_command"
     partial_command=$bar_hash
