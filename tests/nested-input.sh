@@ -331,7 +331,7 @@ xdotool key Super_L+Escape "$previous" v
 start_foot
 wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$test_dir/foot.log"
 wait_for grep -Eq 'wl_surface[@#][0-9]+\.attach\(wl_buffer[@#][0-9]+' "$test_dir/foot.log"
-xdotool key colon q Return
+xdotool key Shift_L+semicolon q Return
 wait_for foot_exited
 wait "$foot_pid" || :
 foot_pid=
@@ -467,22 +467,40 @@ xdotool key Super_L+Escape
 wait_for toolbar_image 314533 title
 foot_bar=$bar_hash
 # A message is shown after Enter, not merely while the command is being typed.
-xdotool key colon q x Return
+# Use the physical US-layout colon chord and synchronize each stage with
+# compositor repaint before delivering the next command character.
+xdotool key Shift_L+semicolon
+wait_for toolbar_changed 4A3753 "$foot_bar"
+empty_command=$bar_hash
+xdotool key q
+wait_for toolbar_changed 4A3753 "$empty_command"
+partial_command=$bar_hash
+xdotool key x
+wait_for toolbar_changed 4A3753 "$partial_command"
+xdotool key Return
 wait_for python3 "$pixel_helper" "$window" notice
 xdotool key Escape
 wait_for toolbar_restored 314533 "$foot_bar"
-xdotool key colon a p p Return
+xdotool key Shift_L+semicolon
+wait_for toolbar_changed 4A3753 "$foot_bar"
+partial_command=$bar_hash
+for letter in a p p; do
+    xdotool key "$letter"
+    wait_for toolbar_changed 4A3753 "$partial_command"
+    partial_command=$bar_hash
+done
+xdotool key Return
 wait_for grep -Fq 'Could not start fuzzel from PATH' "$test_dir/viwm.log"
 wait_for python3 "$pixel_helper" "$window" notice
 xdotool key Escape
 wait_for toolbar_restored 314533 "$foot_bar"
 printf 'The toolbar shows unknown commands and launch failures until dismissed.\n'
-xdotool key colon BackSpace
+xdotool key Shift_L+semicolon BackSpace
 wait_for toolbar_restored 314533 "$foot_bar"
-xdotool key colon q BackSpace BackSpace
+xdotool key Shift_L+semicolon q BackSpace BackSpace
 wait_for toolbar_restored 314533 "$foot_bar"
 
-xdotool key q colon q Escape colon q x Return colon q
+xdotool key q Shift_L+semicolon q Escape Shift_L+semicolon q x Return Shift_L+semicolon q
 wait_for toolbar_changed 4A3753 "$foot_bar"
 kill -0 "$foot_pid"
 if grep -Eq 'xdg_toplevel[@#][0-9]+\.close\(' "$test_dir/foot.log"; then
