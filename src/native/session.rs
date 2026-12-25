@@ -18,7 +18,7 @@ use smithay::{
         drm::DrmEvent,
         input::{ButtonState, InputEvent, PointerButtonEvent},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
-        renderer::{damage::OutputDamageTracker, gles::GlesRenderer, Bind},
+        renderer::{damage::OutputDamageTracker, element::Element, gles::GlesRenderer, Bind},
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
         udev::{UdevBackend, UdevEvent},
     },
@@ -77,10 +77,53 @@ struct Scanout {
     events: Rc<RefCell<ScanoutEvents>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RenderDiagnostic {
+    Normal,
+    Scanout,
+    Full,
+    Sync,
+}
+
+impl RenderDiagnostic {
+    fn from_env() -> Self {
+        match std::env::var("VIWM_RENDER_DIAGNOSTIC").as_deref() {
+            Ok("scanout") => Self::Scanout,
+            Ok("full") => Self::Full,
+            Ok("sync") => Self::Sync,
+            _ => Self::Normal,
+        }
+    }
+}
+
+/// A separate age-one tracker detects scene changes for the diagnostic full
+/// repaint path. Never mutate the real buffer-age tracker twice, and never
+/// schedule a new repaint merely because an undamaged page flip completed.
+struct DiagnosticProbe {
+    damage: OutputDamageTracker,
+    overlays: OutputDamageTracker,
+    locked: Option<bool>,
+}
+
+impl DiagnosticProbe {
+    fn changed<E: Element>(&mut self, elements: &[E], locked: bool) -> RunResult<bool> {
+        let changed = self.damage.damage_output(1, elements)?.0.is_some();
+        let transitioned = self.locked != Some(locked);
+        self.locked = Some(locked);
+        Ok(changed || transitioned)
+    }
+
+    fn overlays_changed<E: Element>(&mut self, elements: &[E]) -> RunResult<bool> {
+        Ok(self.overlays.damage_output(1, elements)?.0.is_some())
+    }
+}
+
 struct OutputScanout {
     native: NativeOutput,
     output: Output,
     damage: OutputDamageTracker,
+    diagnostic: RenderDiagnostic,
+    probe: Option<Box<DiagnosticProbe>>,
     toolbar: Toolbar,
     pending: Option<PendingFrame>,
     presented: bool,
@@ -89,10 +132,27 @@ struct OutputScanout {
 impl OutputScanout {
     fn new(native: NativeOutput, output: Output) -> Self {
         let damage = OutputDamageTracker::from_output(&output);
+        let diagnostic = RenderDiagnostic::from_env();
+        if diagnostic != RenderDiagnostic::Normal {
+            eprintln!(
+                "Native rendering diagnostic: {:?} on {}",
+                diagnostic,
+                output.name()
+            );
+        }
+        let probe = (diagnostic == RenderDiagnostic::Full).then(|| {
+            Box::new(DiagnosticProbe {
+                damage: OutputDamageTracker::from_output(&output),
+                overlays: OutputDamageTracker::from_output(&output),
+                locked: None,
+            })
+        });
         Self {
             native,
             output,
             damage,
+            diagnostic,
+            probe,
             toolbar: Toolbar::default(),
             pending: None,
             presented: false,
@@ -133,6 +193,7 @@ impl OutputScanout {
             return Ok(());
         }
         let (mut buffer, age) = self.native.next_buffer()?;
+        let age = if self.probe.is_some() { 0 } else { age };
         let mut lock_frame = None;
         let rendered = {
             let mut target = renderer.bind(&mut buffer)?;
@@ -141,40 +202,82 @@ impl OutputScanout {
                 let (frame, elements) =
                     state.lock_elements(renderer, &self.output, size.to_logical(1));
                 lock_frame = frame;
-                self.damage.render_output(
-                    renderer,
-                    &mut target,
-                    age,
-                    &elements,
-                    [0.0, 0.0, 0.0, 1.0],
-                )?
+                let changed = self
+                    .probe
+                    .as_mut()
+                    .map(|probe| probe.changed(&elements, true))
+                    .transpose()?
+                    .unwrap_or(true);
+                if changed {
+                    Some(self.damage.render_output(
+                        renderer,
+                        &mut target,
+                        age,
+                        &elements,
+                        [0.0, 0.0, 0.0, 1.0],
+                    )?)
+                } else {
+                    None
+                }
             } else {
                 let mut overlays = cursor.elements(renderer, state, &self.output)?;
                 let bar = self
                     .toolbar
                     .elements(renderer, size.w, size.h, state, &self.output)?;
                 overlays.extend(bar.into_iter().flatten().map(DesktopOverlay::Memory));
-                smithay::desktop::space::render_output(
-                    &self.output,
-                    renderer,
-                    &mut target,
-                    1.0,
-                    age,
-                    [&state.space],
-                    &overlays,
-                    &mut self.damage,
-                    [0.1, 0.1, 0.1, 1.0],
-                )?
+                let changed = if let Some(probe) = self.probe.as_mut() {
+                    // Use the release renderer's stock Space elements, not
+                    // the later scene/clip pipeline. Track overlays too so
+                    // cursor and toolbar changes still cause a full repaint.
+                    let elements = smithay::desktop::space::space_render_elements(
+                        renderer,
+                        [&state.space],
+                        &self.output,
+                        1.0,
+                    )?;
+                    let scene_changed = probe.changed(&elements, false)?;
+                    let overlays_changed = probe.overlays_changed(&overlays)?;
+                    scene_changed || overlays_changed
+                } else {
+                    true
+                };
+                if changed {
+                    Some(smithay::desktop::space::render_output(
+                        &self.output,
+                        renderer,
+                        &mut target,
+                        1.0,
+                        age,
+                        [&state.space],
+                        &overlays,
+                        &mut self.damage,
+                        [0.1, 0.1, 0.1, 1.0],
+                    )?)
+                } else {
+                    None
+                }
             }
         };
-        if let Some(damaged) = rendered.damage {
+        if let Some(rendered) = rendered.filter(|frame| frame.damage.is_some()) {
+            if self.diagnostic == RenderDiagnostic::Sync {
+                rendered
+                    .sync
+                    .wait()
+                    .map_err(|_| io::Error::other("Diagnostic GPU sync wait failed"))?;
+            }
+            let damage = if self.diagnostic == RenderDiagnostic::Normal {
+                rendered.damage.cloned()
+            } else {
+                // Suppress KMS damage hints, independently of the renderer.
+                None
+            };
             let id = FrameId(*next_frame);
             *next_frame = next_frame
                 .checked_add(1)
                 .ok_or_else(|| io::Error::other("frame counter exhausted"))?;
             self.native
                 .buffered
-                .queue_buffer(Some(rendered.sync), Some(damaged.clone()), id)?;
+                .queue_buffer(Some(rendered.sync), damage, id)?;
             self.pending = Some(PendingFrame {
                 id,
                 deadline: Instant::now() + PAGE_FLIP_TIMEOUT,
@@ -1083,6 +1186,40 @@ mod tests {
     };
     use smithay::backend::udev::UdevEvent;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn full_repaint_probe_detects_changes_without_idle_page_flips() {
+        use super::DiagnosticProbe;
+        use smithay::{
+            backend::renderer::{
+                damage::OutputDamageTracker,
+                element::{
+                    solid::{SolidColorBuffer, SolidColorRenderElement},
+                    Kind,
+                },
+            },
+            utils::Transform,
+        };
+        let mut probe = DiagnosticProbe {
+            damage: OutputDamageTracker::new((100, 80), 1.0, Transform::Normal),
+            overlays: OutputDamageTracker::new((100, 80), 1.0, Transform::Normal),
+            locked: None,
+        };
+        let mut buffer = SolidColorBuffer::new((20, 20), [1.0, 0.0, 0.0, 1.0]);
+        let element = |buffer: &SolidColorBuffer, x| {
+            SolidColorRenderElement::from_buffer(buffer, (x, 0), 1.0, 1.0, Kind::Unspecified)
+        };
+        assert!(probe.changed(&[element(&buffer, 0)], false).unwrap());
+        assert!(probe.overlays_changed(&[element(&buffer, 50)]).unwrap());
+        assert!(!probe.overlays_changed(&[element(&buffer, 50)]).unwrap());
+        assert!(!probe.changed(&[element(&buffer, 0)], false).unwrap());
+        buffer.set_color([0.0, 1.0, 0.0, 1.0]);
+        assert!(probe.changed(&[element(&buffer, 0)], false).unwrap());
+        assert!(!probe.changed(&[element(&buffer, 0)], false).unwrap());
+        assert!(probe.changed(&[element(&buffer, 10)], false).unwrap());
+        assert!(probe.changed(&[element(&buffer, 10)], true).unwrap());
+        assert!(!probe.changed(&[element(&buffer, 10)], true).unwrap());
+    }
 
     #[test]
     fn connector_events_only_track_the_selected_gpu_and_coalesce() {
