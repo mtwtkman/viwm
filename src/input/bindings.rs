@@ -138,6 +138,9 @@ pub(super) fn named_action(name: &str) -> Option<KeyboardAction> {
         },
         "equalize" => Equalize,
         "toggle_fullscreen" => ToggleFullscreen,
+        "toggle_tabbed" => ToggleTabbed,
+        "tab_next" => CycleTab { backwards: false },
+        "tab_previous" => CycleTab { backwards: true },
         "close_window" => CloseFocusedWindow,
         "split_horizontal" => Split(Some(Axis::Y)),
         "split_vertical" => Split(Some(Axis::X)),
@@ -237,6 +240,7 @@ const DEFAULT: &[Binding] = &[
         KeyboardAction::Move(Direction::Right),
     ),
     Binding::new(keysyms::KEY_f, SUPER, KeyboardAction::ToggleFullscreen),
+    Binding::new(keysyms::KEY_t, SUPER, KeyboardAction::ToggleTabbed),
     Binding::new(keysyms::KEY_equal, SUPER, KeyboardAction::Equalize),
     Binding::new(keysyms::KEY_1, SUPER, KeyboardAction::SelectWorkspace(1)),
     Binding::new(keysyms::KEY_2, SUPER, KeyboardAction::SelectWorkspace(2)),
@@ -328,6 +332,26 @@ mod tests {
     use super::*;
     fn binding(name: &str, value: &str) -> Binding {
         Binding::parse(name, value).unwrap().unwrap()
+    }
+
+    #[test]
+    fn tabbed_actions_are_distinct_from_workspace_actions() {
+        assert_eq!(
+            lookup(&[], keysyms::KEY_t.into(), true, false, false, false),
+            Some(KeyboardAction::ToggleTabbed)
+        );
+        assert_eq!(
+            named_action("tab_next"),
+            Some(KeyboardAction::CycleTab { backwards: false })
+        );
+        assert_eq!(
+            named_action("tab_previous"),
+            Some(KeyboardAction::CycleTab { backwards: true })
+        );
+        assert_eq!(
+            named_action("toggle_tabbed"),
+            Some(KeyboardAction::ToggleTabbed)
+        );
     }
 
     #[test]

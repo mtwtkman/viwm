@@ -79,8 +79,10 @@ and cancel with Esc (or Backspace on an empty command).
 | `s` / `v` | Select the next top/bottom or side-by-side split (Normal) |
 | `Super+1..9`, `Super+0` | Select workspace 1–10 globally |
 | `Super+Shift+1..9`, `Super+Shift+0` | Move the focused window to workspace 1–10 without following |
-| `t`, `gt` / `gT`, `Shift+t` | Transitional local workspace creation/cycling/close (Normal) |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Move the focused window to the next/previous tab (Normal) |
+| `Super+t` | Toggle the current workspace between tiled and tabbed views |
+| `gt` / `gT` (Normal) | Cycle visible windows within the tabbed workspace |
+| `t`, `Tab` / `Shift+Tab`, `Shift+t` | Transitional local workspace creation/cycling/close (Normal) |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Move the focused window to the next/previous workspace (Normal) |
 | `f` (Normal) / `Super+f` | Toggle fullscreen |
 | `Alt+Space` | Launch an app with the configured launcher (same as `:app`) |
 | `Super+Enter` | Reopen the startup client (native) |
@@ -93,6 +95,7 @@ and cancel with Esc (or Backspace on an empty command).
 | `:sp` / `:vsp` | Launch in a top/bottom or side-by-side split |
 | `:ws` | Launch in a new workspace |
 | `:ws N` | Select workspace number N (create if absent) |
+| `:toggle_tabbed` | Toggle tiled/tabbed workspace view |
 | `:move N` | Move the focused window to workspace N (create if absent) |
 | `:q` | Close the focused window |
 | `:exit` | Exit viwm |
@@ -160,7 +163,7 @@ to the right of configured ones at their native resolutions. Overlapping
 configured rectangles fall back to automatic positioning for the later output.
 No config reload is performed.
 
-Each monitor shows one globally numbered workspace, with its own tiling, fullscreen state and toolbar. Selecting an existing number focuses its owning monitor; a new number belongs to the current monitor. Each toolbar lists the workspaces owned by that output in ascending number order and highlights only the visible workspace on the focused output. The old monitor color keys are accepted as aliases for the workspace color keys. Directional focus and window movement can cross monitor edges;
+Each monitor shows one globally numbered workspace, with its own tiling, fullscreen state and toolbar. Tabbed view shows one selected window in the workspace's usable area; it preserves the split tree for returning to tiling. `gt` and `gT` cycle locally and do not change workspace numbers. Fullscreen remains independent. Selecting an existing number focuses its owning monitor; a new number belongs to the current monitor. Each toolbar lists the workspaces owned by that output in ascending number order and highlights only the visible workspace on the focused output. The old monitor color keys are accepted as aliases for the workspace color keys. Directional focus and window movement can cross monitor edges;
 launchers target the active monitor.
 
 With `multi_monitor = true`, viwm exposes version 2 of
@@ -211,6 +214,7 @@ Optional startup-only action bindings override the corresponding direct defaults
 focus_left = Super+h
 move_window_left = Super+Ctrl+h
 toggle_fullscreen = Super+f
+toggle_tabbed = Super+t
 ```
 
 Modifiers are `Super`, `Ctrl`, `Alt`, and `Shift`; combine them with `+`

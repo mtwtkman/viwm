@@ -433,6 +433,11 @@ impl ViWm {
                 } else {
                     workspace.tab()
                 };
+                if page.tabbed && !matches!(placement, Some(LaunchPlacement::Workspace)) {
+                    configure_tile(top, bounds, false);
+                    top.send_configure();
+                    return;
+                }
                 let (mut preview, axis) = match placement {
                     Some(LaunchPlacement::Workspace) => (Layout::Empty, None),
                     Some(LaunchPlacement::Split(axis)) => (page.layout.clone(), Some(axis)),
@@ -661,6 +666,11 @@ impl ViWm {
         if self.desktop_hidden && focus.is_some() {
             return;
         }
+        if self.workspaces.iter().any(|owner| owner.tab().tabbed) {
+            if let Some(surface) = focus.as_ref() {
+                self.show_tab_target(surface);
+            }
+        }
         if let Some(launcher) = &mut self.launcher_focus {
             launcher.previous = focus;
             return;
@@ -835,7 +845,87 @@ impl ViWm {
         self.refresh_pointer(time);
     }
 
+    /// Reveal a selected window only in its visible workspace. No work is
+    /// needed on the normal tiled path or when focus stays on the same tab.
+    fn show_tab_target(&mut self, surface: &WlSurface) {
+        let Some((output, index, window)) = self.workspaces.locate_window(surface) else {
+            return;
+        };
+        let workspace = self.workspaces.get(output).unwrap();
+        if index != workspace.active_tab
+            || !workspace.tab().tabbed
+            || workspace.tab().fullscreen.is_some()
+            || workspace.tab().focus.as_ref() == Some(surface)
+        {
+            return;
+        }
+        let output = output.clone();
+        let window = window.clone();
+        self.workspaces.get_mut(&output).unwrap().tab_mut().focus = Some(surface.clone());
+        self.retile_output(&output);
+        self.space.raise_element(&window, true);
+    }
+
+    fn can_change_tab_view(&self) -> bool {
+        !self.desktop_hidden
+            && self.launcher_focus.is_none()
+            && self.tab().fullscreen.is_none()
+            && !self.seat.get_pointer().unwrap().is_grabbed()
+            && (!self.seat.get_keyboard().unwrap().is_grabbed() || self.ime_has_grab())
+    }
+
+    pub(crate) fn toggle_tabbed(&mut self, time: u32) {
+        if !self.can_change_tab_view() {
+            return;
+        }
+        let focus = self.desktop_return_focus().filter(|surface| {
+            self.window_on_tab(surface)
+                .is_some_and(|(index, _)| index == self.workspaces.active.active_tab)
+        });
+        let page = self.tab_mut();
+        if focus.is_some() {
+            page.focus = focus;
+        }
+        page.tabbed = !page.tabbed;
+        self.last_directional_focus = None;
+        self.retile();
+        self.focus_selected_workspace(time);
+    }
+
+    /// gt/gT cycle windows inside the current workspace's tabbed view;
+    /// switching numbered workspaces is a separate action.
     pub(crate) fn cycle_tab(&mut self, backwards: bool, time: u32) {
+        if !self.tab().tabbed || !self.can_change_tab_view() {
+            return;
+        }
+        let Some(bounds) = self.tile_bounds() else {
+            return;
+        };
+        let placed = self.tab().layout.placements(bounds);
+        let Some(current) = remembered_window(self.tab()) else {
+            return;
+        };
+        let Some(index) = placed.iter().position(|(window, _)| window == current) else {
+            return;
+        };
+        let count = placed.len();
+        if count < 2 {
+            return;
+        }
+        let step = if backwards { count - 1 } else { 1 };
+        let target = placed[(index + step) % count].0.clone();
+        let surface = target.toplevel().map(|top| top.wl_surface().clone());
+        self.set_window_focus(surface, SERIAL_COUNTER.next_serial());
+        self.space.raise_element(&target, true);
+        for top in self.space.elements().filter_map(Window::toplevel) {
+            if top.is_initial_configure_sent() {
+                top.send_pending_configure();
+            }
+        }
+        self.refresh_pointer(time);
+    }
+
+    pub(crate) fn cycle_workspace(&mut self, backwards: bool, time: u32) {
         if self.seat.get_pointer().unwrap().is_grabbed() {
             return;
         }
@@ -1082,7 +1172,7 @@ impl ViWm {
     }
 
     pub(crate) fn resize_focused_size(&mut self, axis: Axis, grow: bool, time: u32) {
-        if self.tab().fullscreen.is_some() {
+        if self.tab().fullscreen.is_some() || self.tab().tabbed {
             return;
         }
         let Some(bounds) = self.tile_bounds() else {
@@ -1100,7 +1190,7 @@ impl ViWm {
     }
 
     pub(crate) fn equalize_tiles(&mut self, time: u32) {
-        if self.tab().fullscreen.is_some() {
+        if self.tab().fullscreen.is_some() || self.tab().tabbed {
             return;
         }
         self.tab_mut().layout.equalize();
@@ -1128,6 +1218,15 @@ impl ViWm {
         let Some(bounds) = self.tile_bounds() else {
             return;
         };
+        if self.tab().tabbed {
+            if let Some(window) = remembered_window(self.tab()).cloned() {
+                let placed = [(window.clone(), bounds)];
+                self.move_or_focus_output(&placed, Some(&window), direction, swap, time);
+            } else if !swap {
+                self.move_or_focus_output(&[], None, direction, false, time);
+            }
+            return;
+        }
         let placed = self.tab().layout.placements(bounds);
         let focused = self.focused_tile(&placed);
         let origin = focused
@@ -1262,7 +1361,13 @@ impl ViWm {
         let Some(workspace) = self.workspace_for_output(&destination) else {
             return false;
         };
-        let dest_placed = workspace.tab().layout.placements(dest_bounds);
+        let dest_placed = if workspace.tab().tabbed && workspace.tab().fullscreen.is_none() {
+            remembered_window(workspace.tab())
+                .map(|window| vec![(window.clone(), dest_bounds)])
+                .unwrap_or_default()
+        } else {
+            workspace.tab().layout.placements(dest_bounds)
+        };
         let from = focused
             .and_then(Window::toplevel)
             .map(|top| top.wl_surface().clone());
@@ -1425,18 +1530,29 @@ impl ViWm {
             return;
         };
         let fullscreen = workspace.tab().fullscreen.clone();
+        let tab_target = if workspace.tab().tabbed && fullscreen.is_none() {
+            remembered_window(workspace.tab())
+                .and_then(Window::toplevel)
+                .map(|top| top.wl_surface().clone())
+        } else {
+            None
+        };
         let placements = workspace.tab().layout.placements(bounds);
         for (window, tile) in placements {
             let Some(top) = window.toplevel() else {
                 continue;
             };
             let expanded = fullscreen.as_ref() == Some(top.wl_surface());
+            let selected_tab = tab_target.as_ref() == Some(top.wl_surface());
             let tile = if expanded {
                 full
+            } else if selected_tab {
+                bounds
             } else {
                 inset_internal_edges(tile, bounds)
             };
-            if fullscreen.is_some() && !expanded {
+            if (fullscreen.is_some() && !expanded) || (tab_target.is_some() && !selected_tab) {
+                window.set_activated(false);
                 self.space.unmap_elem(&window);
             } else if self.space.element_location(&window) != Some(tile.loc) {
                 self.space.map_element(window.clone(), tile.loc, false);
