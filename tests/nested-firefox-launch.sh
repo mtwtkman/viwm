@@ -63,7 +63,7 @@ cat >"$d/remote" <<'REMOTE'
 printf '%s token-present=%s\n' "$WAYLAND_DISPLAY" "${XDG_ACTIVATION_TOKEN:+yes}" >>"$XDG_RUNTIME_DIR/remote.log"
 exec "$REAL_FIREFOX" --profile "$XDG_RUNTIME_DIR/profile" >>"$XDG_RUNTIME_DIR/remote.stderr.log" 2>&1
 REMOTE
-chmod +x "$d/client" "$d/bin/fuzzel" "$d/remote"
+chmod +x "$d/client" "$d/bin/$2" "$d/remote"
 cat >"$XDG_DATA_HOME/applications/viwm-firefox.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application

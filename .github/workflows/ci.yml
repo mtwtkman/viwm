@@ -116,6 +116,7 @@ jobs:
         run: |
           bash tests/nested-remote-launch.sh ./target/debug/viwm wofi
           bash tests/nested-remote-launch.sh ./target/debug/viwm fuzzel
+          bash tests/nested-remote-launch.sh ./target/debug/viwm serialless
       - name: Verify per-tab minimize and restore
         if: github.event_name == 'pull_request'
         timeout-minutes: 2

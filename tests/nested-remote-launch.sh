@@ -12,7 +12,7 @@ d=$XDG_RUNTIME_DIR
 export XDG_CONFIG_HOME="$d/config" XDG_DATA_HOME="$d/data" XDG_CACHE_HOME="$d/cache"
 export XDG_DATA_DIRS="$d/system:/usr/local/share:/usr/share"
 export REAL_LAUNCHER
-REAL_LAUNCHER=$(command -v "$3")
+if [[ $3 == serialless ]]; then REAL_LAUNCHER="$d/serialless"; else REAL_LAUNCHER=$(command -v "$3"); fi
 mkdir -p "$d/bin" "$XDG_DATA_HOME/applications" "$d/system"
 pid=
 cleanup() {
@@ -34,6 +34,15 @@ for name in xdg-shell xdg-activation-v1; do
 done
 cc -Wall -Wextra -Werror -I"$d" "$2/remote-launch-client.c" "$d/xdg-shell-protocol.c" \
     "$d/xdg-activation-v1-protocol.c" $(pkg-config --cflags --libs wayland-client) -o "$d/remote"
+if [[ $3 == serialless ]]; then
+    xml=$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -name wlr-layer-shell-unstable-v1.xml -print -quit)
+    test -n "$xml"
+    wayland-scanner client-header <"$xml" >"$d/wlr-layer-shell-client-protocol.h"
+    wayland-scanner private-code <"$xml" >"$d/wlr-layer-shell-protocol.c"
+    cc -Wall -Wextra -Werror -I"$d" "$2/serialless-launcher.c" "$d/xdg-shell-protocol.c" \
+        "$d/xdg-activation-v1-protocol.c" "$d/wlr-layer-shell-protocol.c" \
+        $(pkg-config --cflags --libs wayland-client) -o "$d/serialless"
+fi
 mkfifo "$d/commands"
 exec 3<>"$d/commands"
 cat >"$d/client" <<'CLIENT'
@@ -65,6 +74,7 @@ DBusActivatable=false
 DESKTOP
 export PATH="$d/bin:$PATH"
 if [[ $3 == wofi ]]; then printf 'launcher = wofi --show drun\n' >"$d/config-file"
+elif [[ $3 == serialless ]]; then printf 'launcher = serialless\n' >"$d/config-file"
 else printf 'launcher = fuzzel\n' >"$d/config-file"; fi
 "$1" --config "$d/config-file" --no-startup -c "$d/client" >"$d/viwm.log" 2>&1 &
 pid=$!
@@ -96,10 +106,12 @@ launch() {
     xdotool key Super_L+Escape colon
     xdotool type "$ex"
     xdotool key Return
-    wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$d/launcher.log"
-    xdotool type --delay 25 'VIWM Remote Fixture'
-    sleep .3
-    xdotool key Return
+    if [[ $3 != serialless ]]; then
+        wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$d/launcher.log"
+        xdotool type --delay 25 'VIWM Remote Fixture'
+        sleep .3
+        xdotool key Return
+    fi
     wait_for grep -Eq '^viwm-launch-[^ ]+ [^ ]+$' "$d/selected.log"
     launcher_gone() { [[ -s $d/launcher.pid ]] && ! kill -0 "$(cat "$d/launcher.pid")" 2>/dev/null; }
     wait_for launcher_gone
