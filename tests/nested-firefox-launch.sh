@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+set -euo pipefail
+binary=$(realpath "$1")
+xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp -noreset' dbus-run-session -- bash -s -- "$binary" <<'INNER'
+set -euo pipefail
+unset WAYLAND_DISPLAY WAYLAND_SOCKET XDG_ACTIVATION_TOKEN
+export LIBGL_ALWAYS_SOFTWARE=1 MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland NO_AT_BRIDGE=1 GTK_USE_PORTAL=0
+export REAL_FIREFOX REAL_FUZZEL
+REAL_FIREFOX=$(command -v firefox)
+REAL_FUZZEL=$(command -v fuzzel)
+"$REAL_FIREFOX" --version
+export XDG_RUNTIME_DIR
+XDG_RUNTIME_DIR=$(mktemp -d)
+d=$XDG_RUNTIME_DIR
+export HOME="$d/home" XDG_CONFIG_HOME="$d/config" XDG_DATA_HOME="$d/data" XDG_CACHE_HOME="$d/cache"
+export XDG_DATA_DIRS="$d/system:/usr/local/share:/usr/share"
+mkdir -p "$HOME" "$d/profile" "$d/bin" "$XDG_DATA_HOME/applications" "$d/system"
+pid=
+cleanup() {
+    local rc=$?
+    # Filter protocol metadata only, rather than dumping unrelated browser traffic.
+    if [[ -f $d/firefox.log ]]; then
+        grep -E 'xdg_(toplevel|surface|activation_v1)[@#].*(get_toplevel|configure\(|set_min_size|set_max_size|set_window_geometry|ack_configure|activate\()' "$d/firefox.log" | tail -150 >&2 || :
+        printf '\nBrowser launch metadata:\n' >&2
+        cat "$d/remote.log" >&2 2>/dev/null || :
+    fi
+    for f in "$d/browser.pid" "$d/launcher.pid"; do
+        if [[ -s $f ]]; then kill "$(cat "$f")" 2>/dev/null || :; fi
+    done
+    if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; fi
+    if (( rc )); then tail -n 40 "$d/viwm.log" >&2 || :; fi
+    rm -rf -- "$d"
+}
+trap cleanup EXIT
+cat >"$d/profile/user.js" <<'PREFS'
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("browser.startup.page", 0);
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("browser.newtabpage.enabled", false);
+user_pref("browser.startup.firstrunSkipsHomepage", true);
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+user_pref("toolkit.telemetry.enabled", false);
+user_pref("app.update.enabled", false);
+PREFS
+cat >"$d/client" <<'CLIENT'
+#!/bin/sh
+printf '%s\n' "$$" >"$XDG_RUNTIME_DIR/browser.pid"
+printf '%s\n' "$WAYLAND_DISPLAY" >"$XDG_RUNTIME_DIR/socket"
+export WAYLAND_DEBUG=client
+exec "$REAL_FIREFOX" --profile "$XDG_RUNTIME_DIR/profile" about:blank >"$XDG_RUNTIME_DIR/firefox.log" 2>&1
+CLIENT
+cat >"$d/bin/fuzzel" <<'LAUNCHER'
+#!/bin/sh
+printf '%s\n' "$$" >"$XDG_RUNTIME_DIR/launcher.pid"
+export WAYLAND_DEBUG=client
+exec "$REAL_FUZZEL" "$@" 2>"$XDG_RUNTIME_DIR/launcher.log"
+LAUNCHER
+cat >"$d/remote" <<'REMOTE'
+#!/bin/sh
+# Do not log the token itself.
+printf '%s token-present=%s\n' "$WAYLAND_DISPLAY" "${XDG_ACTIVATION_TOKEN:+yes}" >>"$XDG_RUNTIME_DIR/remote.log"
+exec "$REAL_FIREFOX" --profile "$XDG_RUNTIME_DIR/profile" --new-window about:blank >>"$XDG_RUNTIME_DIR/remote.stderr.log" 2>&1
+REMOTE
+chmod +x "$d/client" "$d/bin/fuzzel" "$d/remote"
+cat >"$XDG_DATA_HOME/applications/viwm-firefox.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=ViWm Firefox Fixture
+Exec=$d/remote
+DBusActivatable=false
+DESKTOP
+export PATH="$d/bin:$PATH"
+"$1" --no-startup -c "$d/client" >"$d/viwm.log" 2>&1 &
+pid=$!
+wait_for() {
+    for ((i=0; i<200; ++i)); do
+        if "$@"; then return 0; fi
+        kill -0 "$pid" 2>/dev/null || break
+        sleep .1
+    done
+    printf 'Timed out: %s\n' "$*" >&2
+    return 1
+}
+host_ready() {
+    local ids
+    ids=$(xdotool search --onlyvisible --pid "$pid" 2>/dev/null) || return 1
+    host=${ids%%$'\n'*}
+    [[ -n $host ]]
+}
+wait_for host_ready
+xdotool windowfocus --sync "$host"
+w=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^WIDTH=//p')
+h=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^HEIGHT=//p')
+h=$((h-24))
+log=$d/firefox.log
+wait_for grep -Eq "xdg_toplevel[@#][0-9]+\.configure\\($w, $h," "$log"
+wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$log"
+# Use actual Firefox process, not a Wayland fixture, for both launches.
+count_tops() { grep -Ec 'xdg_surface[@#][0-9]+\.get_toplevel\(' "$log" || :; }
+launch() {
+    local ex=$1
+    before=$(count_tops)
+    rm -f "$d/launcher.log" "$d/launcher.pid"
+    xdotool key Super_L+Escape colon
+    xdotool type "$ex"
+    xdotool key Return
+    wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$d/launcher.log"
+    xdotool type --delay 20 'ViWm Firefox Fixture'
+    xdotool key Return
+    new_top() { [[ $(count_tops) -gt $before ]]; }
+    wait_for new_top
+    sleep 2
+}
+last_size() {
+    # Last configure for the newest toplevel, ignoring later configures to
+    # the older windows while they are deactivated.
+    local id
+    id=$(sed -nE 's/.*get_toplevel\(new id (xdg_toplevel[@#][0-9]+)\).*/\1/p' "$log" | tail -n1)
+    [[ -n $id ]] || return 1
+    grep -F "$id.configure(" "$log" | tail -n1
+}
+launch sp
+printf 'After sp, latest configure: %s\n' "$(last_size)"
+launch tab
+printf 'After tab, latest configure: %s\n' "$(last_size)"
+last_size | grep -Fq "configure($w, $h,"
+printf 'Real Firefox remote :tab received the entire output rectangle.\n'
+INNER
