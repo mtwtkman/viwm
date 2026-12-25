@@ -530,10 +530,7 @@ impl ViWm {
                 .is_some_and(|created| created.0 >= intent.created)
         });
         if !fresh {
-            crate::launch_route::trace(format_args!(
-                "route {}: target predates launch",
-                intent.id
-            ));
+            crate::launch_route::trace(format_args!("route {}: target predates launch", intent.id));
             // Activation of an existing toplevel is not a newly opened window.
             intent.placement(true);
             return false;

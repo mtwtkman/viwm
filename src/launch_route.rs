@@ -188,7 +188,9 @@ impl ViWm {
         let Some(id) = self.launch_routes.active.take() else {
             return;
         };
-        trace(format_args!("route {id}: launcher exited, success={launched}"));
+        trace(format_args!(
+            "route {id}: launcher exited, success={launched}"
+        ));
         // fuzzel may exit before the chosen app connects. Keep the display
         // available during startup, then remove it once it has no clients.
         if launched

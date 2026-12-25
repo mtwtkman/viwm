@@ -140,23 +140,45 @@ last_size() {
 if [[ $3 == ime ]]; then launch app; fi
 wait_for grep -Eq 'xdg_toplevel[@#][0-9]+\.configure\(' "$log"
 wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$log"
-launch sp
-printf 'After sp, latest configure: %s\n' "$(last_size)"
-launch tab
-printf 'After tab, latest configure: %s\n' "$(last_size)"
 full_size() { last_size | grep -Fq "configure($w, $h,"; }
-wait_for full_size
 # Verify actual client input after every tab launch, not just its configure.
 # Unique local document titles prove that the latest focused browser can navigate.
 verify_input() {
     local marker=$1 id
     id=$(latest_top)
-    printf '<title>%s</title>\n' "$marker" >"$d/$marker.html"
+    cat >"$d/$marker.html" <<HTML
+<!doctype html><title>Waiting for frames</title>
+<canvas width="160" height="90"></canvas><video muted autoplay playsinline></video>
+<script>
+const canvas = document.querySelector("canvas");
+const ctx = canvas.getContext("2d");
+const video = document.querySelector("video");
+video.srcObject = canvas.captureStream(30);
+video.play().catch(error => { document.title = "Playback failed: " + error.name; });
+let n = 0;
+function frame() {
+    ctx.fillStyle = n++ % 2 ? "red" : "blue";
+    ctx.fillRect(0, 0, 160, 90);
+    if (n >= 30 && video.currentTime > 0.2) {
+        document.title = "$marker";
+    } else {
+        requestAnimationFrame(frame);
+    }
+}
+requestAnimationFrame(frame);
+</script>
+HTML
     xdotool key ctrl+l
     xdotool type --delay 15 "file://$d/$marker.html"
     xdotool key Return
     wait_for grep -Fq "$id.set_title(\"$marker" "$log"
 }
+verify_input viwm-initial
+launch sp
+printf 'After sp, latest configure: %s\n' "$(last_size)"
+launch tab
+printf 'After tab, latest configure: %s\n' "$(last_size)"
+wait_for full_size
 verify_input viwm-tab-first
 launch tab
 wait_for full_size
