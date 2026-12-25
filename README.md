@@ -2,7 +2,7 @@
 
 A lightweight, Vim-inspired modal Wayland compositor written in Rust with Smithay.
 
-viwm provides keyboard-driven tiling, globally numbered tiled workspaces, a built-in status
+viwm provides keyboard-driven tiling, globally numbered workspaces with Vim-style tiled tab pages, a built-in status
 bar, and event-driven native rendering. Single-display native Wayland and
 nested sessions are the default. Experimental native multi-monitor support
 is opt-in; XWayland is outside its scope.
@@ -79,8 +79,8 @@ and cancel with Esc (or Backspace on an empty command).
 | `s` / `v` | Select the next top/bottom or side-by-side split (Normal) |
 | `Super+1..9`, `Super+0` | Select workspace 1–10 globally |
 | `Super+Shift+1..9`, `Super+Shift+0` | Move the focused window to workspace 1–10 without following |
-| `Super+t` | Toggle the current workspace between tiled and tabbed views |
-| `gt` / `gT` (Normal) | Cycle visible windows within the tabbed workspace |
+| `Super+t` | Launch an application in a new tab of the current workspace |
+| `gt` / `gT` (Normal) | Cycle tab pages inside the current workspace |
 | `t`, `Tab` / `Shift+Tab`, `Shift+t` | Transitional local workspace creation/cycling/close (Normal) |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Move the focused window to the next/previous workspace (Normal) |
 | `f` (Normal) / `Super+f` | Toggle fullscreen |
@@ -95,7 +95,7 @@ and cancel with Esc (or Backspace on an empty command).
 | `:sp` / `:vsp` | Launch in a top/bottom or side-by-side split |
 | `:ws` | Launch in a new workspace |
 | `:ws N` | Select workspace number N (create if absent) |
-| `:toggle_tabbed` | Toggle tiled/tabbed workspace view |
+| `:tab` | Launch an application in a new tab of the current workspace |
 | `:move N` | Move the focused window to workspace N (create if absent) |
 | `:q` | Close the focused window |
 | `:exit` | Exit viwm |
@@ -163,7 +163,7 @@ to the right of configured ones at their native resolutions. Overlapping
 configured rectangles fall back to automatic positioning for the later output.
 No config reload is performed.
 
-Each monitor shows one globally numbered workspace, with its own tiling, fullscreen state and toolbar. Tabbed view shows one selected window in the workspace's usable area; it preserves the split tree for returning to tiling. `gt` and `gT` cycle locally and do not change workspace numbers. Fullscreen remains independent. Selecting an existing number focuses its owning monitor; a new number belongs to the current monitor. Each toolbar lists the workspaces owned by that output in ascending number order and highlights only the visible workspace on the focused output. The old monitor color keys are accepted as aliases for the workspace color keys. Directional focus and window movement can cross monitor edges;
+Each monitor shows one globally numbered workspace, with at least one tab page. Each page owns its tiling tree, remembered focus, and fullscreen state; ordinary app launches and splits affect only the selected page. `Super+t` (or `:tab`) launches in a new page, `gt` / `gT` cycle pages without changing workspace numbers, and closing the last window removes its page if another remains. The title shows `[current/total]` only when the workspace contains multiple pages. Selecting a numbered workspace restores its last selected page. Fullscreen displays just the focused window on that page's output. Selecting an existing number focuses its owning monitor; a new number belongs to the current monitor. Each toolbar lists the workspaces owned by that output in ascending number order and highlights only the visible workspace on the focused output. The old monitor color keys are accepted as aliases for the workspace color keys. Directional focus and window movement can cross monitor edges;
 launchers target the active monitor.
 
 With `multi_monitor = true`, viwm exposes version 2 of
@@ -214,7 +214,7 @@ Optional startup-only action bindings override the corresponding direct defaults
 focus_left = Super+h
 move_window_left = Super+Ctrl+h
 toggle_fullscreen = Super+f
-toggle_tabbed = Super+t
+new_tab = Super+t
 ```
 
 Modifiers are `Super`, `Ctrl`, `Alt`, and `Shift`; combine them with `+`

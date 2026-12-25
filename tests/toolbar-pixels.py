@@ -25,6 +25,20 @@ display = open_display(None)
 if not display:
     raise SystemExit("Could not open the test display")
 try:
+    if argv[2] == "strip-hash":
+        x0, y0, width, height = map(int, argv[3:7])
+        image = get_image(display, int(argv[1]), x0, y0, width, height, c_ulong(-1).value, 2)
+        if not image:
+            raise SystemExit("Could not read the toolbar strip")
+        try:
+            colors = [
+                get_pixel(image, x, y) & 0xFFFFFF
+                for y in range(height) for x in range(width)
+            ]
+            print(sha256(b"".join(color.to_bytes(3, "big") for color in colors)).hexdigest())
+            raise SystemExit(0)
+        finally:
+            destroy_image(image)
     if argv[2] == "pixel":
         x, y = map(int, argv[3:5])
         expected = argv[5]

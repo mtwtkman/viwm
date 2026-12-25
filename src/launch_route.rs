@@ -30,6 +30,7 @@ pub(crate) enum LaunchPlacement {
     Auto,
     Split(Axis),
     Workspace,
+    Tab,
 }
 
 const LAUNCH_GRACE: Duration = Duration::from_secs(30);
@@ -38,6 +39,7 @@ const MAX_ROUTES: usize = 32;
 pub(crate) struct LaunchIntent {
     mode: Mutex<Option<LaunchPlacement>>,
     output: Option<Output>,
+    tab_id: Option<u64>,
     clients: AtomicUsize,
 }
 
@@ -78,6 +80,7 @@ impl ViWm {
         let intent = Arc::new(LaunchIntent {
             mode: Mutex::new(Some(mode)),
             output: self.active_output().cloned(),
+            tab_id: self.active_output().map(|_| self.tab().id),
             clients: AtomicUsize::new(0),
         });
         let for_clients = intent.clone();
@@ -168,4 +171,13 @@ pub(crate) fn launch_origin(surface: &WlSurface) -> Option<Output> {
     } else {
         None
     }
+}
+
+/// Preserve the exact tab where the launcher was opened, even if the
+/// user switches tabs/workspaces or the output is retired before mapping.
+pub(crate) fn launch_origin_tab(surface: &WlSurface) -> Option<u64> {
+    let client = surface.client()?;
+    let intent = client.get_data::<ClientState>()?.launch_intent.as_ref()?;
+    let live = intent.mode.lock().unwrap().is_some();
+    live.then_some(intent.tab_id).flatten()
 }

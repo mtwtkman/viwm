@@ -56,7 +56,6 @@ enum KeyboardAction {
     CycleWorkspace {
         backwards: bool,
     },
-    ToggleTabbed,
     MoveToTab {
         backwards: bool,
     },
@@ -135,6 +134,7 @@ impl ModalSequence {
                                 "vsp" => KeyboardAction::LaunchFuzzel(Some(
                                     LaunchPlacement::Split(SplitAxis::X),
                                 )),
+                                "tab" => KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Tab)),
                                 "ws" => {
                                     KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Workspace))
                                 }
@@ -659,7 +659,6 @@ impl ViWm {
             KeyboardAction::MoveToWorkspace(number) => self.move_focused_to_workspace(number, time),
             KeyboardAction::CycleTab { backwards } => self.cycle_tab(backwards, time),
             KeyboardAction::CycleWorkspace { backwards } => self.cycle_workspace(backwards, time),
-            KeyboardAction::ToggleTabbed => self.toggle_tabbed(time),
             KeyboardAction::MoveToTab { backwards } => self.move_focused_to_tab(backwards, time),
             KeyboardAction::CloseEmptyTab => self.close_empty_tab(time),
             KeyboardAction::CloseFocusedWindow => {
@@ -1186,6 +1185,12 @@ mod tests {
                 crate::launch_route::LaunchPlacement::Workspace
             )))
         );
+        assert_eq!(
+            command("tab"),
+            Some(KeyboardAction::LaunchFuzzel(Some(
+                crate::launch_route::LaunchPlacement::Tab
+            )))
+        );
         assert_eq!(command("ws 42"), Some(KeyboardAction::SelectWorkspace(42)));
         assert_eq!(
             command("move 42"),
@@ -1195,7 +1200,7 @@ mod tests {
             command("workspace_7"),
             Some(KeyboardAction::SelectWorkspace(7))
         );
-        for invalid in ["ws 0", "ws -1", "ws x", "ws 4294967296", "tab"] {
+        for invalid in ["ws 0", "ws -1", "ws x", "ws 4294967296", "tab 0"] {
             assert_eq!(command(invalid), Some(KeyboardAction::UnknownCommand));
         }
     }

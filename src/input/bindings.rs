@@ -3,7 +3,10 @@
 use smithay::input::keyboard::{keysyms, xkb, Keysym};
 
 use super::KeyboardAction;
-use crate::layout::{Axis, Direction};
+use crate::{
+    launch_route::LaunchPlacement,
+    layout::{Axis, Direction},
+};
 
 const SUPER: u8 = 1;
 const CTRL: u8 = 2;
@@ -138,7 +141,7 @@ pub(super) fn named_action(name: &str) -> Option<KeyboardAction> {
         },
         "equalize" => Equalize,
         "toggle_fullscreen" => ToggleFullscreen,
-        "toggle_tabbed" => ToggleTabbed,
+        "new_tab" => LaunchFuzzel(Some(LaunchPlacement::Tab)),
         "tab_next" => CycleTab { backwards: false },
         "tab_previous" => CycleTab { backwards: true },
         "close_window" => CloseFocusedWindow,
@@ -240,7 +243,11 @@ const DEFAULT: &[Binding] = &[
         KeyboardAction::Move(Direction::Right),
     ),
     Binding::new(keysyms::KEY_f, SUPER, KeyboardAction::ToggleFullscreen),
-    Binding::new(keysyms::KEY_t, SUPER, KeyboardAction::ToggleTabbed),
+    Binding::new(
+        keysyms::KEY_t,
+        SUPER,
+        KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Tab)),
+    ),
     Binding::new(keysyms::KEY_equal, SUPER, KeyboardAction::Equalize),
     Binding::new(keysyms::KEY_1, SUPER, KeyboardAction::SelectWorkspace(1)),
     Binding::new(keysyms::KEY_2, SUPER, KeyboardAction::SelectWorkspace(2)),
@@ -338,7 +345,7 @@ mod tests {
     fn tabbed_actions_are_distinct_from_workspace_actions() {
         assert_eq!(
             lookup(&[], keysyms::KEY_t.into(), true, false, false, false),
-            Some(KeyboardAction::ToggleTabbed)
+            Some(KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Tab)))
         );
         assert_eq!(
             named_action("tab_next"),
@@ -349,8 +356,8 @@ mod tests {
             Some(KeyboardAction::CycleTab { backwards: true })
         );
         assert_eq!(
-            named_action("toggle_tabbed"),
-            Some(KeyboardAction::ToggleTabbed)
+            named_action("new_tab"),
+            Some(KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Tab)))
         );
     }
 
