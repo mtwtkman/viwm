@@ -58,6 +58,7 @@ wait_for host_ready
 xdotool windowfocus --sync "$host"
 wait_for grep -Eq "$enter_pattern" "$d/a.log"
 width=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^WIDTH=//p')
+height=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^HEIGHT=//p')
 half=$((width / 2))
 key_received() { grep -Fq "utf8: '$2'" "$d/$1.log"; }
 new_wev() {
@@ -176,9 +177,12 @@ xdotool key 4
 wait_for key_received b 4
 
 # If the user moves focus elsewhere before the deferred close completes,
-# cleanup must not steal it back.
-xdotool mousemove --window "$host" 30 80 click 1
+# cleanup must not steal it back. The nested host pointer is still at its
+# last actual X11 position after the compositor cursor has warped; move to
+# a genuinely different coordinate to deliver fresh absolute motion.
+xdotool mousemove --window "$host" 45 110 click 1
 new_fixture deferred
+wait_for grep -Fxq "configured $half $((height-24))" "$d/deferred.log"
 ex tabc
 wait_for poll_close deferred
 xdotool key Super_L+2 5
