@@ -157,6 +157,18 @@ impl HoverDetail {
         }
     }
 
+    fn foreground(self, style: Appearance, mode_foreground: [u8; 4]) -> [u8; 4] {
+        match self {
+            Self::Memory(percent, _) => style.memory_colors.select(i32::from(percent)),
+            // Hundredths of the 1m system load / online CPU count = percent of
+            // logical CPU capacity. This is still load, not utilization.
+            Self::Load(load, _) => style.cpu_colors.select((load / style.cpu_count) as i32),
+            Self::Temperature(temp) => style.temperature_colors.select(i32::from(temp)),
+            Self::Battery(battery) => style.battery_color(battery.percent()),
+            _ => mode_foreground,
+        }
+    }
+
     fn icon(self) -> &'static [u32; BATTERY_ICON_SIZE] {
         match self {
             Self::Memory(..) => &RESOURCE_MEMORY,
@@ -510,12 +522,14 @@ impl Status {
         let mut next = start;
         for (detail, width) in widgets.into_iter().zip(self.slots) {
             if let Some(detail) = detail {
-                self.paint_icon(pixels, next as usize, detail.icon());
+                let foreground = detail.foreground(self.style, self.foreground());
+                self.paint_icon(pixels, next as usize, detail.icon(), foreground);
                 if detail.value_len() != 0 {
-                    self.paint_text(
+                    self.paint_text_color(
                         pixels,
                         (next + self.style.icon_size() + GAP) as usize,
                         &detail.value(),
+                        &foreground,
                     );
                 }
                 next += width;
@@ -536,9 +550,14 @@ impl Status {
         Rectangle::new((start, 0).into(), (strip, self.style.height).into())
     }
 
-    fn paint_icon(self, pixels: &mut [u8], start: usize, rows: &[u32; BATTERY_ICON_SIZE]) {
+    fn paint_icon(
+        self,
+        pixels: &mut [u8],
+        start: usize,
+        rows: &[u32; BATTERY_ICON_SIZE],
+        foreground: [u8; 4],
+    ) {
         let size = self.style.icon_size() as usize;
-        let foreground = self.foreground();
         let y0 = (self.style.height as usize - size) / 2;
         // Coverage-weighted scaling retains thin strokes (e.g. the battery
         // outline and charging bolt) at small font sizes. Only run on paint.
@@ -1160,7 +1179,7 @@ mod tests {
         changed_only_in(&before, &after, 440, start, start + 8);
         assert!((8..16).any(|y| (start + 11..start + 43).any(|x| {
             let offset = ((440 * y + x) * 4) as usize;
-            after[offset..offset + 4] == TEXT
+            after[offset..offset + 4] == DEFAULT.battery_color(100)
         })));
     }
 
@@ -1219,7 +1238,7 @@ mod tests {
                 let mut rendered = vec![0; 100 * 64 * 4];
                 status.paint(&mut rendered, &[], "", &TEXT);
                 let before = rendered.clone();
-                status.paint_icon(&mut rendered, 8, icon);
+                status.paint_icon(&mut rendered, 8, icon, TEXT);
                 changed_only_in(&before, &rendered, 100, 8, 8 + font_size);
                 for (y, row) in rendered.chunks_exact(100 * 4).enumerate() {
                     if y < ((64 - font_size) / 2) as usize || y >= ((64 + font_size) / 2) as usize {
@@ -1229,8 +1248,8 @@ mod tests {
             }
             let mut charging = vec![0; 100 * 64 * 4];
             let mut outline = charging.clone();
-            status.paint_icon(&mut charging, 8, &BATTERY_CHARGING);
-            status.paint_icon(&mut outline, 8, &BATTERY_OUTLINE);
+            status.paint_icon(&mut charging, 8, &BATTERY_CHARGING, TEXT);
+            status.paint_icon(&mut outline, 8, &BATTERY_OUTLINE, TEXT);
             assert_ne!(charging, outline);
         }
     }
@@ -1431,15 +1450,23 @@ mod tests {
     }
 
     #[test]
-    fn all_visible_toolbar_glyphs_use_the_mode_foreground() {
+    fn resource_glyphs_use_threshold_foregrounds_and_other_glyphs_use_mode_foreground() {
         let style = Appearance {
             insert_foreground: [255, 220, 120, 255],
             normal_foreground: [150, 210, 255, 255],
             command_foreground: [200, 160, 230, 255],
+            cpu_count: 4,
             ..DEFAULT
         };
-        let mut widgets = [None; WIDGET_COUNT];
-        widgets[6] = Some(battery("80", "Charging"));
+        let widgets = [
+            Some(HoverDetail::Memory(60, None)),
+            Some(HoverDetail::Load(600, None)),
+            Some(HoverDetail::Temperature(59)),
+            Some(HoverDetail::Volume(Volume::from_pulse(32000, false))),
+            Some(HoverDetail::Bluetooth(Bluetooth::Unblocked)),
+            Some(HoverDetail::Network(Network::Wifi)),
+            Some(battery("80", "Charging")),
+        ];
         for (mode, fg) in [
             (ToolbarMode::Insert, style.insert_foreground),
             (ToolbarMode::Normal, style.normal_foreground),
@@ -1447,29 +1474,62 @@ mod tests {
         ] {
             let status = Status {
                 mode,
-                ..make_status(440, style, widgets)
+                ..make_status(900, style, widgets)
             };
             let rendered = pixels(status, widgets);
-            // Title and right rail (icon, numeric value, and clock) all
-            // use the selected color. No stale default text color remains.
-            let rail = 440 - status.right_rail();
-            for (i, p) in rendered.chunks_exact(4).enumerate() {
-                let x = i % 440;
-                if (rail as usize..(rail + status.style.icon_size()) as usize).contains(&x) {
-                    for (channel, bg) in status.background().iter().enumerate() {
-                        assert!((fg[channel].min(*bg)..=fg[channel].max(*bg)).contains(&p[channel]));
+            let mut start = status.width - status.right_rail();
+            for (detail, width) in widgets.into_iter().zip(status.slots) {
+                let detail = detail.unwrap();
+                let expected = detail.foreground(style, fg);
+                let mut drawn = false;
+                let mut text_drawn = false;
+                for y in 0..style.height {
+                    for x in start..start + width {
+                        let offset = ((status.width * y + x) * 4) as usize;
+                        let pixel = &rendered[offset..offset + 4];
+                        if x < start + style.icon_size() {
+                            for (channel, bg) in status.background().iter().enumerate() {
+                                assert!((expected[channel].min(*bg)..=expected[channel].max(*bg))
+                                    .contains(&pixel[channel]));
+                            }
+                            drawn |= pixel != status.background();
+                        } else {
+                            assert!(pixel == expected || pixel == status.background());
+                            text_drawn |= pixel == expected;
+                        }
                     }
-                } else {
-                    assert!(p == fg || p == status.background());
                 }
+                assert!(drawn);
+                assert_eq!(text_drawn, detail.value_len() > 0);
+                start += width;
             }
-            for (start, end) in [(8, 56), (rail + 11, 304), (304, 440)] {
-                assert!((0..style.height).any(|y| (start..end).any(|x| {
-                    let offset = ((440 * y + x) * 4) as usize;
+            for (left, right) in [(8, 64), (start, status.width)] {
+                assert!((0..style.height).any(|y| (left..right).any(|x| {
+                    let offset = ((status.width * y + x) * 4) as usize;
                     rendered[offset..offset + 4] == fg
                 })));
             }
         }
+    }
+
+    #[test]
+    fn load_color_is_normalized_without_changing_displayed_load() {
+        let style = Appearance {
+            cpu_count: 4,
+            ..DEFAULT
+        };
+        for (load, normalized) in [(299, 74), (300, 75), (599, 149), (600, 150)] {
+            let detail = HoverDetail::Load(load, None);
+            assert_eq!(
+                detail.foreground(style, TEXT),
+                style.cpu_colors.select(normalized)
+            );
+            assert_eq!(detail.value(), load_label(load));
+        }
+        assert_eq!(
+            visible_widgets(style, 900, Resources::default(), None, None, None, None),
+            [None; WIDGET_COUNT]
+        );
     }
 
     #[test]
