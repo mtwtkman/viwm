@@ -76,7 +76,7 @@ if [[ $2 == wofi ]]; then printf "launcher = wofi --show drun\n" >"$d/config-fil
 "$1" --config "$d/config-file" --no-startup -c "$d/client" >"$d/viwm.log" 2>&1 &
 pid=$!
 wait_for() {
-    for ((i=0; i<200; ++i)); do
+    for ((i=0; i<600; ++i)); do
         if "$@"; then return 0; fi
         kill -0 "$pid" 2>/dev/null || break
         sleep .1

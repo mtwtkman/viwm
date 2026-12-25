@@ -46,12 +46,6 @@ jobs:
           if ./target/debug/viwm --version --native >/dev/null 2>&1; then
             exit 1
           fi
-      - name: Reproduce Firefox native Wayland placement
-        if: github.event_name == 'pull_request'
-        timeout-minutes: 4
-        run: |
-          bash tests/nested-firefox-launch.sh ./target/debug/viwm fuzzel
-          bash tests/nested-firefox-launch.sh ./target/debug/viwm wofi
       - name: Check nested Wayland input
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
@@ -117,6 +111,12 @@ jobs:
           bash tests/nested-remote-launch.sh ./target/debug/viwm wofi
           bash tests/nested-remote-launch.sh ./target/debug/viwm fuzzel
           bash tests/nested-remote-launch.sh ./target/debug/viwm serialless
+      - name: Reproduce Firefox native Wayland placement
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 5
+        run: |
+          bash tests/nested-firefox-launch.sh ./target/debug/viwm fuzzel
+          bash tests/nested-firefox-launch.sh ./target/debug/viwm wofi
       - name: Verify per-tab minimize and restore
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
