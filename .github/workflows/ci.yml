@@ -117,7 +117,7 @@ jobs:
       - name: Verify real Firefox split geometry and adjacent content
         if: github.event_name == 'pull_request'
         timeout-minutes: 3
-        run: bash tests/nested-firefox-launch.sh ./target/debug/viwm fuzzel resize
+        run: VIWM_LAYOUT_DIAGNOSTIC=1 bash tests/nested-firefox-launch.sh ./target/debug/viwm fuzzel resize
       - name: Verify per-tab minimize and restore
         if: github.event_name == 'pull_request'
         timeout-minutes: 2

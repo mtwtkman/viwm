@@ -31,6 +31,7 @@ cleanup() {
     done
     if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; fi
     grep -F 'viwm-launch:' "$d/viwm.log" >&2 || :
+    grep -F 'viwm-layout:' "$d/viwm.log" >&2 || :
     if (( rc )); then tail -n 80 "$d/viwm.log" >&2 || :; fi
     rm -rf -- "$d"
 }
@@ -217,6 +218,10 @@ if [[ $3 == resize ]]; then
         wait_for pixel "$((left+45))" "$((24+upper-50))" 168040
         wait_for pixel "$((left+45))" "$((24+h-50))" 284bad
     done
+    if [[ -n ${VIWM_LAYOUT_DIAGNOSTIC:-} ]]; then
+        grep -Fq 'viwm-layout: configure' "$d/viwm.log"
+        grep -Fq 'viwm-layout: commit' "$d/viwm.log"
+    fi
     printf 'Three Firefox tiles committed their assigned geometries and preserved adjacent content after initial split and focus changes.\n'
     exit 0
 fi

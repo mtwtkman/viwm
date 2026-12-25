@@ -410,6 +410,7 @@ impl ViWm {
             );
         } else {
             window.on_commit();
+            crate::layout_trace::committed(window);
         }
     }
 
@@ -2334,7 +2335,8 @@ impl ViWm {
             }
             configure_window(top, tile, expanded, floating);
             if top.is_initial_configure_sent() {
-                top.send_pending_configure();
+                let serial = top.send_pending_configure();
+                crate::layout_trace::requested(&window, tile, serial);
             }
         }
         self.refresh_idle_inhibition();
