@@ -213,8 +213,9 @@ pub(crate) fn launch_fuzzel(state: &mut ViWm, placement: Option<LaunchPlacement>
         }
     }
     match state.prepare_launch_route(placement.unwrap_or(LaunchPlacement::Auto)) {
-        Ok(socket) => {
+        Ok((socket, token)) => {
             command.env("WAYLAND_DISPLAY", socket);
+            command.env("XDG_ACTIVATION_TOKEN", token);
         }
         Err(error) => {
             state.command_error = Some("Could not prepare app launch");

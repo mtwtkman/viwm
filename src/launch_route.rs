@@ -8,7 +8,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use smithay::{
@@ -37,13 +37,23 @@ const LAUNCH_GRACE: Duration = Duration::from_secs(30);
 const MAX_ROUTES: usize = 32;
 
 pub(crate) struct LaunchIntent {
+    pub(crate) created: Instant,
     mode: Mutex<Option<LaunchPlacement>>,
-    output: Option<Output>,
-    tab_id: Option<u64>,
+    pub(crate) output: Option<Output>,
+    pub(crate) tab_id: Option<u64>,
     clients: AtomicUsize,
 }
 
 impl LaunchIntent {
+    pub(crate) fn placement(&self, consume: bool) -> Option<LaunchPlacement> {
+        let mut mode = self.mode.lock().unwrap();
+        if consume {
+            mode.take()
+        } else {
+            *mode
+        }
+    }
+
     pub(crate) fn connected(&self) {
         self.clients.fetch_add(1, Ordering::Relaxed);
     }
@@ -66,8 +76,19 @@ pub(crate) struct LaunchRoutes {
     routes: HashMap<u64, Route>,
 }
 
+impl LaunchRoutes {
+    pub(crate) fn active_intent(&self) -> Option<Arc<LaunchIntent>> {
+        self.routes
+            .get(&self.active?)
+            .map(|route| route.intent.clone())
+    }
+}
+
 impl ViWm {
-    pub(crate) fn prepare_launch_route(&mut self, mode: LaunchPlacement) -> io::Result<String> {
+    pub(crate) fn prepare_launch_route(
+        &mut self,
+        mode: LaunchPlacement,
+    ) -> io::Result<(String, String)> {
         self.prune_launch_routes();
         if self.launch_routes.routes.len() >= MAX_ROUTES {
             return Err(io::Error::other("too many active launch displays"));
@@ -78,6 +99,7 @@ impl ViWm {
         let socket = ListeningSocketSource::with_name(&name)
             .map_err(|error| io::Error::other(error.to_string()))?;
         let intent = Arc::new(LaunchIntent {
+            created: Instant::now(),
             mode: Mutex::new(Some(mode)),
             output: self.active_output().cloned(),
             tab_id: self.active_output().map(|_| self.tab().id),
@@ -100,12 +122,16 @@ impl ViWm {
             id,
             Route {
                 source,
-                intent,
+                intent: intent.clone(),
                 expired: false,
             },
         );
         self.launch_routes.active = Some(id);
-        Ok(name)
+        // A single-instance application may accept a D-Bus/remote request
+        // instead of connecting to this display. Pass an explicit activation
+        // capability as a second, independent correlation path.
+        let token = self.create_launch_activation_token(intent);
+        Ok((name, token))
     }
 
     pub(crate) fn finish_launch_route(&mut self, launched: bool) {
@@ -131,7 +157,9 @@ impl ViWm {
     fn expire_launch_route(&mut self, id: u64) {
         if let Some(route) = self.launch_routes.routes.get_mut(&id) {
             route.expired = true;
-            route.intent.mode.lock().unwrap().take();
+            route.intent.placement(true);
+            let intent = route.intent.clone();
+            self.revoke_launch_activation(&intent);
         }
         self.prune_launch_routes();
     }
@@ -148,15 +176,13 @@ impl ViWm {
     }
 }
 
-pub(crate) fn launch_placement(surface: &WlSurface, consume: bool) -> Option<LaunchPlacement> {
+pub(crate) fn launch_intent(surface: &WlSurface) -> Option<Arc<LaunchIntent>> {
     let client = surface.client()?;
-    let intent = client.get_data::<ClientState>()?.launch_intent.as_ref()?;
-    let mut mode = intent.mode.lock().unwrap();
-    if consume {
-        mode.take()
-    } else {
-        *mode
-    }
+    client.get_data::<ClientState>()?.launch_intent.clone()
+}
+
+pub(crate) fn launch_placement(surface: &WlSurface, consume: bool) -> Option<LaunchPlacement> {
+    launch_intent(surface)?.placement(consume)
 }
 
 /// A route is bound to the originating output until its first toplevel has

@@ -100,6 +100,12 @@ jobs:
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
         run: bash tests/nested-configured-launcher.sh ./target/debug/viwm
+      - name: Verify remote single-instance app placement
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 2
+        run: |
+          bash tests/nested-remote-launch.sh ./target/debug/viwm wofi
+          bash tests/nested-remote-launch.sh ./target/debug/viwm fuzzel
       - name: Verify per-tab minimize and restore
         if: github.event_name == 'pull_request'
         timeout-minutes: 2

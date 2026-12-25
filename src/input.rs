@@ -426,7 +426,7 @@ fn physical_vt_modifiers(pressed: impl IntoIterator<Item = Keycode>) -> (bool, b
 impl ViWm {
     fn keyboard_event(&mut self, code: Keycode, key_state: KeyState, serial: Serial, time: u32) {
         if key_state == KeyState::Pressed {
-            self.clear_activation();
+            self.clear_activation_for_input();
         }
         let keyboard = self.seat.get_keyboard().unwrap();
         let (result, modifiers_changed) =
@@ -924,7 +924,7 @@ impl ViWm {
 
                 let button_state = event.state();
                 if button_state == ButtonState::Pressed {
-                    self.clear_activation();
+                    self.clear_activation_for_input();
                     self.command_error = None;
                     self.reconcile_pointer_target(event.time_msec());
                     self.focus_prefix_started = None;
