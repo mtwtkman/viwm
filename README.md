@@ -97,14 +97,15 @@ and cancel with Esc (or Backspace on an empty command).
 | Command | Action |
 | --- | --- |
 | `:app` | Launch an app with automatic placement |
-| `:sp` / `:vsp` | Launch in a top/bottom or side-by-side split |
+| `:sp` / `Super+x` | Launch in a top/bottom split |
+| `:vsp` / `Super+v` | Launch in a side-by-side split |
 | `:ws` | Launch in a new workspace |
 | `:ws N` | Select workspace number N (create if absent) |
 | `:tab` | Launch an application in a new tab of the current workspace |
 | `:tabdetach` | Move the focused window into a new tab of the current workspace |
 | `:ls` | Search all existing window titles and focus the selected window |
 | `:move N` | Move the focused window to workspace N (create if absent) |
-| `:q` | Close the focused window |
+| `:q` / `Super+q` | Close the focused window |
 | `:tabc` | Close all windows in the current tab, then close the tab |
 | `:qa` | Close all windows in the current workspace (all of its tabs), then select another window if available |
 | `:exit` | Exit viwm |
@@ -272,6 +273,9 @@ tab_previous = Super+Shift+g
 toggle_floating = Super+Shift+space
 toggle_minimize = Super+m
 focus_layer = Super+space
+close_window = Super+q
+launch_split_horizontal = Super+x
+launch_split_vertical = Super+v
 ```
 
 Modifiers are `Super`, `Ctrl`, `Alt`, and `Shift`; combine them with `+`
@@ -284,7 +288,8 @@ Supported action names: `focus_{left,down,up,right}`,
 `move_window_{left,down,up,right}`, `resize_{height,width}_{grow,shrink}`,
 `equalize`, `toggle_fullscreen`, `toggle_floating`, `toggle_minimize`, `focus_layer`, `new_tab`,
 `move_window_to_new_tab`, `tab_next`, `tab_previous`, `list_windows`, `close_window`, `close_tab`, `close_workspace`, `split_horizontal`,
-and `split_vertical`. The same named actions can be entered as Ex commands.
+`split_vertical`, `launch_split_horizontal`, and `launch_split_vertical`. The same named actions can be entered as Ex commands.
+The `launch_split_*` actions open the configured launcher immediately; `split_*` only select the direction for the next launch.
 The former Super+w prefix remains temporarily compatible during migration.
 Directional moves swap aligned tiles but reparent a window across an asymmetric
 split, preserving the surviving dividers. At an output edge, the window enters
