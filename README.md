@@ -1,71 +1,117 @@
 # viwm
 
 A lightweight, Vim-inspired modal Wayland compositor written in Rust with Smithay.
-
-viwm provides keyboard-driven tiling, globally numbered workspaces with Vim-style tiled tab pages, a built-in status
-bar, and event-driven native rendering. Single-display native Wayland and
-nested sessions are the default. Experimental native multi-monitor support
-is opt-in; XWayland is outside its scope.
+viwm focuses on keyboard-driven tiling, globally numbered workspaces with
+Vim-style tabs, a built-in status bar and event-driven rendering.
 
 ## Requirements
 
-- Linux 5.3 or later.
-- Native sessions: DRM/KMS, GBM, EGL/GLES, libinput, udev, libxkbcommon,
-  Wayland, and a working libseat backend (seatd or logind/elogind).
-- FreeType (Unicode title glyphs).
-- PulseAudio client library (libpulse); a running PulseAudio or PipeWire-Pulse
-  server is optional for volume controls and status.
-- Build from source: Rust/Cargo, a C toolchain, pkg-config, and the development
-  packages for the libraries above.
+- Linux 5.3 or later; x86-64 for the published executable.
+- DRM/KMS, GBM, EGL/GLES, libinput, udev, libxkbcommon and Wayland.
+- libseat with a working logind/elogind or seatd backend for native sessions.
+  The seatd daemon is not required when logind/elogind is used.
+- FreeType and libpulse. A PulseAudio or PipeWire-Pulse server is optional.
+- Build from source: Rust/Cargo, a C toolchain, pkg-config and the corresponding
+  development libraries.
 
 Optional programs: foot (default terminal), fuzzel (default launcher) or wofi,
-Fcitx 5 and an input engine such as Mozc (IME), swaylock and swayidle
-(lock/idle in native mode), and Fontconfig (font selection and Unicode title fallback). Install a color emoji font such as Noto Color Emoji for emoji titles.
+Fcitx 5 with an input engine such as Mozc, swaylock/swayidle, and Fontconfig.
+Install a color emoji font such as Noto Color Emoji for emoji titles.
+Same-GPU multi-monitor sessions can optionally use kanshi and libdisplay-info.
 
-## Installation and usage
+## Installation
 
-Build from the repository root:
+Download the single x86-64 glibc executable from
+[GitHub Releases](https://github.com/mtwtkman/viwm/releases):
+
+```sh
+install -Dm755 viwm-x86_64-linux-glibc ~/.local/bin/viwm
+```
+
+Or build from source:
 
 ```sh
 cargo build --release
 install -Dm755 target/release/viwm ~/.local/bin/viwm
 ```
 
-Ensure `~/.local/bin` is on your `PATH`. Alternatively, download the single x86-64 glibc executable from
-[GitHub Releases](https://github.com/mtwtkman/viwm/releases) and run
-`chmod +x viwm-x86_64-linux-glibc`.
+Ensure `~/.local/bin` is on your PATH.
+
+## Running viwm
 
 From a local TTY as a regular user with a valid `XDG_RUNTIME_DIR`:
 
 ```sh
-viwm --native -c foot
+dbus-run-session -- viwm --native
 ```
 
-For a session with Fcitx 5 and an optional Caps Lock-to-Ctrl mapping:
+For Fcitx 5 and an optional Caps Lock-to-Ctrl mapping:
 
 ```sh
 XKB_DEFAULT_OPTIONS=ctrl:nocaps dbus-run-session -- viwm --native --ime fcitx5 -c foot
 ```
 
-Omit `dbus-run-session --` if a session bus already exists. To run nested inside
-an existing graphical session, omit `--native`.
+Omit `dbus-run-session --` if a session bus already exists.
+Omit `--native` to run nested inside an existing graphical session.
 
 | Option | Purpose |
 | --- | --- |
-| `-c PROGRAM` | Startup client (default: `foot`) |
-| `--config PATH` | Override the startup configuration |
+| `--native` | Run directly on a Linux TTY (must be first) |
+| `-c PROGRAM` / `--command PROGRAM` | Startup client (default: foot) |
+| `--config PATH` | Override the configuration file |
 | `--startup PATH` | Override the session init executable |
 | `--no-startup` | Skip session init |
 | `--ime PROGRAM` | Start a dedicated input method |
 | `--xkb-file PATH` | Load a complete XKB keymap |
 | `--retain-clipboard` | Retain up to 128 KiB of clipboard text in RAM; cleared on lock |
-| `--version` | Print the version |
+| `--version` | Print the version (standalone) |
 
-### Controls
+## Configuration
+
+[**example/default.config**](example/default.config) is the complete,
+commented reference for configuration keys, actual defaults, optional output
+positions, floating rules, and direct action bindings. Copy it from a checkout:
+
+```sh
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/viwm"
+mkdir -p "$config_dir"
+cp -n example/default.config "$config_dir/config"
+```
+
+All settings are optional and read only at startup; restart viwm after editing.
+The default path is `~/.config/viwm/config` (or
+`$XDG_CONFIG_HOME/viwm/config`). Default direct bindings are shown commented
+because they are already active; uncomment an action only to override it.
+
+### Session init
+
+Create an executable `~/.config/viwm/init` (under the same XDG config directory):
+
+```sh
+#!/bin/sh
+dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
+
+# Optional services; start only those not already running.
+# pipewire &
+# swayidle -w before-sleep 'swaylock -f' &
+# kanshi &
+```
+
+```sh
+chmod +x "${XDG_CONFIG_HOME:-$HOME/.config}/viwm/init"
+```
+
+The init script runs asynchronously once per session. Set environment
+variables (including `GTK_THEME`, `XDG_CURRENT_DESKTOP=viwm`,
+`XDG_SESSION_TYPE=wayland` and XKB options) before starting viwm, not in init.
+Use `--ime` to start Fcitx 5 instead of duplicating it in init.
+
+## Controls
 
 Insert mode forwards input to applications; Normal mode controls windows.
-Commands begin with `:` in Normal or `Super+:` in Insert, run with Enter,
-and cancel with Esc (or Backspace on an empty command).
+Enter commands with `:` in Normal or `Super+:` in Insert, execute with Enter,
+and cancel with Esc (or Backspace on an empty command). The bar background
+indicates the current mode.
 
 | Key | Action |
 | --- | --- |
@@ -104,132 +150,54 @@ and cancel with Esc (or Backspace on an empty command).
 | `:tabdetach` | Move the focused window into a new tab of the current workspace |
 | `:ls` | Search all existing window titles and focus the selected window |
 | `:move N` | Move the focused window to workspace N (create if absent) |
+| `:float` | Toggle floating / tiled |
 | `:q` | Close the focused window |
 | `:tabc` | Close all windows in the current tab, then close the tab |
 | `:qa` | Close all windows in the current workspace (all of its tabs), then select another window if available |
 | `:exit` | Exit viwm |
 
-`:ls` uses a transient dmenu-compatible picker to search live titles across all outputs, workspaces and tabs. Selecting a row focuses that existing window in Insert mode; Escape preserves the previous focus and layout. Known fuzzel/wofi launchers are inferred, or set `window_picker = wofi --dmenu` (a non-forking command returning the exact selected row on stdout). Picker titles are not cached by viwm. Optional action binding: `list_windows = Alt+Tab`.
 
-Each tab can minimize one tiled window; floating windows cannot be minimized. `Super+m` restores the hidden window regardless of current focus, restoring its prior split tree if the remaining layout is unchanged or inserting it like a new app otherwise. A minimized window keeps its tab/workspace alive; the workspace badge gains a `*` prefix. `:ls` includes and restores minimized windows, and `:tabc` / `:qa` include them in their close scope.
+Direct actions can be rebound at startup with exact `Super`, `Ctrl`, `Alt`
+and `Shift` modifiers and an XKB key name. Every named action in the
+[configuration template](example/default.config) also works as an Ex command.
+The former Super+w prefix remains compatible.
 
-The scoped close commands request ordinary application close, respecting save dialogs. The compositor remains running and removes empty tabs/workspaces after the clients close; at least one visible empty page remains per connected output if necessary.
+## Window management
 
-## Configuration
+- Each numbered workspace contains at least one Vim-style tab with its own
+  tiled split tree, remembered focus and fullscreen state. Opening or
+  splitting an app affects the selected tab; `:tab` creates a new tab,
+  `:ws` creates a workspace. The toolbar shows `[current/total]` when multiple
+  tabs exist and highlights only the focused output's active workspace.
+- Pointer motion focuses visible windows; keyboard focus/moves center the
+  pointer. Active grabs, launchers and locks suspend automatic focus changes.
+- Directional window moves swap aligned tiles or reparent asymmetric splits;
+  at an output edge they enter the adjacent output on the near side. With no
+  adjacent target, a tile can move into an outer row/column. Fullscreen displays
+  the focused window on its output and restores the layout when toggled off.
+- Floating windows belong to the current tab; move and resize them in 32px
+  steps. Toggle back to tiled with `Super+Shift+Space`/`:float`.
+  Optional app-ID/title rules are documented in the configuration template.
+- One tiled window per tab can be minimized. `Super+m` restores it, `:ls`
+  includes it, and its workspace badge gains a `*` prefix. Floating windows
+  cannot be minimized.
+- `:ls` opens a dmenu-compatible picker for existing windows across all
+  workspaces/outputs. Fuzzel or Wofi is inferred from the launcher by default.
+  `:q`, `:tabc` and `:qa` request normal client closure, respecting dialogs.
+  Hidden empty workspaces and empty redundant tabs are reclaimed; each enabled
+  output retains a visible workspace.
 
-viwm reads `$XDG_CONFIG_HOME/viwm/config` (default
-`~/.config/viwm/config`) once at startup. All entries are optional.
+## Native multi-monitor
 
-```ini
-# Default native output mode
-multi_monitor = false
+Single-output mode is the default. Enable same-GPU multi-monitor with
+`multi_monitor = true`. Optional `output.CONNECTOR = x y` startup positions
+use logical coordinates and connector names from the startup log.
 
-# Default launcher (or: wofi --show drun)
-launcher = fuzzel
+Kanshi can manage positions, advertised modes and enable/disable state via
+the opt-in wlr-output-management v2 protocol. Install libdisplay-info if
+profiles match EDID make/model/serial. At least one output must remain enabled.
 
-# Default appearance
-font = builtin                  # or Hack Nerd Font Mono
-font_size = 8
-toolbar_height = 24
-
-insert_background = #202B43
-normal_background = #314533
-command_background = #4A3753
-insert_foreground = #EFF2F6
-normal_foreground = #EFF2F6
-command_foreground = #EFF2F6
-
-# Workspace badges (on each output)
-workspace_background = #161D2C
-workspace_foreground = #EFF2F6
-active_workspace_background = #507A52
-active_workspace_foreground = #EFF2F6
-```
-
-Use an installed font family (requires `fc-match`) or an absolute TTF/OTF
-file path. Sizes are in pixels: 8–32 for the font, 12–64 for the toolbar,
-with at least four pixels of vertical padding. Status icons use the same font size. The battery lightning icon indicates charging or connected external power; hover shows the reported battery state. Colors use `#RRGGBB`. The volume icon distinguishes the default Bluetooth audio sink (headphones) from other outputs (speaker), with a separate muted icon for each.
-Resource indicators color only the icon using the existing sampled metrics;
-the numeric value retains the mode foreground. Missing readings stay hidden. Memory uses percent used, temperature
-uses degrees Celsius, and CPU uses the one-minute load average normalized by
-the number of online logical CPUs at startup (100% = load equal to that
-count, not CPU utilization). The displayed load remains unnormalized.
-For each metric, values below the medium threshold are low, values at or
-above the high threshold are high, and the rest are medium. All settings
-below are optional; these are the defaults.
-
-```ini
-memory_medium_threshold = 60
-memory_high_threshold = 85
-memory_low_foreground = #A3D5A3
-memory_medium_foreground = #EBCB8B
-memory_high_foreground = #FF9AA2
-cpu_medium_threshold = 75
-cpu_high_threshold = 150
-cpu_low_foreground = #A3D5A3
-cpu_medium_foreground = #EBCB8B
-cpu_high_foreground = #FF9AA2
-temperature_medium_threshold = 60
-temperature_high_threshold = 80
-temperature_low_foreground = #A3D5A3
-temperature_medium_foreground = #EBCB8B
-temperature_high_foreground = #FF9AA2
-# Battery capacity bands (inclusive upper bounds: 20, 50, 80, 100)
-battery_20_foreground = #FF9AA2
-battery_50_foreground = #EBCB8B
-battery_80_foreground = #88C0D0
-battery_100_foreground = #A3D5A3
-```
-
-Restart viwm to apply changes.
-
-The launcher is an executable and optional arguments (quotes and backslash
-escapes are supported; no shell expansion). For Wofi use
-`launcher = wofi --show drun`. A custom launcher must run in the foreground
-as a Wayland layer-shell client and spawn the selected application before
-exiting (not daemonize or replace itself with the application). viwm retains
-originating-output placement for launched windows. Fuzzel/Wofi automatically
-receive the active monitor unless an explicit monitor option is provided.
-
-### Native multi-monitor (experimental)
-
-Set `multi_monitor = true` before launching `viwm --native` with displays
-connected to the same GPU. Optionally specify each connector's absolute
-logical x/y position, for example:
-
-```ini
-multi_monitor = true
-output.HDMI-A-1 = 0 0
-output.eDP-1 = 1920 0
-```
-
-Use connector names reported in the startup log (`Native output NAME:
-WIDTHxHEIGHT at X,Y`). Negative positions are supported. Unrecognized or
-disconnected connectors are ignored; unspecified outputs are placed
-to the right of configured ones at their native resolutions. Overlapping
-configured rectangles fall back to automatic positioning for the later output.
-No config reload is performed.
-
-Pointer motion over a visible window focuses it without a click. Keyboard focus and window moves center the compositor cursor on the selected window; active grabs, launchers, and session locks suspend automatic focus changes.
-
-Each monitor shows one globally numbered workspace, with at least one tab page. Each page owns its tiling tree, remembered focus, and fullscreen state; ordinary app launches and splits affect only the selected page. `Super+t` (or `:tab`) launches in a new page, `gt` / `gT` cycle pages without changing workspace numbers, and closing the last window removes its page if another remains. `Super+Shift+t` / `:tabdetach` move the focused window to a new adjacent tab without relaunching it; moving the sole window in a page is a no-op (unless a pending client still belongs to the source). The centered title shows `[current/total]` only when the workspace contains multiple pages. Hidden empty workspaces are removed; a visible workspace remains available even without windows. Selecting a numbered workspace restores its last selected page. Fullscreen displays just the focused window on that page's output. Selecting an existing number focuses its owning monitor; a new number belongs to the current monitor. Each toolbar lists the workspaces owned by that output in ascending number order and highlights only the visible workspace on the focused output. The old monitor color keys are accepted as aliases for the workspace color keys. Directional focus and window movement can cross monitor edges;
-launchers target the active monitor.
-
-With `multi_monitor = true`, viwm exposes version 2 of
-`wlr-output-management-unstable-v1` for connected heads with independently
-usable CRTCs. External tools such as kanshi can set positions and enable or
-disable outputs, including disabled heads that remain connected. At least one
-output must remain enabled. Enable and mode changes rebuild native scanout and
-report success after presentation; on failure viwm restores the former
-output policy. All connector-advertised modes (including their refresh rates)
-are selectable; unit scale and normal transform only. For kanshi profiles
-matching make/model/serial rather than connector names, install the runtime
-libdisplay-info library (the same EDID decoder used by wlroots). It is loaded
-only when multi-monitor is enabled; missing EDID fields use `Unknown`.
-Unsupported configurations fail. The protocol is not exposed in default
-single-output sessions.
-
-For example, start `kanshi &` from the viwm init script and use:
+Example kanshi configuration:
 
 ```ini
 profile docked {
@@ -241,111 +209,10 @@ profile mobile {
 }
 ```
 
-viwm retains its startup positions as defaults until an external profile
-is applied. If hotplug would leave no enabled connector, a surviving display
-is enabled as a fail-safe until the external manager applies its profile.
-
-The default `false` retains the single-output DRM selection path and ignores
-output positions. With multi-monitor enabled, same-GPU DRM connector events
-rebuild scanout only when the topology changes. A brief black transition is
-expected. Disconnected outputs' workspaces migrate to a remaining monitor; when all
-displays are disconnected the session retains its last logical layout until
-a usable connector returns. Reconnecting creates a new output workspace;
-migrated workspaces stay where they were moved. An active session lock is preserved
-across topology changes. Mirroring, fractional scale and multiple GPUs are
-outside the scope.
-
-### Direct window keybindings
-
-Optional startup-only action bindings override the corresponding direct defaults:
-
-```ini
-focus_left = Super+h
-move_window_left = Super+Ctrl+h
-toggle_fullscreen = Super+f
-new_tab = Super+t
-move_window_to_new_tab = Super+Shift+t
-tab_next = Super+g
-tab_previous = Super+Shift+g
-toggle_floating = Super+Shift+space
-toggle_minimize = Super+m
-focus_layer = Super+space
-```
-
-Modifiers are `Super`, `Ctrl`, `Alt`, and `Shift`; combine them with `+`
-and an XKB key name. Modifiers match exactly. Unspecified actions retain their
-default direct shortcuts; a customized action's previous direct chord is not
-reserved. Duplicate actions, conflicting chords, and reserved session/mode
-shortcuts are rejected. Choose chords that do not conflict with client typing.
-Use `workspace_1 = Super+1` or `move_to_workspace_1 = Super+Shift+1` to customize numbered workspace actions.
-Supported action names: `focus_{left,down,up,right}`,
-`move_window_{left,down,up,right}`, `resize_{height,width}_{grow,shrink}`,
-`equalize`, `toggle_fullscreen`, `toggle_floating`, `toggle_minimize`, `focus_layer`, `new_tab`,
-`move_window_to_new_tab`, `tab_next`, `tab_previous`, `list_windows`, `close_window`, `close_tab`, `close_workspace`, `split_horizontal`,
-and `split_vertical`. The same named actions can be entered as Ex commands.
-The former Super+w prefix remains temporarily compatible during migration.
-Directional moves swap aligned tiles but reparent a window across an asymmetric
-split, preserving the surviving dividers. At an output edge, the window enters
-the adjacent output on the near side, splitting along the movement axis.
-If neither a local neighbor nor another output exists in that direction, move
-the focused tile to a full outer row/column on that edge, preserving the
-remaining split tree. A tile already spanning the requested edge is unchanged.
-A pending split for the next application launch is unchanged.
-
-### Floating windows
-
-A floating window belongs to its current tab page, above the tiled layer.
-Toggle with `Super+Shift+Space` or `:float`. Use the usual directional
-window-move keys (Super+Shift+hjkl) to move it in 32px steps, and the Normal
-resize keys `+`, `-`, `>`, `<` to adjust its height or width in 32px steps.
-Geometry is clamped to the output's usable area; moving across an edge
-retains floating state. Workspace movement, fullscreen and tab switching
-preserve the floating geometry. `Super+Space` switches focus between the
-layers. Explicitly tiling again inserts the window into the current split tree.
-
-Optional startup-only rules use the exact Wayland app ID, one rule per line.
-A title regular expression and initial size/position are optional:
-
-```ini
-float = firefox title='^Picture-in-Picture$' size=10ppt,10ppt position=90ppt,90ppt
-float = firefox title='Extension:.*Bitwarden.*'
-float = org.gnome.Calculator
-float = pavucontrol
-```
-
-The first matching rule applies once per window, including a late app ID or
-title change. Put specific title rules before app-only defaults. Single quotes
-preserve regex backslashes; use `^` and `$` to require an exact title match.
-Size is width,height; position is x,y from the usable output's top-left
-(excluding the toolbar). `ppt` or `%` means an integer percentage of the
-corresponding output dimension, `px` or bare integers mean logical pixels.
-Omitted size uses two-thirds of the usable output; omitted position centers
-the window. Geometry is clamped to fit. Explicit `:sp` / `:vsp` launches
-remain tiled and manual toggles/moves/resizes are not overridden. Regexes are
-compiled once at startup and evaluated only on matching app metadata events;
-there is no extra background monitor or general window rule engine.
-
-### Session initialization
-
-Create `$XDG_CONFIG_HOME/viwm/init` (default `~/.config/viwm/init`):
-
-```sh
-#!/bin/sh
-
-dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
-
-# Start optional services only if not already running:
-# pipewire &
-# swayidle -w &
-```
-
-```sh
-chmod +x ~/.config/viwm/init
-```
-
-The executable runs asynchronously once per desktop session. Set compositor
-and application environment variables before launching viwm, not in init.
-Use `--ime` for Fcitx 5 rather than starting it in init.
+Hotplug is event-driven. Workspaces on a disconnected output migrate to a
+surviving output; reconnecting creates a new output workspace. Lock state is
+preserved. Multi-monitor support is experimental; mirroring, fractional scaling,
+multiple GPUs and XWayland are outside the current scope.
 
 ---
 
