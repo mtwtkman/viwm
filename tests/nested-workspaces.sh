@@ -178,5 +178,49 @@ xdotool key Super_L+9 q
 wait_for key_received twelve q
 wait_for geometry twelve "$bw" "$h"
 click_key "$((half + 30))" 80 r twelve
+
+# Tabbed view is workspace-local. Preserve the two underlying split sizes
+# and the selected tab through switching workspaces and fullscreen.
+new_client tabtwo
+wait_for split_tile twelve
+wait_for split_tile tabtwo
+latest_geometry() {
+    sed -nE 's/.*xdg_toplevel[^]]*\] configure: width: ([0-9]+); height: ([0-9]+)$/\1 \2/p' "$d/$1.log" | tail -n1
+}
+twelve_split=$(latest_geometry twelve)
+tabtwo_split=$(latest_geometry tabtwo)
+xdotool key Super_L+t
+wait_for geometry tabtwo "$bw" "$h"
+click_key "$((half + 30))" 80 s tabtwo
+xdotool key Super_L+Escape g t i u
+wait_for key_received twelve u
+wait_for geometry twelve "$bw" "$h"
+! key_received tabtwo u
+click_key "$((width - 30))" 80 v twelve
+xdotool key Super_L+Escape g Shift_L+t i w
+wait_for key_received tabtwo w
+wait_for geometry tabtwo "$bw" "$h"
+! key_received twelve w
+
+xdotool key Super_L+1 x
+wait_for key_received a x
+xdotool key Super_L+9 y
+wait_for key_received tabtwo y
+wait_for geometry tabtwo "$bw" "$h"
+xdotool key Super_L+f
+wait_for geometry tabtwo "$bw" "$host_height"
+xdotool key Super_L+f
+wait_for geometry tabtwo "$bw" "$h"
+xdotool key Super_L+t
+restored_splits() {
+    [[ $(latest_geometry twelve) == "$twelve_split" &&
+       $(latest_geometry tabtwo) == "$tabtwo_split" ]]
+}
+wait_for restored_splits
+xdotool key Super_L+Escape g t i z
+wait_for key_received tabtwo z
+! key_received twelve z
+wait_for geometry a "$half" "$h"
+printf 'Workspace-local tabbed view cycles only its windows, preserves the split ratios, and restores fullscreen and workspace focus.\n'
 printf 'Global workspace numbers select existing visible/hidden workspaces on the owning monitor, create explicit IDs and preserve both monitors and client focus.\n'
 INNER

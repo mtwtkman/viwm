@@ -226,13 +226,13 @@ xdotool mousemove --window "$window" 30 12 click 1 key i o
 wait_for grep -Fq "utf8: 'o'" "$test_dir/wev2.log"
 xdotool key Super_L+Escape t
 wait_for python3 "$pixel_helper" "$window" 314533 no-title
-xdotool key g Shift_L+t
+xdotool key Shift_L+Tab
 wait_for python3 "$pixel_helper" "$window" toolbar-hidden
 xdotool key f i
 wait_for has_size "$test_dir/wev.log" "$first_size"
 wait_for has_size "$test_dir/wev2.log" "$second_size"
 wait_for python3 "$pixel_helper" "$window" 202b43 title
-xdotool key Super_L+Escape g t Shift_L+t i
+xdotool key Super_L+Escape Tab Shift_L+t i
 if seen "utf8: 'o'"; then
     printf 'Fullscreen input went to a hidden window.\n' >&2
     exit 1
@@ -361,13 +361,13 @@ WAYLAND_DISPLAY=$(cat "$test_dir/socket-name") stdbuf -oL wev >"$test_dir/wev3.l
 third_pid=$!
 wait_for has_size "$test_dir/wev3.log" "$width $height"
 
-xdotool key Super_L+Escape g Shift_L+t i q
+xdotool key Super_L+Escape Shift_L+Tab i q
 wait_for grep -Fq "utf8: 'q'" "$test_dir/wev2.log"
 wait_for has_size "$test_dir/wev.log" "$first_size"
 wait_for has_size "$test_dir/wev2.log" "$second_size"
 
 # A populated page cannot be closed by the empty-page shortcut.
-xdotool key Super_L+Escape g t Shift_L+t i r
+xdotool key Super_L+Escape Tab Shift_L+t i r
 wait_for grep -Fq "utf8: 'r'" "$test_dir/wev3.log"
 xdotool key Super_L+Escape t Shift_L+t i u
 wait_for grep -Fq "utf8: 'u'" "$test_dir/wev3.log"

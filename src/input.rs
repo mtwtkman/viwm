@@ -53,6 +53,10 @@ enum KeyboardAction {
     CycleTab {
         backwards: bool,
     },
+    CycleWorkspace {
+        backwards: bool,
+    },
+    ToggleTabbed,
     MoveToTab {
         backwards: bool,
     },
@@ -298,7 +302,7 @@ fn modal_action(
         return Some(if ctrl {
             KeyboardAction::MoveToTab { backwards: shift }
         } else {
-            KeyboardAction::CycleTab { backwards: shift }
+            KeyboardAction::CycleWorkspace { backwards: shift }
         });
     }
     let action = if !logo && !ctrl && !alt {
@@ -654,6 +658,8 @@ impl ViWm {
             KeyboardAction::SelectWorkspace(number) => self.select_workspace_number(number, time),
             KeyboardAction::MoveToWorkspace(number) => self.move_focused_to_workspace(number, time),
             KeyboardAction::CycleTab { backwards } => self.cycle_tab(backwards, time),
+            KeyboardAction::CycleWorkspace { backwards } => self.cycle_workspace(backwards, time),
+            KeyboardAction::ToggleTabbed => self.toggle_tabbed(time),
             KeyboardAction::MoveToTab { backwards } => self.move_focused_to_tab(backwards, time),
             KeyboardAction::CloseEmptyTab => self.close_empty_tab(time),
             KeyboardAction::CloseFocusedWindow => {
@@ -1437,7 +1443,7 @@ mod tests {
         for backwards in [false, true] {
             assert_eq!(
                 key(InputMode::Normal, false, backwards),
-                Some(KeyboardAction::CycleTab { backwards })
+                Some(KeyboardAction::CycleWorkspace { backwards })
             );
             assert_eq!(
                 key(InputMode::Normal, true, backwards),

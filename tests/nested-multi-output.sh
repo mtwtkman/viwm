@@ -184,7 +184,7 @@ wait_for grep -Fq "utf8: 'c'" "$left"
 wait_for python3 "$2/toolbar-pixels.py" "$host" workspace 8 24 467a58 f4f0d0
 wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 8))" 24 243148 fae29c
 wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 32))" 24 243148 fae29c
-xdotool key Super_L+w l Super_L+Escape g t i d
+xdotool key Super_L+w l Super_L+Escape Tab i d
 wait_for grep -Fq "utf8: 'd'" "$rightlog"
 wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 8))" 24 467a58 f4f0d0
 wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 32))" 24 243148 fae29c

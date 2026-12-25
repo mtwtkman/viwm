@@ -84,7 +84,7 @@ sleep 1.5
 # Leaving the application's tab restarts idle detection.
 xdotool key Super_L+Escape t
 wait_for idles 2
-xdotool key g Shift_L+t i
+xdotool key Shift_L+Tab i
 wait_for resumes 2
 sleep 1.5
 [[ $(count idle) -eq 2 ]]

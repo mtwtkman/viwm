@@ -199,6 +199,8 @@ pub(crate) struct TabPage {
     pub next_split: Option<Axis>,
     pub fullscreen: Option<WlSurface>,
     pub focus: Option<WlSurface>,
+    /// A workspace-local tabbed view retains the underlying tiled split tree.
+    pub tabbed: bool,
 }
 
 impl TabPage {
@@ -212,6 +214,7 @@ impl TabPage {
             next_split: None,
             fullscreen: None,
             focus: None,
+            tabbed: false,
         }
     }
 }
@@ -465,11 +468,15 @@ mod tests {
         left.tabs.push(TabPage::new(3));
         left.active_tab = 1;
         left.tab_mut().next_split = Some(Axis::Y);
+        left.tab_mut().tabbed = true;
         left.focused_title = "left title".into();
         assert_eq!(left.tab().next_split, Some(Axis::Y));
         assert_eq!(right.tabs.len(), 1);
         assert_eq!(right.active_tab, 0);
         assert!(right.tab().next_split.is_none());
+        assert!(left.tab().tabbed);
+        assert!(!left.tabs[0].tabbed);
+        assert!(!right.tab().tabbed);
         assert!(right.focused_title.is_empty());
     }
 }
