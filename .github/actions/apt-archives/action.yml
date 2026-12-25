@@ -23,7 +23,7 @@ runs:
           packages+=(libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool wev foot
             fuzzel wofi shared-mime-info kanshi wlr-randr swayidle swaylock wayland-protocols
             python3-gi gir1.2-gtk-4.0 fontconfig fonts-dejavu-core fonts-noto-color-emoji pulseaudio pulseaudio-utils
-            fcitx5 fcitx5-mozc dbus-x11 wayland-utils)
+            fcitx5 fcitx5-mozc dbus-x11 wayland-utils wl-clipboard)
         elif [[ "$PROFILE" != dev ]]; then
           echo "Unknown package profile: $PROFILE" >&2
           exit 1

@@ -219,6 +219,15 @@ pub(crate) struct SplitRatio {
 impl SplitRatio {
     const HALF: Self = Self { first: 1, total: 2 };
 
+    fn from_fraction(first: u128, total: u128) -> Self {
+        let (first, total) = reduce_fraction(first, total, u128::from(u32::MAX));
+        let total = (total as u32).max(2);
+        Self {
+            first: (first as u32).clamp(1, total - 1),
+            total,
+        }
+    }
+
     fn cut(self, length: i32) -> i32 {
         if length > 1 {
             ((i64::from(length) * i64::from(self.first) / i64::from(self.total)) as i32)
@@ -247,6 +256,20 @@ impl SplitRatio {
     }
 }
 
+// Reduce exact fractional weights first. Extremely deep, heavily resized
+// trees may exhaust the integer representation; bound those rare cases
+// without overflow or a zero-width fraction.
+fn reduce_fraction(n: u128, d: u128, limit: u128) -> (u128, u128) {
+    let (mut a, mut b) = (n, d);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    let n = n / a.max(1);
+    let d = d / a.max(1);
+    let scale = n.max(d).max(1).div_ceil(limit);
+    ((n / scale).max(1), (d / scale).max(1))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Axis {
     X,
@@ -254,14 +277,6 @@ pub(crate) enum Axis {
 }
 
 impl Axis {
-    fn for_bounds(bounds: TileRect) -> Self {
-        if bounds.size.w >= bounds.size.h {
-            Self::X
-        } else {
-            Self::Y
-        }
-    }
-
     fn split(&self, rect: TileRect, first_ratio: SplitRatio) -> (TileRect, TileRect) {
         let mut first = rect;
         let mut second = rect;
@@ -355,13 +370,126 @@ impl<T: Clone + PartialEq> Layout<T> {
         bounds: TileRect,
         axis: Option<Axis>,
     ) {
-        if focused.is_some_and(|target| self.split_leaf(target, &item, bounds, axis, false)) {
-            return;
-        }
-        if let Some(last) = self.last().cloned() {
-            self.split_leaf(&last, &item, bounds, axis, false);
+        let target = focused
+            .filter(|target| self.find(&|leaf| leaf == *target).is_some())
+            .or_else(|| self.last())
+            .cloned();
+        if let Some(target) = target {
+            let axis = axis.unwrap_or_else(|| self.leaf_axis(&target, bounds).unwrap_or(Axis::X));
+            let inserted = self.insert_parallel(&target, &item, axis);
+            debug_assert!(inserted);
         } else {
             *self = Self::Leaf(item);
+        }
+    }
+
+    fn leaf_axis(&self, target: &T, bounds: TileRect) -> Option<Axis> {
+        match self {
+            Self::Leaf(item) if item == target => Some(if bounds.size.w >= bounds.size.h {
+                Axis::X
+            } else {
+                Axis::Y
+            }),
+            Self::Split {
+                axis,
+                first_ratio,
+                first,
+                second,
+            } => {
+                let (a, b) = axis.split(bounds, *first_ratio);
+                first
+                    .leaf_axis(target, a)
+                    .or_else(|| second.leaf_axis(target, b))
+            }
+            _ => None,
+        }
+    }
+
+    // A perpendicular subtree is a single sibling in the parallel group,
+    // not a member to resize independently.
+    fn parallel_contains(&self, target: &T, axis: Axis) -> bool {
+        match self {
+            Self::Leaf(item) => item == target,
+            Self::Split {
+                axis: own,
+                first,
+                second,
+                ..
+            } if *own == axis => {
+                first.parallel_contains(target, axis) || second.parallel_contains(target, axis)
+            }
+            _ => false,
+        }
+    }
+
+    fn parallel_count(&self, axis: Axis) -> u64 {
+        match self {
+            Self::Empty => 0,
+            Self::Split {
+                axis: own,
+                first,
+                second,
+                ..
+            } if *own == axis => first.parallel_count(axis) + second.parallel_count(axis),
+            _ => 1,
+        }
+    }
+
+    // Like Sway, the new child gets the average weight of the current
+    // same-direction siblings; their existing proportions are preserved.
+    // Only the maximal contiguous same-axis group containing the target
+    // changes. Keep the compact binary tree and all perpendicular branches.
+    fn insert_parallel(&mut self, target: &T, item: &T, axis: Axis) -> bool {
+        if self.parallel_contains(target, axis) {
+            let count = self.parallel_count(axis);
+            self.add_parallel(target, item, axis, (1, count));
+            return true;
+        }
+        match self {
+            Self::Split { first, second, .. } => {
+                first.insert_parallel(target, item, axis)
+                    || second.insert_parallel(target, item, axis)
+            }
+            _ => false,
+        }
+    }
+
+    // Incoming weight is expressed relative to this subtree's old weight.
+    // The sibling off the insertion path keeps its weight, and the added
+    // weight is converted to the selected child's own units on descent.
+    fn add_parallel(&mut self, target: &T, item: &T, axis: Axis, weight: (u64, u64)) {
+        let (n, d) = (u128::from(weight.0), u128::from(weight.1));
+        match self {
+            Self::Leaf(current) => {
+                *self = Self::Split {
+                    axis,
+                    first_ratio: SplitRatio::from_fraction(d, d + n),
+                    first: Box::new(Self::Leaf(current.clone())),
+                    second: Box::new(Self::Leaf(item.clone())),
+                };
+            }
+            Self::Split {
+                first_ratio,
+                first,
+                second,
+                ..
+            } => {
+                let first_weight = u128::from(first_ratio.first);
+                let total = u128::from(first_ratio.total);
+                let in_first = first.parallel_contains(target, axis);
+                let child_weight = if in_first {
+                    first_weight
+                } else {
+                    total - first_weight
+                };
+                let added = if in_first { total * n } else { 0 };
+                *first_ratio = SplitRatio::from_fraction(first_weight * d + added, total * (d + n));
+                let (next_n, next_d) =
+                    reduce_fraction(n * total, d * child_weight, u128::from(u64::MAX));
+                let child = if in_first { first } else { second };
+                child.add_parallel(target, item, axis, (next_n as u64, next_d as u64));
+            }
+            Self::Empty => unreachable!("parallel insertion requires a target"),
         }
     }
 
@@ -413,7 +541,7 @@ impl<T: Clone + PartialEq> Layout<T> {
         if same_span {
             self.swap_leaves(item, target);
         } else {
-            self.remove(item);
+            self.remove_local(item);
             self.insert_at_edge(item.clone(), Some(target), bounds, direction);
         }
     }
@@ -459,7 +587,7 @@ impl<T: Clone + PartialEq> Layout<T> {
         if full_edge {
             return false;
         }
-        self.remove(item);
+        self.remove_local(item);
         let remainder = std::mem::replace(self, Self::Empty);
         let moved = Self::Leaf(item.clone());
         let (first, second) = if direction.before() {
@@ -486,7 +614,13 @@ impl<T: Clone + PartialEq> Layout<T> {
     ) -> bool {
         match self {
             Self::Leaf(current) if current == target => {
-                let axis = axis.unwrap_or_else(|| Axis::for_bounds(bounds));
+                let axis = axis.unwrap_or_else(|| {
+                    if bounds.size.w >= bounds.size.h {
+                        Axis::X
+                    } else {
+                        Axis::Y
+                    }
+                });
                 let (first, second) = if before {
                     (item.clone(), current.clone())
                 } else {
@@ -515,7 +649,34 @@ impl<T: Clone + PartialEq> Layout<T> {
     }
 
     pub(crate) fn remove(&mut self, item: &T) {
-        *self = std::mem::replace(self, Self::Empty).without(item);
+        *self = std::mem::replace(self, Self::Empty).without(item).0;
+    }
+
+    // Directional moves retain the established local collapse semantics:
+    // do not resize unrelated divider positions when reparenting a tile.
+    pub(crate) fn remove_local(&mut self, item: &T) {
+        *self = std::mem::replace(self, Self::Empty).without_local(item);
+    }
+
+    fn without_local(self, item: &T) -> Self {
+        match self {
+            Self::Leaf(leaf) if &leaf == item => Self::Empty,
+            Self::Split {
+                axis,
+                first_ratio,
+                first,
+                second,
+            } => match (first.without_local(item), second.without_local(item)) {
+                (Self::Empty, branch) | (branch, Self::Empty) => branch,
+                (a, b) => Self::Split {
+                    axis,
+                    first_ratio,
+                    first: Box::new(a),
+                    second: Box::new(b),
+                },
+            },
+            other => other,
+        }
     }
 
     /// Grow/shrink the focused tile using the nearest divider on this axis.
@@ -604,77 +765,57 @@ impl<T: Clone + PartialEq> Layout<T> {
         }
     }
 
-    fn without(self, item: &T) -> Self {
+    // The optional loss is the removed weight within this parallel group.
+    // Normalize surviving siblings, but never propagate through a
+    // perpendicular divider (its surviving child still occupies the slot).
+    fn without(self, item: &T) -> (Self, Option<(Axis, (u64, u64))>) {
         match self {
-            Self::Leaf(leaf) if &leaf == item => Self::Empty,
+            Self::Leaf(leaf) if &leaf == item => (Self::Empty, None),
             Self::Split {
                 axis,
-                first_ratio,
-                first,
-                second,
-            } => match (first.without(item), second.without(item)) {
-                (Self::Empty, branch) | (branch, Self::Empty) => branch,
-                (a, b) => Self::Split {
-                    axis,
-                    first_ratio,
-                    first: Box::new(a),
-                    second: Box::new(b),
-                },
-            },
-            other => other,
-        }
-    }
-
-    /// Resolve a single leaf's logical rectangle without allocating a list
-    /// or cloning every window. Traverse in the same order as placements.
-    pub(crate) fn tile_rect(&self, item: &T, bounds: TileRect) -> Option<TileRect> {
-        if bounds.size.w <= 0 || bounds.size.h <= 0 {
-            return None;
-        }
-        self.find_rect(item, bounds)
-    }
-
-    fn find_rect(&self, item: &T, bounds: TileRect) -> Option<TileRect> {
-        match self {
-            Self::Leaf(current) if current == item => Some(bounds),
-            Self::Split {
-                axis,
-                first_ratio,
+                mut first_ratio,
                 first,
                 second,
             } => {
-                let (a, b) = axis.split(bounds, *first_ratio);
-                first
-                    .find_rect(item, a)
-                    .or_else(|| second.find_rect(item, b))
+                let (a, lost_a) = first.without(item);
+                let (b, lost_b) = second.without(item);
+                let f = u128::from(first_ratio.first);
+                let t = u128::from(first_ratio.total);
+                if matches!(a, Self::Empty) {
+                    return (b, Some((axis, (f as u64, t as u64))));
+                }
+                if matches!(b, Self::Empty) {
+                    return (a, Some((axis, ((t - f) as u64, t as u64))));
+                }
+                let mut lost = None;
+                let loss = lost_a
+                    .filter(|(own, _)| *own == axis)
+                    .map(|(_, weight)| (true, weight))
+                    .or_else(|| {
+                        lost_b
+                            .filter(|(own, _)| *own == axis)
+                            .map(|(_, weight)| (false, weight))
+                    });
+                if let Some((in_first, (n, d))) = loss {
+                    let (n, d) = (u128::from(n), u128::from(d));
+                    let removed = (if in_first { f } else { t - f }) * n;
+                    let remaining_first = f * d - if in_first { removed } else { 0 };
+                    first_ratio = SplitRatio::from_fraction(remaining_first, t * d - removed);
+                    let (n, d) = reduce_fraction(removed, t * d, u128::from(u64::MAX));
+                    lost = Some((axis, (n as u64, d as u64)));
+                }
+                (
+                    Self::Split {
+                        axis,
+                        first_ratio,
+                        first: Box::new(a),
+                        second: Box::new(b),
+                    },
+                    lost,
+                )
             }
-            _ => None,
+            other => (other, None),
         }
-    }
-
-    /// Preview a fresh leaf inserted after the focus (or last leaf), as in
-    /// insert(), without cloning the tree or changing any existing split.
-    /// The actual insertion remains authoritative when the client maps.
-    pub(crate) fn insertion_rect(
-        &self,
-        focused: Option<&T>,
-        bounds: TileRect,
-        axis: Option<Axis>,
-    ) -> Option<TileRect> {
-        if bounds.size.w <= 0 || bounds.size.h <= 0 {
-            return None;
-        }
-        let target = focused
-            .and_then(|target| self.find_rect(target, bounds))
-            .or_else(|| self.last().and_then(|last| self.find_rect(last, bounds)));
-        Some(match target {
-            Some(rect) => {
-                axis.unwrap_or_else(|| Axis::for_bounds(rect))
-                    .split(rect, SplitRatio::HALF)
-                    .1
-            }
-            None => bounds,
-        })
     }
 
     pub(crate) fn placements(&self, bounds: TileRect) -> Vec<(T, TileRect)> {
@@ -709,110 +850,6 @@ mod tests {
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> TileRect {
         TileRect::new((x, y).into(), (w, h).into())
-    }
-
-    #[test]
-    fn direct_geometry_matches_placements_and_insertion_preview() {
-        let initial = rect(-120, 24, 1366, 744);
-        let mut layout = Layout::Empty;
-        for count in 0..=14 {
-            for bounds in [
-                initial,
-                rect(3840, -950, 511, 991),
-                rect(0, 0, 2, 1),
-                rect(-5, -7, 1, 1),
-                rect(0, 0, 0, 1),
-            ] {
-                let placed = layout.placements(bounds);
-                for item in 0..=count + 1 {
-                    assert_eq!(
-                        layout.tile_rect(&item, bounds),
-                        placed.iter().find(|(id, _)| *id == item).map(|(_, r)| *r)
-                    );
-                }
-                for focused in [None, Some(&0), Some(&count), Some(&999)] {
-                    for axis in [None, Some(Axis::X), Some(Axis::Y)] {
-                        let mut preview = layout.clone();
-                        preview.insert(9999, focused, bounds, axis);
-                        assert_eq!(
-                            layout.insertion_rect(focused, bounds, axis),
-                            preview
-                                .placements(bounds)
-                                .iter()
-                                .find(|(id, _)| *id == 9999)
-                                .map(|(_, r)| *r),
-                            "count={count}, focus={focused:?}, axis={axis:?}, bounds={bounds:?}"
-                        );
-                    }
-                }
-            }
-            layout.insert(
-                count,
-                (count > 0).then(|| &0),
-                initial,
-                Some(if count % 2 == 0 { Axis::X } else { Axis::Y }),
-            );
-            if count % 3 == 0 {
-                layout.equalize();
-                layout.resize_size(&0, Axis::X, false);
-            }
-        }
-    }
-
-    #[test]
-    #[ignore = "manual CPU microbenchmark; run with cargo test --release direct_geometry_benchmark -- --ignored --nocapture"]
-    fn direct_geometry_benchmark() {
-        use std::{hint::black_box, sync::Arc, time::Instant};
-        let bounds = rect(0, 24, 1366, 744);
-        let iterations = 200_000;
-        for count in [2, 4, 8, 16] {
-            let items: Vec<_> = (0..count).map(Arc::new).collect();
-            let next = Arc::new(999);
-            let mut layout = Layout::Empty;
-            for item in &items {
-                layout.insert(item.clone(), None, bounds, None);
-            }
-            layout.equalize();
-            for path in [
-                "focus-list",
-                "focus-direct",
-                "launch-clone",
-                "launch-direct",
-            ] {
-                let start = Instant::now();
-                for i in 0..iterations {
-                    let focused = black_box(&items[i % count]);
-                    let layout = black_box(&layout);
-                    let bounds = black_box(bounds);
-                    let result = match path {
-                        "focus-list" => layout
-                            .placements(bounds)
-                            .into_iter()
-                            .find(|(item, _)| item == focused)
-                            .map(|(_, r)| r),
-                        "focus-direct" => layout.tile_rect(focused, bounds),
-                        "launch-clone" => {
-                            let mut preview = layout.clone();
-                            preview.insert(next.clone(), Some(focused), bounds, Some(Axis::X));
-                            preview
-                                .placements(bounds)
-                                .into_iter()
-                                .find(|(item, _)| item == &next)
-                                .map(|(_, r)| r)
-                        }
-                        "launch-direct" => {
-                            layout.insertion_rect(Some(focused), bounds, Some(Axis::X))
-                        }
-                        _ => unreachable!(),
-                    };
-                    assert!(black_box(result).is_some());
-                }
-                println!(
-                    "{count} leaves {path}: {} ns/call",
-                    start.elapsed().as_nanos() / iterations as u128
-                );
-            }
-        }
     }
 
     #[test]
@@ -865,6 +902,85 @@ mod tests {
     }
 
     #[test]
+    fn same_direction_insert_and_remove_normalize_parallel_weights() {
+        for axis in [Axis::X, Axis::Y] {
+            let bounds = match axis {
+                Axis::X => rect(0, 0, 1920, 1000),
+                Axis::Y => rect(0, 0, 1000, 1920),
+            };
+            let mut layout = Layout::Leaf(1);
+            layout.insert(2, Some(&1), bounds, Some(axis));
+            layout.insert(3, Some(&2), bounds, Some(axis));
+            let lengths = |layout: &Layout<i32>| {
+                layout
+                    .placements(bounds)
+                    .iter()
+                    .map(|(_, tile)| match axis {
+                        Axis::X => tile.size.w,
+                        Axis::Y => tile.size.h,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(lengths(&layout), vec![640, 640, 640]);
+            layout.remove(&2);
+            assert_eq!(lengths(&layout), vec![960, 960]);
+        }
+    }
+
+    #[test]
+    fn new_parallel_sibling_preserves_manual_relative_weights() {
+        let bounds = rect(0, 0, 1500, 800);
+        let mut layout = Layout::Leaf(1);
+        layout.insert(2, Some(&1), bounds, Some(Axis::X));
+        assert!(layout.resize_size(&1, Axis::X, true));
+        assert!(layout.resize_size(&1, Axis::X, true));
+        // Existing 60/40 proportions become 40/26.67/33.33.
+        layout.insert(3, Some(&2), bounds, Some(Axis::X));
+        assert_eq!(
+            layout.placements(bounds),
+            vec![
+                (1, rect(0, 0, 600, 800)),
+                (2, rect(600, 0, 400, 800)),
+                (3, rect(1000, 0, 500, 800)),
+            ]
+        );
+        layout.remove(&3);
+        assert_eq!(
+            layout.placements(bounds),
+            vec![(1, rect(0, 0, 900, 800)), (2, rect(900, 0, 600, 800))]
+        );
+    }
+
+    #[test]
+    fn perpendicular_split_is_an_independent_parallel_group() {
+        let bounds = rect(0, 0, 1920, 900);
+        let mut layout = Layout::Leaf(1);
+        layout.insert(2, Some(&1), bounds, Some(Axis::X));
+        layout.insert(3, Some(&2), bounds, Some(Axis::Y));
+        layout.insert(4, Some(&3), bounds, Some(Axis::Y));
+        assert_eq!(
+            layout.placements(bounds),
+            vec![
+                (1, rect(0, 0, 960, 900)),
+                (2, rect(960, 0, 960, 300)),
+                (3, rect(960, 300, 960, 300)),
+                (4, rect(960, 600, 960, 300)),
+            ]
+        );
+        layout.insert(5, Some(&1), bounds, Some(Axis::X));
+        assert_eq!(
+            layout.placements(bounds),
+            vec![
+                (1, rect(0, 0, 640, 900)),
+                (5, rect(640, 0, 640, 900)),
+                (2, rect(1280, 0, 640, 300)),
+                (3, rect(1280, 300, 640, 300)),
+                (4, rect(1280, 600, 640, 300)),
+            ]
+        );
+    }
+
+    #[test]
     fn size_resize_uses_the_nearest_divider_and_preserves_ratios_on_reflow() {
         let mut layout = Layout::Empty;
         let bounds = rect(0, 0, 200, 80);
@@ -875,17 +991,17 @@ mod tests {
         assert_eq!(
             layout.placements(bounds),
             vec![
-                (1, rect(0, 0, 45, 80)),
-                (3, rect(45, 0, 55, 80)),
-                (2, rect(100, 0, 100, 80))
+                (1, rect(0, 0, 59, 80)),
+                (3, rect(59, 0, 74, 80)),
+                (2, rect(133, 0, 67, 80))
             ]
         );
         assert_eq!(
             layout.placements(rect(0, 0, 400, 80)),
             vec![
-                (1, rect(0, 0, 90, 80)),
-                (3, rect(90, 0, 110, 80)),
-                (2, rect(200, 0, 200, 80))
+                (1, rect(0, 0, 119, 80)),
+                (3, rect(119, 0, 147, 80)),
+                (2, rect(266, 0, 134, 80))
             ]
         );
         assert!(!layout.resize_size(&3, Axis::Y, true));
@@ -932,9 +1048,9 @@ mod tests {
                 (4, rect(600, 600, 600, 300)),
             ]
         );
-        // Closing a sibling reflows locally; equality is not automatic.
+        // Closing a sibling normalizes the surviving parallel weights.
         layout.remove(&4);
-        assert_eq!(layout.placements(bounds)[2], (3, rect(600, 300, 600, 600)));
+        assert_eq!(layout.placements(bounds)[2], (3, rect(600, 450, 600, 450)));
     }
 
     #[test]
@@ -1110,7 +1226,7 @@ mod tests {
         let origin = before.iter().find(|(id, _)| *id == 3).unwrap().1;
         assert_eq!(neighbor(&before, Some(&3), Down), None);
         let mut expected_remainder = layout.clone();
-        expected_remainder.remove(&3);
+        expected_remainder.remove_local(&3);
         let mut expected = expected_remainder.placements(rect(100, -50, 1000, 400));
         expected.push((3, rect(100, 350, 1000, 400)));
         assert!(layout.move_to_outer_edge(&3, bounds, origin, Down));
@@ -1239,7 +1355,7 @@ mod tests {
             let moved = source.placements(b);
             let edge_tile = moved.iter().find(|(id, _)| *id == 2).unwrap().1;
             assert_eq!(neighbor(&moved, Some(&2), direction), None);
-            source.remove(&2);
+            source.remove_local(&2);
             let surviving = source.placements(b);
             assert_eq!(surviving.iter().find(|(id, _)| *id == 1).unwrap().1, long);
             let remaining = surviving.iter().find(|(id, _)| *id == 3).unwrap().1;
@@ -1257,7 +1373,7 @@ mod tests {
             );
             let back = entry_neighbor(&surviving, moved_rect, direction.opposite()).copied();
             assert_eq!(back, Some(1));
-            other.remove(&2);
+            other.remove_local(&2);
             source.insert_at_edge(2, back.as_ref(), b, direction);
             let returned = source.placements(b);
             let tile = returned.iter().find(|(id, _)| *id == 2).unwrap().1;

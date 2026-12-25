@@ -121,7 +121,7 @@ wait_for geometry c "$right" "$bottom"
 wait_for badge_restored "$normal_badge"
 
 # Changing the layout while B is minimized triggers ordinary focused split
-# placement: new window D splits C, then restoring B splits focused A.
+# placement: new window D splits C, then restoring B joins A's parallel row.
 xdotool key Super_L+m
 wait_for geometry c "$right" "$h"
 new_client d
@@ -129,10 +129,11 @@ wait_for geometry c "$right" "$top"
 wait_for geometry d "$right" "$bottom"
 xdotool key Super_L+h Super_L+Escape v i Super_L+m 4
 wait_for key_received b 4
-wait_for geometry a "$((width/4-1))" "$h"
-wait_for geometry b "$((width/2-width/4-1))" "$h"
-wait_for geometry c "$right" "$top"
-wait_for geometry d "$right" "$bottom"
+group=$((width*2/3))
+wait_for geometry a "$((group/2-1))" "$h"
+wait_for geometry b "$((group-group/2-1))" "$h"
+wait_for geometry c "$((width-group))" "$top"
+wait_for geometry d "$((width-group))" "$bottom"
 wait_for badge_restored "$normal_badge"
 
 # A floating window cannot be minimized, but with a tile minimized, a

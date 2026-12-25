@@ -216,7 +216,19 @@ int main(void) {
 
         command = getchar();
         while (command == 't' || command == 'v' || command == 'a' ||
-               command == 'p' || command == 'c' || command == 'x') {
+               command == 'p' || command == 'c' || command == 'x' || command == 'g') {
+            if (command == 'g') {
+                if (wl_display_roundtrip(display) < 0 || width < 1 || height < 1)
+                    return 18;
+                xdg_surface_set_window_geometry(xdg, 0, 0, width, height);
+                wl_surface_commit(surface);
+                if (wl_display_roundtrip(display) < 0)
+                    return 19;
+                printf("geometry %d %d\n", width, height);
+                fflush(stdout);
+                command = getchar();
+                continue;
+            }
             if (command == 'p' || command == 'c' || command == 'x') {
                 if (command == 'c' && (!dialog.top && !show_dialog(display, top, &dialog)))
                     return 15;

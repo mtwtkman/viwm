@@ -115,19 +115,15 @@ fn visible_widgets(
     widgets
 }
 
-fn detail_display_changed(value: Option<HoverDetail>, previous: Option<HoverDetail>) -> bool {
-    match (value, previous) {
-        (Some(HoverDetail::Memory(a, _)), Some(HoverDetail::Memory(b, _))) => a != b,
-        (Some(HoverDetail::Load(a, _)), Some(HoverDetail::Load(b, _))) => a != b,
-        (a, b) => a != b,
-    }
-}
-
 fn widget_display_changed(value: Widgets, previous: Widgets) -> bool {
     value
         .into_iter()
         .zip(previous)
-        .any(|(value, previous)| detail_display_changed(value, previous))
+        .any(|(value, previous)| match (value, previous) {
+            (Some(HoverDetail::Memory(a, _)), Some(HoverDetail::Memory(b, _))) => a != b,
+            (Some(HoverDetail::Load(a, _)), Some(HoverDetail::Load(b, _))) => a != b,
+            (a, b) => a != b,
+        })
 }
 
 fn load_label(load: u32) -> String {
@@ -368,21 +364,6 @@ struct Status {
     slots: [i32; WIDGET_COUNT],
 }
 
-#[derive(Clone, Copy)]
-enum Label<'a> {
-    Title(&'a str),
-    Command(&'a str),
-    Error(&'a str),
-}
-
-#[derive(Clone, Copy, Default)]
-struct Repaint {
-    full: bool,
-    label: bool,
-    clock: bool,
-    widgets: bool,
-}
-
 impl Status {
     fn label_start(self) -> i32 {
         PAD.saturating_add(self.workspace_width)
@@ -475,7 +456,6 @@ impl Status {
         }
     }
 
-    #[cfg(test)]
     fn paint(self, pixels: &mut [u8], badges: &[WorkspaceIndicator], title: &str, color: &[u8; 4]) {
         self.paint_background(pixels, badges);
         self.paint_text_color(
@@ -495,33 +475,8 @@ impl Status {
         ((self.width - text_width) / 2).clamp(left, (right - text_width).max(left)) as usize
     }
 
-    #[cfg(test)]
     fn paint_title(self, pixels: &mut [u8], badges: &[WorkspaceIndicator], title: &str) {
         self.paint_background(pixels, badges);
-        self.paint_label(pixels, Label::Title(title));
-    }
-
-    fn paint_label(self, pixels: &mut [u8], label: Label<'_>) {
-        let title = match label {
-            Label::Title(title) => title,
-            Label::Command(command) => {
-                self.paint_text(
-                    pixels,
-                    self.label_start() as usize,
-                    &self.label(&format!(":{command}")),
-                );
-                return;
-            }
-            Label::Error(error) => {
-                self.paint_text_color(
-                    pixels,
-                    self.label_start() as usize,
-                    &self.label(error),
-                    &ERROR_TEXT,
-                );
-                return;
-            }
-        };
         let label = if let Some((selected, total)) = self.tab_position {
             if title.is_empty() {
                 format!("[{selected}/{total}]")
@@ -533,71 +488,6 @@ impl Status {
         };
         let label = self.label(&label);
         self.paint_text_color(pixels, self.title_start(&label), &label, &self.foreground());
-    }
-
-    // The status layout is unchanged during a title, command text, clock
-    // or same-width widget update. Preserve unaffected pixels and report
-    // only the modified strips to the existing render-buffer damage tracker.
-    fn clear_strip(
-        self,
-        pixels: &mut [u8],
-        start: i32,
-        end: i32,
-    ) -> Rectangle<i32, smithay::utils::Buffer> {
-        let bg = self.background();
-        for row in pixels.chunks_exact_mut(self.width as usize * 4) {
-            for pixel in row[start as usize * 4..end as usize * 4].chunks_exact_mut(4) {
-                pixel.copy_from_slice(&bg);
-            }
-        }
-        Rectangle::new((start, 0).into(), (end - start, self.style.height).into())
-    }
-
-    fn repaint(
-        self,
-        pixels: &mut [u8],
-        badges: &[WorkspaceIndicator],
-        label: Label<'_>,
-        clock: &str,
-        widgets: Widgets,
-        previous: Widgets,
-        repaint: Repaint,
-    ) -> Vec<Rectangle<i32, smithay::utils::Buffer>> {
-        if repaint.full {
-            self.paint_background(pixels, badges);
-            self.paint_label(pixels, label);
-            if self.right_rail() != 0 {
-                self.paint_right_rail(pixels, clock, widgets);
-            }
-            return vec![Rectangle::from_size((self.width, self.style.height).into())];
-        }
-        let mut damage = Vec::new();
-        if repaint.label {
-            let end = self.width - self.right_rail();
-            let start = self.label_start().min(end);
-            if start < end {
-                damage.push(self.clear_strip(pixels, start, end));
-                self.paint_label(pixels, label);
-            }
-        }
-        if self.right_rail() != 0 {
-            if repaint.widgets {
-                let mut start = self.width - self.right_rail();
-                for ((detail, old), width) in widgets.into_iter().zip(previous).zip(self.slots) {
-                    if let Some(detail) = detail {
-                        if detail_display_changed(Some(detail), old) {
-                            damage.push(self.clear_strip(pixels, start, start + width));
-                            self.paint_widget(pixels, start, detail);
-                        }
-                    }
-                    start += width;
-                }
-            }
-            if repaint.clock {
-                damage.push(self.paint_clock(pixels, clock));
-            }
-        }
-        damage
     }
 
     fn paint_workspace(self, pixels: &mut [u8], badge: WorkspaceIndicator, start: i32, width: i32) {
@@ -643,23 +533,19 @@ impl Status {
         let mut next = start;
         for (detail, width) in widgets.into_iter().zip(self.slots) {
             if let Some(detail) = detail {
-                self.paint_widget(pixels, next, detail);
+                let foreground = detail.foreground(self.style, self.foreground());
+                self.paint_icon(pixels, next as usize, detail.icon(), foreground);
+                if detail.value_len() != 0 {
+                    self.paint_text(
+                        pixels,
+                        (next + self.style.icon_size() + GAP) as usize,
+                        &detail.value(),
+                    );
+                }
                 next += width;
             }
         }
         Rectangle::new((start, 0).into(), (strip, self.style.height).into())
-    }
-
-    fn paint_widget(self, pixels: &mut [u8], start: i32, detail: HoverDetail) {
-        let foreground = detail.foreground(self.style, self.foreground());
-        self.paint_icon(pixels, start as usize, detail.icon(), foreground);
-        if detail.value_len() != 0 {
-            self.paint_text(
-                pixels,
-                (start + self.style.icon_size() + GAP) as usize,
-                &detail.value(),
-            );
-        }
     }
 
     fn paint_clock(self, pixels: &mut [u8], clock: &str) -> Rectangle<i32, smithay::utils::Buffer> {
@@ -933,41 +819,47 @@ impl Toolbar {
                 Some(vec![area]),
             )
         });
-        let repaint = Repaint {
-            full: badges_changed || Some(status) != self.status,
-            label: self.command.as_deref() != command
-                || self.command_error != command_error
-                || (command.is_none()
-                    && command_error.is_none()
-                    && self.title != workspace.focused_title),
-            clock: clock_changed,
-            widgets: widgets_changed,
-        };
-        if repaint.full || repaint.label || repaint.clock || repaint.widgets {
+        let full_repaint = badges_changed
+            || Some(status) != self.status
+            || self.title != workspace.focused_title
+            || self.command.as_deref() != command
+            || self.command_error != command_error;
+        if full_repaint || clock_changed || widgets_changed {
             let mut context = buffer.render();
             if self.status.is_some_and(|old| old.width != width) {
                 context.resize(area.size);
                 context.update_opaque_regions(Some(vec![area]));
             }
-            let label = if let Some(command) = command {
-                Label::Command(command)
-            } else if let Some(error) = command_error {
-                Label::Error(error)
-            } else {
-                Label::Title(&workspace.focused_title)
-            };
-            let clock = self.clock.as_ref().map_or("", |(_, clock)| clock.as_str());
             context
                 .draw::<_, std::convert::Infallible>(|pixels| {
-                    Ok(status.repaint(
-                        pixels,
-                        &self.workspaces,
-                        label,
-                        clock,
-                        widgets,
-                        self.widgets,
-                        repaint,
-                    ))
+                    if full_repaint {
+                        if let Some(command) = command {
+                            status.paint(
+                                pixels,
+                                &self.workspaces,
+                                &format!(":{command}"),
+                                &status.foreground(),
+                            );
+                        } else if let Some(error) = command_error {
+                            status.paint(pixels, &self.workspaces, error, &ERROR_TEXT);
+                        } else {
+                            status.paint_title(pixels, &self.workspaces, &workspace.focused_title);
+                        }
+                    }
+                    let clock_damage = (status.right_rail() != 0).then(|| {
+                        let clock = self.clock.as_ref().map_or("", |(_, clock)| clock.as_str());
+                        if full_repaint || widgets_changed {
+                            status.paint_right_rail(pixels, clock, widgets)
+                        } else {
+                            // A minute tick need not repaint any other icon.
+                            status.paint_clock(pixels, clock)
+                        }
+                    });
+                    Ok(if full_repaint {
+                        vec![area]
+                    } else {
+                        clock_damage.into_iter().collect()
+                    })
                 })
                 .unwrap();
             self.status = Some(status);
@@ -1242,299 +1134,6 @@ mod tests {
         assert_eq!(badges[0].width(wide_font), 52);
         assert_eq!(height(24), 0);
         assert_eq!(height(25), 24);
-    }
-
-    #[test]
-    fn partial_repaints_match_full_raster_and_preserve_unaffected_strips() {
-        let badges = [
-            WorkspaceIndicator {
-                number: 1,
-                active: true,
-                minimized: false,
-            },
-            WorkspaceIndicator {
-                number: 2,
-                active: false,
-                minimized: true,
-            },
-        ];
-        let mut widgets = [
-            Some(HoverDetail::Memory(25, None)),
-            Some(HoverDetail::Load(123, None)),
-            Some(HoverDetail::Temperature(45)),
-            Some(HoverDetail::Volume(Volume::from_pulse(32768, false, false))),
-            Some(HoverDetail::Bluetooth(Bluetooth::Unblocked)),
-            Some(HoverDetail::Network(Network::Wifi)),
-            Some(battery("80", "Charging")),
-        ];
-        let full = Repaint {
-            full: true,
-            ..Repaint::default()
-        };
-        for width in [1920, 900] {
-            for mode in [
-                ToolbarMode::Insert,
-                ToolbarMode::Normal,
-                ToolbarMode::Command,
-            ] {
-                let status = Status {
-                    mode,
-                    workspace_width: badges.iter().map(|badge| badge.width(DEFAULT)).sum(),
-                    tab_position: Some((1, 2)),
-                    ..make_status(width, DEFAULT, widgets)
-                };
-                let first = if mode == ToolbarMode::Command {
-                    Label::Command("sp")
-                } else {
-                    Label::Title("Initial long title 日本語")
-                };
-                let mut actual = vec![0; (width * DEFAULT.height * 4) as usize];
-                status.repaint(&mut actual, &badges, first, CLOCK, widgets, widgets, full);
-                for label in [
-                    Label::Title("New title"),
-                    Label::Title(""),
-                    Label::Command("q"),
-                    Label::Error("Unknown command"),
-                ] {
-                    let before = actual.clone();
-                    let damage = status.repaint(
-                        &mut actual,
-                        &badges,
-                        label,
-                        CLOCK,
-                        widgets,
-                        widgets,
-                        Repaint {
-                            label: true,
-                            ..Repaint::default()
-                        },
-                    );
-                    let start = status.label_start();
-                    let end = width - status.right_rail();
-                    assert_eq!(
-                        damage,
-                        vec![Rectangle::new(
-                            (start, 0).into(),
-                            (end - start, DEFAULT.height).into()
-                        )]
-                    );
-                    if before != actual {
-                        changed_only_in(&before, &actual, width, start, end);
-                    }
-                    let mut expected = vec![0; actual.len()];
-                    status.repaint(&mut expected, &badges, label, CLOCK, widgets, widgets, full);
-                    assert_eq!(actual, expected);
-                }
-                let label = Label::Error("Unknown command");
-                let old = widgets;
-                widgets[0] = Some(HoverDetail::Memory(26, None));
-                widgets[3] = Some(HoverDetail::Volume(Volume::from_pulse(32768, true, true)));
-                widgets[6] = Some(battery("81", "Charging"));
-                let before = actual.clone();
-                let damage = status.repaint(
-                    &mut actual,
-                    &badges,
-                    label,
-                    "2026-12-22 00:00",
-                    widgets,
-                    old,
-                    Repaint {
-                        widgets: true,
-                        clock: true,
-                        ..Repaint::default()
-                    },
-                );
-                let rail_start = width - status.right_rail();
-                let mut expected_damage = vec![];
-                let mut start = rail_start;
-                for (index, slot) in status.slots.into_iter().enumerate() {
-                    if detail_display_changed(widgets[index], old[index]) {
-                        expected_damage.push(Rectangle::new(
-                            (start, 0).into(),
-                            (slot, DEFAULT.height).into(),
-                        ));
-                    }
-                    start += slot;
-                }
-                expected_damage.push(Rectangle::new(
-                    (width - DEFAULT.clock_width(), 0).into(),
-                    (DEFAULT.clock_width(), DEFAULT.height).into(),
-                ));
-                assert_eq!(damage, expected_damage);
-                let mut expected = vec![0; actual.len()];
-                status.repaint(
-                    &mut expected,
-                    &badges,
-                    label,
-                    "2026-12-22 00:00",
-                    widgets,
-                    old,
-                    full,
-                );
-                assert_eq!(actual, expected);
-                for y in 0..DEFAULT.height {
-                    for x in 0..width {
-                        if !damage
-                            .iter()
-                            .any(|rect| (rect.loc.x..rect.loc.x + rect.size.w).contains(&x))
-                        {
-                            let offset = ((width * y + x) * 4) as usize;
-                            assert_eq!(actual[offset..offset + 4], before[offset..offset + 4]);
-                        }
-                    }
-                }
-                widgets = old;
-            }
-        }
-    }
-
-    #[test]
-    fn label_update_with_no_remaining_room_has_no_damage() {
-        let badge = WorkspaceIndicator {
-            number: 1,
-            active: true,
-            minimized: false,
-        };
-        let status = Status {
-            workspace_width: badge.width(DEFAULT),
-            ..make_status(16, DEFAULT, [None; WIDGET_COUNT])
-        };
-        let mut pixels = vec![0; (status.width * DEFAULT.height * 4) as usize];
-        status.repaint(
-            &mut pixels,
-            &[badge],
-            Label::Title("old"),
-            "",
-            [None; WIDGET_COUNT],
-            [None; WIDGET_COUNT],
-            Repaint {
-                full: true,
-                ..Repaint::default()
-            },
-        );
-        let before = pixels.clone();
-        assert!(status
-            .repaint(
-                &mut pixels,
-                &[badge],
-                Label::Title("new"),
-                "",
-                [None; WIDGET_COUNT],
-                [None; WIDGET_COUNT],
-                Repaint {
-                    label: true,
-                    ..Repaint::default()
-                }
-            )
-            .is_empty());
-        assert_eq!(pixels, before);
-    }
-
-    #[test]
-    #[ignore = "manual CPU microbenchmark; run with cargo test --release toolbar_repaint_benchmark -- --ignored --nocapture"]
-    fn toolbar_repaint_benchmark() {
-        use std::hint::black_box;
-        let widgets = [
-            Some(HoverDetail::Memory(25, None)),
-            Some(HoverDetail::Load(123, None)),
-            Some(HoverDetail::Temperature(45)),
-            Some(HoverDetail::Volume(Volume::from_pulse(32768, false, false))),
-            Some(HoverDetail::Bluetooth(Bluetooth::Unblocked)),
-            Some(HoverDetail::Network(Network::Wifi)),
-            Some(battery("80", "Charging")),
-        ];
-        let badges = [WorkspaceIndicator {
-            number: 1,
-            active: true,
-            minimized: false,
-        }];
-        let status = Status {
-            workspace_width: badges[0].width(DEFAULT),
-            ..make_status(1366, DEFAULT, widgets)
-        };
-        let full = Repaint {
-            full: true,
-            ..Repaint::default()
-        };
-        let mut altered = widgets;
-        altered[0] = Some(HoverDetail::Memory(26, None));
-        let iterations = 5000;
-        for (name, flags, change_widget) in [
-            ("full-title", full, false),
-            (
-                "partial-title",
-                Repaint {
-                    label: true,
-                    ..Repaint::default()
-                },
-                false,
-            ),
-            ("full-rail", full, true),
-            (
-                "partial-widget",
-                Repaint {
-                    widgets: true,
-                    ..Repaint::default()
-                },
-                true,
-            ),
-        ] {
-            let mut pixels = vec![0; (status.width * DEFAULT.height * 4) as usize];
-            status.repaint(
-                &mut pixels,
-                &badges,
-                Label::Title("First window"),
-                CLOCK,
-                widgets,
-                widgets,
-                full,
-            );
-            let start = Instant::now();
-            let mut touched = 0;
-            for index in 0..iterations {
-                let (value, old) = if change_widget && index % 2 == 0 {
-                    (altered, widgets)
-                } else if change_widget {
-                    (widgets, altered)
-                } else {
-                    (widgets, widgets)
-                };
-                let title = if !change_widget && index % 2 == 0 {
-                    "Second window"
-                } else {
-                    "First window"
-                };
-                // The pre-optimization widget-only path repainted the
-                // whole rail, not the whole toolbar.
-                let damage = if name == "full-rail" {
-                    black_box(vec![status.paint_right_rail(
-                        black_box(&mut pixels),
-                        CLOCK,
-                        value,
-                    )])
-                } else {
-                    black_box(status.repaint(
-                        black_box(&mut pixels),
-                        &badges,
-                        Label::Title(title),
-                        CLOCK,
-                        value,
-                        old,
-                        flags,
-                    ))
-                };
-                touched += damage
-                    .iter()
-                    .map(|rect| rect.size.w * rect.size.h)
-                    .sum::<i32>() as u64;
-            }
-            println!(
-                "{name}: {} ns/update, {} damaged pixels/update",
-                start.elapsed().as_nanos() / iterations,
-                touched / iterations as u64
-            );
-            black_box(pixels);
-        }
     }
 
     #[test]

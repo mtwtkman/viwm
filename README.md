@@ -91,7 +91,8 @@ Create an executable `~/.config/viwm/init` (under the same XDG config directory)
 #!/bin/sh
 dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
 
-# Optional services; start only those not already running.
+# Optional services. On systemd systems with PipeWire user units, do not
+# start a second PipeWire instance here.
 # pipewire &
 # swayidle -w before-sleep 'swaylock -f' &
 # kanshi &
@@ -123,6 +124,8 @@ indicates the current mode.
 | `Shift+hjkl` | Move windows (Normal) |
 | `+` / `-`, `>` / `<` | Resize height or width (Normal) |
 | `Super+=` | Equalize splits |
+| `Super+q` | Close the focused window |
+| `Super+x` / `Super+v` | Open the launcher for a top/bottom or side-by-side split |
 | `s` / `v` | Select the next top/bottom or side-by-side split (Normal) |
 | `Super+1..9`, `Super+0` | Select workspace 1–10 globally |
 | `Super+Shift+1..9`, `Super+Shift+0` | Move the focused window to workspace 1–10 without following |
@@ -169,6 +172,9 @@ The former Super+w prefix remains compatible.
   splitting an app affects the selected tab; `:tab` creates a new tab,
   `:ws` creates a workspace. The toolbar shows `[current/total]` when multiple
   tabs exist and highlights only the focused output's active workspace.
+  New windows in the same split direction normalize existing sibling weights;
+  perpendicular groups remain independent. Content exceeding an assigned tile
+  is clipped, including when an application cannot shrink below its minimum.
 - Pointer motion focuses visible windows; keyboard focus/moves center the
   pointer. Active grabs, launchers and locks suspend automatic focus changes.
 - Directional window moves swap aligned tiles or reparent asymmetric splits;

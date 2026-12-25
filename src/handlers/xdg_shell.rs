@@ -31,7 +31,7 @@ use crate::{
     launch_route::{launch_origin, launch_origin_tab, LaunchIntent, LaunchPlacement},
     layout::{
         entry_neighbor, focus_neighbor, inset_internal_edges, neighbor, neighbor_from, Axis,
-        Direction, TileRect,
+        Direction, Layout, TileRect,
     },
     output::{OutputWorkspace, TabPage},
     state::PendingToplevel,
@@ -410,6 +410,7 @@ impl ViWm {
             );
         } else {
             window.on_commit();
+            crate::layout_trace::committed(window);
         }
     }
 
@@ -484,25 +485,28 @@ impl ViWm {
                     .target_tab()
                     .and_then(|id| workspace.tabs.iter().find(|page| page.id == id))
                     .unwrap_or_else(|| workspace.tab());
-                let tile = match placement {
-                    Some(LaunchPlacement::Workspace | LaunchPlacement::Tab) => Some(bounds),
-                    _ => {
-                        let axis = match placement {
-                            Some(LaunchPlacement::Split(axis)) => Some(axis),
-                            _ => page.next_split,
-                        };
-                        page.layout.insertion_rect(
-                            if active && page.id == self.tab().id {
-                                self.placement_anchor()
-                            } else {
-                                remembered_window(page)
-                            },
-                            bounds,
-                            axis,
-                        )
+                let (mut preview, axis) = match placement {
+                    Some(LaunchPlacement::Workspace | LaunchPlacement::Tab) => {
+                        (Layout::Empty, None)
                     }
+                    Some(LaunchPlacement::Split(axis)) => (page.layout.clone(), Some(axis)),
+                    None | Some(LaunchPlacement::Auto) => (page.layout.clone(), page.next_split),
                 };
-                if let Some(tile) = tile {
+                preview.insert(
+                    pending.window.clone(),
+                    if active && page.id == self.tab().id {
+                        self.placement_anchor()
+                    } else {
+                        remembered_window(page)
+                    },
+                    bounds,
+                    axis,
+                );
+                if let Some((_, tile)) = preview
+                    .placements(bounds)
+                    .into_iter()
+                    .find(|(window, _)| window == &pending.window)
+                {
                     configure_window(top, inset_internal_edges(tile, bounds), false, false);
                 }
             }
@@ -520,6 +524,7 @@ impl ViWm {
         intent: std::sync::Arc<LaunchIntent>,
     ) -> bool {
         if intent.placement(false).is_none() {
+            crate::launch_route::trace(format_args!("route {}: already placed", intent.id));
             return false; // The dedicated launch socket already placed it.
         }
         let fresh = with_states(surface, |states| {
@@ -529,6 +534,7 @@ impl ViWm {
                 .is_some_and(|created| created.0 >= intent.created)
         });
         if !fresh {
+            crate::launch_route::trace(format_args!("route {}: target predates launch", intent.id));
             // Activation of an existing toplevel is not a newly opened window.
             intent.placement(true);
             return false;
@@ -537,6 +543,7 @@ impl ViWm {
             if pending.previous_tab.is_some() {
                 return false; // A remap is not a fresh launch.
             }
+            crate::launch_route::trace(format_args!("route {}: pending placement", intent.id));
             pending.origin_tab = intent.tab_id;
             pending.output = intent.output.clone();
             pending.routed_intent = Some(intent);
@@ -566,6 +573,7 @@ impl ViWm {
             intent.placement(true);
             return false;
         }
+        crate::launch_route::trace(format_args!("route {}: late placement", intent.id));
         let previous_floating = page.floating_geometry(window);
         let fullscreen = page.fullscreen.as_ref() == Some(surface);
         let window = window.clone();
@@ -988,7 +996,7 @@ impl ViWm {
         let source_id = self.tab().id;
         let replacement = self.tab().layout.close_neighbor(&window).cloned();
         let page = self.tab_mut();
-        let floating = page.remove_window(&window);
+        let floating = page.remove_window_for_move(&window);
         if page.fullscreen.as_ref() == Some(&surface) {
             page.fullscreen = None;
         }
@@ -1084,7 +1092,7 @@ impl ViWm {
         let window = window.clone();
         let index = self.workspaces.active.adjacent_workspace(backwards);
         let source_id = self.tab().id;
-        let floating = self.tab_mut().remove_window(&window);
+        let floating = self.tab_mut().remove_window_for_move(&window);
         let destination = &mut self.workspaces.active.tabs[index];
         destination.fullscreen = None;
         let anchor = remembered_window(destination).cloned();
@@ -1142,7 +1150,7 @@ impl ViWm {
         };
         let replacement = self.tab().layout.close_neighbor(&window).cloned();
         let page = self.tab_mut();
-        let floating = page.remove_window(&window);
+        let floating = page.remove_window_for_move(&window);
         let fullscreen = page.fullscreen.take();
         page.focus = replacement
             .as_ref()
@@ -1371,8 +1379,10 @@ impl ViWm {
             }
             self.tab()
                 .layout
-                .tile_rect(window, bounds)
-                .map(|rect| inset_internal_edges(rect, bounds))
+                .placements(bounds)
+                .into_iter()
+                .find(|(candidate, _)| candidate == window)
+                .map(|(_, rect)| inset_internal_edges(rect, bounds))
         });
         if let Some(rect) = rect {
             let position = rect.loc.to_f64()
@@ -2162,7 +2172,7 @@ impl ViWm {
         if move_window {
             let window = focused.unwrap().clone();
             let source_id = self.tab().id;
-            let floating = self.tab_mut().remove_window(&window);
+            let floating = self.tab_mut().remove_window_for_move(&window);
             self.tab_mut().focus = None;
             self.retile_output(&source);
             let workspace = self.workspaces.get_mut(&destination).unwrap();
@@ -2326,7 +2336,8 @@ impl ViWm {
             }
             configure_window(top, tile, expanded, floating);
             if top.is_initial_configure_sent() {
-                top.send_pending_configure();
+                let serial = top.send_pending_configure();
+                crate::layout_trace::requested(&window, tile, serial);
             }
         }
         self.refresh_idle_inhibition();
