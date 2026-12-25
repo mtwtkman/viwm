@@ -996,7 +996,7 @@ impl ViWm {
         let source_id = self.tab().id;
         let replacement = self.tab().layout.close_neighbor(&window).cloned();
         let page = self.tab_mut();
-        let floating = page.remove_window(&window);
+        let floating = page.remove_window_for_move(&window);
         if page.fullscreen.as_ref() == Some(&surface) {
             page.fullscreen = None;
         }
@@ -1092,7 +1092,7 @@ impl ViWm {
         let window = window.clone();
         let index = self.workspaces.active.adjacent_workspace(backwards);
         let source_id = self.tab().id;
-        let floating = self.tab_mut().remove_window(&window);
+        let floating = self.tab_mut().remove_window_for_move(&window);
         let destination = &mut self.workspaces.active.tabs[index];
         destination.fullscreen = None;
         let anchor = remembered_window(destination).cloned();
@@ -1150,7 +1150,7 @@ impl ViWm {
         };
         let replacement = self.tab().layout.close_neighbor(&window).cloned();
         let page = self.tab_mut();
-        let floating = page.remove_window(&window);
+        let floating = page.remove_window_for_move(&window);
         let fullscreen = page.fullscreen.take();
         page.focus = replacement
             .as_ref()
@@ -2172,7 +2172,7 @@ impl ViWm {
         if move_window {
             let window = focused.unwrap().clone();
             let source_id = self.tab().id;
-            let floating = self.tab_mut().remove_window(&window);
+            let floating = self.tab_mut().remove_window_for_move(&window);
             self.tab_mut().focus = None;
             self.retile_output(&source);
             let workspace = self.workspaces.get_mut(&destination).unwrap();

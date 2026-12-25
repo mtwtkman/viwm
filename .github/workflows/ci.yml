@@ -124,8 +124,10 @@ jobs:
         run: bash tests/nested-data-control.sh ./target/debug/viwm
       - name: Verify real Firefox split geometry and adjacent content
         if: github.event_name == 'pull_request'
-        timeout-minutes: 3
-        run: VIWM_LAYOUT_DIAGNOSTIC=1 bash tests/nested-firefox-launch.sh ./target/debug/viwm fuzzel resize
+        timeout-minutes: 5
+        run: |
+          VIWM_LAYOUT_DIAGNOSTIC=1 bash tests/nested-firefox-launch.sh ./target/debug/viwm fuzzel resize
+          VIWM_LAYOUT_DIAGNOSTIC=1 bash tests/nested-firefox-launch.sh ./target/debug/viwm fuzzel parallel
       - name: Verify per-tab minimize and restore
         if: github.event_name == 'pull_request'
         timeout-minutes: 2

@@ -460,13 +460,25 @@ impl TabPage {
     }
 
     pub(crate) fn remove_window(&mut self, window: &Window) -> Option<FloatGeometry> {
+        self.remove_window_with_layout(window, false)
+    }
+
+    pub(crate) fn remove_window_for_move(&mut self, window: &Window) -> Option<FloatGeometry> {
+        self.remove_window_with_layout(window, true)
+    }
+
+    fn remove_window_with_layout(&mut self, window: &Window, local: bool) -> Option<FloatGeometry> {
         if self.is_minimized(window) {
             self.minimized = None;
             None
         } else if let Some(index) = self.floating.iter().position(|item| &item.window == window) {
             Some(self.floating.remove(index).geometry)
         } else {
-            self.layout.remove(window);
+            if local {
+                self.layout.remove_local(window);
+            } else {
+                self.layout.remove(window);
+            }
             None
         }
     }
