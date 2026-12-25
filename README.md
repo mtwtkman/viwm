@@ -148,9 +148,9 @@ active_workspace_foreground = #EFF2F6
 
 Use an installed font family (requires `fc-match`) or an absolute TTF/OTF
 file path. Sizes are in pixels: 8–32 for the font, 12–64 for the toolbar,
-with at least four pixels of vertical padding. Status icons use the same font size. The battery lightning icon indicates charging or connected external power; hover shows the reported battery state. Colors use `#RRGGBB`.
-Resource indicators color both the icon and value using the existing sampled
-metrics. Missing readings stay hidden. Memory uses percent used, temperature
+with at least four pixels of vertical padding. Status icons use the same font size. The battery lightning icon indicates charging or connected external power; hover shows the reported battery state. Colors use `#RRGGBB`. The volume icon distinguishes the default Bluetooth audio sink (headphones) from other outputs (speaker), with a separate muted icon for each.
+Resource indicators color only the icon using the existing sampled metrics;
+the numeric value retains the mode foreground. Missing readings stay hidden. Memory uses percent used, temperature
 uses degrees Celsius, and CPU uses the one-minute load average normalized by
 the number of online logical CPUs at startup (100% = load equal to that
 count, not CPU utilization). The displayed load remains unnormalized.

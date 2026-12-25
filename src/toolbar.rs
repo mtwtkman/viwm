@@ -23,8 +23,8 @@ use crate::{
     bluetooth::Bluetooth,
     icons::{
         BATTERY_CHARGING, BATTERY_ICON_SIZE, BATTERY_OUTLINE, BLUETOOTH_OFF, BLUETOOTH_ON,
-        NETWORK_OFFLINE, NETWORK_WIFI, NETWORK_WIRED, RESOURCE_LOAD, RESOURCE_MEMORY,
-        RESOURCE_TEMPERATURE, VOLUME_HIGH, VOLUME_OFF,
+        HEADPHONES, HEADPHONES_OFF, NETWORK_OFFLINE, NETWORK_WIFI, NETWORK_WIRED, RESOURCE_LOAD,
+        RESOURCE_MEMORY, RESOURCE_TEMPERATURE, VOLUME_HIGH, VOLUME_OFF,
     },
     input::InputMode,
     network::Network,
@@ -174,8 +174,12 @@ impl HoverDetail {
             Self::Memory(..) => &RESOURCE_MEMORY,
             Self::Load(..) => &RESOURCE_LOAD,
             Self::Temperature(_) => &RESOURCE_TEMPERATURE,
-            Self::Volume(volume) if volume.is_silent() => &VOLUME_OFF,
-            Self::Volume(_) => &VOLUME_HIGH,
+            Self::Volume(volume) => match (volume.is_bluetooth(), volume.is_muted()) {
+                (true, true) => &HEADPHONES_OFF,
+                (true, false) => &HEADPHONES,
+                (false, true) => &VOLUME_OFF,
+                (false, false) => &VOLUME_HIGH,
+            },
             Self::Bluetooth(Bluetooth::Unblocked) => &BLUETOOTH_ON,
             Self::Bluetooth(Bluetooth::Blocked) => &BLUETOOTH_OFF,
             Self::Network(Network::Wifi) => &NETWORK_WIFI,
@@ -212,7 +216,12 @@ impl HoverDetail {
             Self::Load(one, None) => format!("Load 1m: {}", load_label(one)),
             Self::Temperature(temp) => format!("CPU sensor: {temp} C"),
             Self::Volume(volume) => format!(
-                "Output volume {}{}",
+                "{} volume {}{}",
+                if volume.is_bluetooth() {
+                    "Bluetooth output"
+                } else {
+                    "Output"
+                },
                 volume.label(),
                 if volume.is_muted() { " (muted)" } else { "" }
             ),
@@ -525,11 +534,10 @@ impl Status {
                 let foreground = detail.foreground(self.style, self.foreground());
                 self.paint_icon(pixels, next as usize, detail.icon(), foreground);
                 if detail.value_len() != 0 {
-                    self.paint_text_color(
+                    self.paint_text(
                         pixels,
                         (next + self.style.icon_size() + GAP) as usize,
                         &detail.value(),
-                        &foreground,
                     );
                 }
                 next += width;
@@ -1179,7 +1187,7 @@ mod tests {
         changed_only_in(&before, &after, 440, start, start + 8);
         assert!((8..16).any(|y| (start + 11..start + 43).any(|x| {
             let offset = ((440 * y + x) * 4) as usize;
-            after[offset..offset + 4] == DEFAULT.battery_color(100)
+            after[offset..offset + 4] == TEXT
         })));
     }
 
@@ -1229,6 +1237,8 @@ mod tests {
                 &NETWORK_OFFLINE,
                 &VOLUME_HIGH,
                 &VOLUME_OFF,
+                &HEADPHONES,
+                &HEADPHONES_OFF,
                 &BLUETOOTH_ON,
                 &BLUETOOTH_OFF,
                 &RESOURCE_MEMORY,
@@ -1275,17 +1285,37 @@ mod tests {
     }
 
     #[test]
-    fn volume_mute_changes_only_its_strip_and_missing_audio_releases_space() {
+    fn volume_route_and_mute_change_only_icon_pixels_and_missing_audio_releases_space() {
         let mut widgets = [None; WIDGET_COUNT];
-        widgets[3] = Some(HoverDetail::Volume(Volume::from_pulse(32768, false)));
+        widgets[3] = Some(HoverDetail::Volume(Volume::from_pulse(32768, false, false)));
         widgets[5] = Some(HoverDetail::Network(Network::Wifi));
         widgets[6] = Some(battery("80", "Charging"));
         let status = make_status(536, DEFAULT, widgets);
-        let before = pixels(status, widgets);
-        widgets[3] = Some(HoverDetail::Volume(Volume::from_pulse(32768, true)));
-        let after = pixels(status, widgets);
         let start = 536 - status.right_rail();
-        changed_only_in(&before, &after, 536, start, start + 8);
+        let mut rendered: Vec<Vec<u8>> = Vec::new();
+        for (bluetooth, muted, icon) in [
+            (false, false, &VOLUME_HIGH),
+            (false, true, &VOLUME_OFF),
+            (true, false, &HEADPHONES),
+            (true, true, &HEADPHONES_OFF),
+        ] {
+            let detail = HoverDetail::Volume(Volume::from_pulse(32768, muted, bluetooth));
+            assert_eq!(detail.icon(), icon);
+            widgets[3] = Some(detail);
+            let next = pixels(status, widgets);
+            for previous in &rendered {
+                changed_only_in(previous, &next, 536, start, start + 8);
+            }
+            rendered.push(next);
+        }
+        assert_eq!(
+            HoverDetail::Volume(Volume::from_pulse(0, false, true)).icon(),
+            &HEADPHONES
+        );
+        assert_eq!(
+            widgets[3].unwrap().label(),
+            "Bluetooth output volume 50% (muted)"
+        );
         widgets[3] = None;
         let without = make_status(536, DEFAULT, widgets);
         assert_eq!(status.right_rail() - without.right_rail(), 38);
@@ -1294,7 +1324,7 @@ mod tests {
     #[test]
     fn bluetooth_radio_icons_change_only_their_pixels_and_absence_releases_space() {
         let mut widgets = [None; WIDGET_COUNT];
-        widgets[3] = Some(HoverDetail::Volume(Volume::from_pulse(32768, false)));
+        widgets[3] = Some(HoverDetail::Volume(Volume::from_pulse(32768, false, false)));
         widgets[4] = Some(HoverDetail::Bluetooth(Bluetooth::Unblocked));
         widgets[5] = Some(HoverDetail::Network(Network::Wifi));
         widgets[6] = Some(battery("80", "Charging"));
@@ -1344,7 +1374,7 @@ mod tests {
             DEFAULT,
             776,
             resources,
-            Some(Volume::from_pulse(32768, true)),
+            Some(Volume::from_pulse(32768, true, false)),
             Some(Bluetooth::Blocked),
             Some(Network::Wifi),
             Battery::parse("Battery", "System", "1", "80", "Charging"),
@@ -1408,7 +1438,11 @@ mod tests {
         widgets[0] = Some(HoverDetail::Memory(9, None));
         widgets[1] = Some(HoverDetail::Load(99999, None));
         widgets[2] = Some(HoverDetail::Temperature(-50));
-        widgets[3] = Some(HoverDetail::Volume(Volume::from_pulse(u32::MAX, false)));
+        widgets[3] = Some(HoverDetail::Volume(Volume::from_pulse(
+            u32::MAX,
+            false,
+            false,
+        )));
         widgets[4] = Some(HoverDetail::Bluetooth(Bluetooth::Blocked));
         widgets[5] = Some(HoverDetail::Network(Network::Wifi));
         widgets[6] = Some(battery("100", "Charging"));
@@ -1450,7 +1484,7 @@ mod tests {
     }
 
     #[test]
-    fn resource_glyphs_use_threshold_foregrounds_and_other_glyphs_use_mode_foreground() {
+    fn resource_icons_use_threshold_foregrounds_and_all_text_uses_mode_foreground() {
         let style = Appearance {
             insert_foreground: [255, 220, 120, 255],
             normal_foreground: [150, 210, 255, 255],
@@ -1462,7 +1496,7 @@ mod tests {
             Some(HoverDetail::Memory(60, None)),
             Some(HoverDetail::Load(600, None)),
             Some(HoverDetail::Temperature(59)),
-            Some(HoverDetail::Volume(Volume::from_pulse(32000, false))),
+            Some(HoverDetail::Volume(Volume::from_pulse(32000, false, false))),
             Some(HoverDetail::Bluetooth(Bluetooth::Unblocked)),
             Some(HoverDetail::Network(Network::Wifi)),
             Some(battery("80", "Charging")),
@@ -1494,8 +1528,8 @@ mod tests {
                             }
                             drawn |= pixel != status.background();
                         } else {
-                            assert!(pixel == expected || pixel == status.background());
-                            text_drawn |= pixel == expected;
+                            assert!(pixel == fg || pixel == status.background());
+                            text_drawn |= pixel == fg;
                         }
                     }
                 }
