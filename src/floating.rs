@@ -14,12 +14,20 @@ impl FloatGeometry {
     pub(crate) fn centered(bounds: TileRect) -> Self {
         let w = (bounds.size.w * 2 / 3).max(1);
         let h = (bounds.size.h * 2 / 3).max(1);
-        Self {
-            local: TileRect::new(
-                ((bounds.size.w - w) / 2, (bounds.size.h - h) / 2).into(),
-                (w, h).into(),
-            ),
-        }
+        Self::sized(bounds, (w, h), None)
+    }
+
+    /// Set a rule's initial local geometry. Omitted position means center;
+    /// keep the complete requested rectangle inside the usable output.
+    pub(crate) fn sized(bounds: TileRect, size: (i32, i32), position: Option<(i32, i32)>) -> Self {
+        let w = size.0.clamp(1, bounds.size.w.max(1));
+        let h = size.1.clamp(1, bounds.size.h.max(1));
+        let (x, y) = position.unwrap_or(((bounds.size.w - w) / 2, (bounds.size.h - h) / 2));
+        let mut result = Self {
+            local: TileRect::new((x, y).into(), (w, h).into()),
+        };
+        result.local = result.clamped(bounds);
+        result
     }
 
     fn clamped(self, bounds: TileRect) -> TileRect {

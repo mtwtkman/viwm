@@ -61,6 +61,11 @@ impl XdgShellHandler for ViWm {
                 }
             }
         }
+        self.apply_float_rule(root);
+    }
+
+    fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        self.apply_float_rule(surface.wl_surface());
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
@@ -502,6 +507,9 @@ impl ViWm {
         let top = pending.window.toplevel().unwrap().wl_surface().clone();
         let placement = launch_placement(&top, true);
         let floating = pending_float(&pending, bounds, placement);
+        if floating.is_some() || matches!(placement, Some(LaunchPlacement::Split(_))) {
+            mark_float_rule_handled(pending.window.toplevel().unwrap().wl_surface());
+        }
         let window = pending.window;
         window.on_commit();
         if matches!(
@@ -568,6 +576,9 @@ impl ViWm {
         let root = pending.window.toplevel().unwrap().wl_surface().clone();
         let placement = launch_placement(&root, true);
         let floating = pending_float(&pending, bounds, placement);
+        if floating.is_some() || matches!(placement, Some(LaunchPlacement::Split(_))) {
+            mark_float_rule_handled(pending.window.toplevel().unwrap().wl_surface());
+        }
         let window = pending.window;
         window.on_commit();
         let can_select = !self.desktop_hidden && !self.seat.get_pointer().unwrap().is_grabbed();
@@ -1194,6 +1205,35 @@ impl ViWm {
         (index == self.workspaces.active.active_tab).then_some(window)
     }
 
+    fn apply_float_rule(&mut self, root: &WlSurface) {
+        let Some(rule) = matching_float_rule(root) else {
+            return;
+        };
+        let Some((output, index, window)) = self.workspaces.locate_window(root) else {
+            // Pending windows are evaluated when initially configured/mapped.
+            return;
+        };
+        let Some(bounds) = self.tile_bounds_for_output(output) else {
+            return;
+        };
+        let geometry = rule.geometry(bounds);
+        let output = output.clone();
+        let window = window.clone();
+        mark_float_rule_handled(root);
+        let owner = self.workspaces.get_mut(&output).unwrap();
+        let visible = owner.active_tab == index;
+        let page = &mut owner.tabs[index];
+        page.remove_window(&window);
+        page.insert_window(window, None, bounds, None, Some(geometry));
+        if visible {
+            if self.active_output() == Some(&output) {
+                self.last_directional_focus = None;
+            }
+            self.retile_output(&output);
+            self.refresh_pointer(Clock::<Monotonic>::new().now().as_millis());
+        }
+    }
+
     fn can_change_float(&self) -> bool {
         !self.desktop_hidden
             && self.launcher_focus.is_none()
@@ -1212,6 +1252,9 @@ impl ViWm {
         let Some(window) = self.focused_window().cloned() else {
             return;
         };
+        if let Some(top) = window.toplevel() {
+            mark_float_rule_handled(top.wl_surface());
+        }
         let page = self.tab_mut();
         let floating = page.remove_window(&window);
         let geometry = if floating.is_none() {
@@ -1710,33 +1753,49 @@ impl ViWm {
     }
 }
 
+/// Set only on a matched/mapped rule or manual/explicit split override.
+/// Never run geometry rules again for that surface after the user moves it.
+struct FloatRuleHandled;
+
+fn mark_float_rule_handled(root: &WlSurface) {
+    if !crate::appearance::floating_rules().is_empty() {
+        with_states(root, |states| {
+            states.data_map.insert_if_missing(|| FloatRuleHandled);
+        });
+    }
+}
+
+fn matching_float_rule(root: &WlSurface) -> Option<&'static crate::float_rules::FloatRule> {
+    let rules = crate::appearance::floating_rules();
+    if rules.is_empty() {
+        return None;
+    }
+    with_states(root, |states| {
+        if states.data_map.get::<FloatRuleHandled>().is_some() {
+            return None;
+        }
+        let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
+        let state = data.lock().unwrap();
+        let app_id = state.app_id.as_deref()?;
+        rules
+            .iter()
+            .find(|rule| rule.matches(app_id, state.title.as_deref()))
+    })
+}
+
 fn pending_float(
     pending: &PendingToplevel,
     bounds: TileRect,
     placement: Option<LaunchPlacement>,
 ) -> Option<FloatGeometry> {
-    if pending.previous_tab.is_some() {
-        return pending.previous_floating;
-    }
     if matches!(placement, Some(LaunchPlacement::Split(_))) {
         return None;
     }
-    let rules = crate::appearance::floating_apps();
-    if rules.is_empty() {
-        return None;
+    if pending.previous_floating.is_some() {
+        return pending.previous_floating;
     }
     let root = pending.window.toplevel()?.wl_surface();
-    let matches = with_states(root, |states| {
-        let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() else {
-            return false;
-        };
-        let state = data.lock().unwrap();
-        state
-            .app_id
-            .as_ref()
-            .is_some_and(|id| rules.iter().any(|rule| rule == id))
-    });
-    matches.then(|| FloatGeometry::centered(bounds))
+    matching_float_rule(root).map(|rule| rule.geometry(bounds))
 }
 
 fn surface_title(root: &WlSurface) -> String {

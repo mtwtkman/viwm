@@ -11,7 +11,11 @@ XDG_RUNTIME_DIR=$(mktemp -d)
 export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config" XDG_CACHE_HOME="$XDG_RUNTIME_DIR/cache"
 d=$XDG_RUNTIME_DIR
 mkdir -p "$XDG_CONFIG_HOME/viwm"
-printf '%s\n' 'float = test.viwm.Float' >"$XDG_CONFIG_HOME/viwm/config"
+cat >"$XDG_CONFIG_HOME/viwm/config" <<'CONFIG'
+float = test.viwm.Float
+float = test.viwm.Pattern title='^Picture-in-Picture$' size=10ppt,10ppt position=90ppt,90ppt
+float = test.viwm.Pattern title='Extension:.*Bitwarden.*'
+CONFIG
 pid= b= fixture=
 cleanup() {
     local result=$?
@@ -139,8 +143,10 @@ mkfifo "$d/commands"
 exec 3<>"$d/commands"
 start_fixture() {
     : >"$d/fixture.log"
-    WAYLAND_DISPLAY=$(cat "$d/socket") VIWM_TEST_APP_ID="$1" "$d/first-buffer-client" \
-        <&3 >"$d/fixture.log" 2>&1 &
+    WAYLAND_DISPLAY=$(cat "$d/socket") VIWM_TEST_APP_ID="$1" \
+        VIWM_TEST_TITLE="${2:-}" VIWM_TEST_LATE_TITLE="${3:-}" \
+        VIWM_TEST_NEXT_TITLE="${4:-}" VIWM_TEST_LATE_APP_ID="${5:-}" \
+        "$d/first-buffer-client" <&3 >"$d/fixture.log" 2>&1 &
     fixture=$!
 }
 start_fixture test.viwm.Float.extra
@@ -165,5 +171,67 @@ wait_for geometry a "$width" "$h"
 printf q >&3
 wait "$fixture"
 fixture=
+# The same exact app_id can select different initial placements by title.
+small_w=$((width / 10))
+small_h=$((h / 10))
+px=$((width * 9 / 10))
+py=$((24 + h * 9 / 10))
+start_fixture test.viwm.Pattern 'Picture-in-Picture'
+wait_for grep -Fx "configured $small_w $small_h" "$d/fixture.log"
+printf m >&3
+wait_for grep -Fx mapped "$d/fixture.log"
+wait_for geometry a "$width" "$h"
+# True surface placement: the zero-filled SHM fixture is black only in
+# the requested bottom-right rectangle. The preceding tile remains visible.
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel "$((px + 3))" "$((py + 3))" 000000
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel "$((px - 3))" "$((py + 3))" '!000000'
+printf q >&3
+wait "$fixture"
+fixture=
+start_fixture test.viwm.Pattern 'Extension: My Bitwarden extension'
+wait_for grep -Fx "configured $fw $fh" "$d/fixture.log"
+printf q >&3
+wait "$fixture"
+fixture=
+start_fixture test.viwm.Pattern 'Picture-in-Picture other'
+wait_for grep -Fx "configured $right $h" "$d/fixture.log"
+printf q >&3
+wait "$fixture"
+fixture=
+
+# Firefox may publish the specific title after the first buffer. Apply
+# the matching placement once, then respect a manual tiled override when
+# a second matching title arrives.
+start_fixture test.viwm.Pattern Loading Picture-in-Picture 'Extension: Bitwarden'
+wait_for grep -Fx "configured $right $h" "$d/fixture.log"
+printf m >&3
+wait_for grep -Fx mapped "$d/fixture.log"
+wait_for geometry a "$((left - 1))" "$h"
+printf t >&3
+wait_for grep -Fx "metadata $small_w $small_h" "$d/fixture.log"
+wait_for geometry a "$width" "$h"
+xdotool key Super_L+Shift_L+space
+wait_for geometry a "$((left - 1))" "$h"
+printf v >&3
+wait_for grep -Fx "metadata $right $h" "$d/fixture.log"
+wait_for geometry a "$((left - 1))" "$h"
+printf q >&3
+wait "$fixture"
+fixture=
+wait_for geometry a "$width" "$h"
+
+# The app_id itself may arrive after the first buffer as well.
+start_fixture '' 'Picture-in-Picture' '' '' test.viwm.Pattern
+wait_for grep -Fx "configured $right $h" "$d/fixture.log"
+printf m >&3
+wait_for grep -Fx mapped "$d/fixture.log"
+wait_for geometry a "$((left - 1))" "$h"
+printf a >&3
+wait_for grep -Fx "metadata $small_w $small_h" "$d/fixture.log"
+wait_for geometry a "$width" "$h"
+printf q >&3
+wait "$fixture"
+fixture=
+printf 'Multiple title rules, relative initial size/position, late metadata and manual override are verified.\n'
 printf 'Floating toggle, layer focus and hit testing, move/resize, fullscreen, workspace movement, exact app_id and remap preserve tiled layout.\n'
 INNER
