@@ -26,6 +26,7 @@ cat >"$XDG_RUNTIME_DIR/place" <<'PLACE'
 #!/bin/sh
 printf '%s\n' "$$" >"$XDG_RUNTIME_DIR/placed.pid"
 printf '%s\n' "$WAYLAND_DISPLAY" >"$XDG_RUNTIME_DIR/placed.socket"
+export WAYLAND_DEBUG=client
 exec stdbuf -oL wev >"$XDG_RUNTIME_DIR/placed.log" 2>&1
 PLACE
 chmod +x "$XDG_RUNTIME_DIR/bin/fuzzel" "$XDG_RUNTIME_DIR/selected" "$XDG_RUNTIME_DIR/place"
@@ -248,6 +249,10 @@ run_placement() {
         start_command "$command" Super_L+Shift_L+semicolon
     elif [[ ${4:-normal} == alt-space ]]; then
         start_alt_space
+    elif [[ ${4:-normal} == super-x || ${4:-normal} == super-v ]]; then
+        : >"$command_log"
+        xdotool key "Super_L+${4#super-}"
+        wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$command_log"
     else
         xdotool key Super_L+Escape
         start_command "$command"
@@ -265,7 +270,19 @@ run_placement() {
     placed_pid=$(cat "$XDG_RUNTIME_DIR/placed.pid")
     local before_close
     before_close=$(grep -Ec 'wl_keyboard[^]]*\][[:space:]]+enter:' "$client")
-    kill "$placed_pid"
+    if [[ ${4:-normal} == super-x || ${4:-normal} == super-v ]]; then
+        xdotool key q
+        wait_for grep -Fq "utf8: 'q'" "$XDG_RUNTIME_DIR/placed.log"
+        local q_before
+        q_before=$(grep -Fc "utf8: 'q'" "$XDG_RUNTIME_DIR/placed.log")
+        xdotool key Super_L+q
+        wait_for grep -Eq 'xdg_toplevel[@#][0-9]+\.close\(' "$XDG_RUNTIME_DIR/placed.log"
+        [[ $(grep -Fc "utf8: 'q'" "$XDG_RUNTIME_DIR/placed.log") == "$q_before" ]]
+        # wev versions may choose to defer the close request.
+        kill "$placed_pid" 2>/dev/null || :
+    else
+        kill "$placed_pid"
+    fi
     placed_gone() { ! kill -0 "$placed_pid" 2>/dev/null; }
     wait_for placed_gone
     rm -f -- "$XDG_RUNTIME_DIR/placed.pid"
@@ -335,6 +352,37 @@ run_placement app "$((host_width - host_width / 2))" "$tile_height" alt-space
 xdotool key Super_L+Escape
 run_placement app "$((host_width - host_width / 2))" "$tile_height" alt-space
 printf 'Alt+Space launches and focuses real applications from Insert and Normal, preserving the prior mode on cancel.\n'
+
+# Direct split shortcuts must use the identical placement route in Insert,
+# close only the newly focused tile, and not leak shortcut letters.
+count_key() { grep -Fc "utf8: '$1'" "$client" || :; }
+x_before=$(count_key x)
+v_before=$(count_key v)
+run_placement sp "$host_width" "$((tile_height - tile_height / 2))" super-x
+run_placement vsp "$((host_width - host_width / 2))" "$tile_height" super-v
+[[ $(count_key x) == "$x_before" && $(count_key v) == "$v_before" ]]
+xdotool key x v
+key_count_advanced() { (( $(count_key "$1") > $2 )); }
+wait_for key_count_advanced x "$x_before"
+wait_for key_count_advanced v "$v_before"
+wait_for client_is_full_tile
+
+# Cancel the launcher via each direct split shortcut. Previous Insert mode
+# and the whole original tile must survive both cancellations.
+for chord in Super_L+x Super_L+v; do
+    before_cancel=$(grep -Ec 'wl_keyboard[^]]*\][[:space:]]+enter:' "$client")
+    : >"$command_log"
+    xdotool key "$chord"
+    wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$command_log"
+    xdotool key Escape
+    wait_for command_reaped
+    wait_for enters "$((before_cancel + 1))"
+    wait_for client_is_full_tile
+done
+q_before=$(count_key q)
+xdotool key q
+wait_for key_count_advanced q "$q_before"
+printf 'Super+x and Super+v open real split launchers; Super+q closes the focused tile; cancellation and plain letters preserve Insert input.\n'
 
 if [[ ${VIWM_TEST_PRIVACY_SHIELD:-} == 1 ]]; then
     start_fuzzel

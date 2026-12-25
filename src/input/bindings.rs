@@ -154,6 +154,8 @@ pub(super) fn named_action(name: &str) -> Option<KeyboardAction> {
         "close_workspace" => CloseWorkspace,
         "split_horizontal" => Split(Some(Axis::Y)),
         "split_vertical" => Split(Some(Axis::X)),
+        "launch_split_horizontal" => LaunchFuzzel(Some(LaunchPlacement::Split(Axis::Y))),
+        "launch_split_vertical" => LaunchFuzzel(Some(LaunchPlacement::Split(Axis::X))),
         _ => {
             let (number, move_window) =
                 if let Some(number) = name.strip_prefix("move_to_workspace_") {
@@ -251,6 +253,17 @@ const DEFAULT: &[Binding] = &[
     ),
     Binding::new(keysyms::KEY_f, SUPER, KeyboardAction::ToggleFullscreen),
     Binding::new(keysyms::KEY_m, SUPER, KeyboardAction::ToggleMinimize),
+    Binding::new(keysyms::KEY_q, SUPER, KeyboardAction::CloseFocusedWindow),
+    Binding::new(
+        keysyms::KEY_x,
+        SUPER,
+        KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Split(Axis::Y))),
+    ),
+    Binding::new(
+        keysyms::KEY_v,
+        SUPER,
+        KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Split(Axis::X))),
+    ),
     Binding::new(
         keysyms::KEY_space,
         SUPER | SHIFT,
@@ -368,6 +381,60 @@ mod tests {
     use super::*;
     fn binding(name: &str, value: &str) -> Binding {
         Binding::parse(name, value).unwrap().unwrap()
+    }
+
+    #[test]
+    fn close_and_split_launches_have_exact_configurable_direct_chords() {
+        for (key, name, action) in [
+            (
+                keysyms::KEY_q,
+                "close_window",
+                KeyboardAction::CloseFocusedWindow,
+            ),
+            (
+                keysyms::KEY_x,
+                "launch_split_horizontal",
+                KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Split(Axis::Y))),
+            ),
+            (
+                keysyms::KEY_v,
+                "launch_split_vertical",
+                KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Split(Axis::X))),
+            ),
+        ] {
+            assert_eq!(
+                lookup(&[], key.into(), true, false, false, false),
+                Some(action)
+            );
+            assert_eq!(lookup(&[], key.into(), false, false, false, false), None);
+            assert_eq!(lookup(&[], key.into(), true, true, false, false), None);
+            assert_eq!(lookup(&[], key.into(), true, false, false, true), None);
+            assert_eq!(named_action(name), Some(action));
+            let chord = match key {
+                keysyms::KEY_q => "Alt+q",
+                keysyms::KEY_x => "Alt+x",
+                _ => "Alt+v",
+            };
+            let configured = Binding::resolve(vec![binding(name, chord)]).unwrap();
+            assert_eq!(
+                lookup(&configured, key.into(), true, false, false, false),
+                None
+            );
+            assert_eq!(
+                lookup(&configured, key.into(), false, false, true, false),
+                Some(action)
+            );
+        }
+        // The pre-existing Normal s/v and configurable next-split actions
+        // select a direction only; they never spawn the app launcher.
+        assert_eq!(
+            named_action("split_horizontal"),
+            Some(KeyboardAction::Split(Some(Axis::Y)))
+        );
+        assert_eq!(
+            named_action("split_vertical"),
+            Some(KeyboardAction::Split(Some(Axis::X)))
+        );
     }
 
     #[test]
