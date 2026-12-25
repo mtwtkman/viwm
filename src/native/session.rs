@@ -22,15 +22,17 @@ use smithay::{
         session::{libseat::LibSeatSession, Event as SessionEvent, Session},
         udev::{UdevBackend, UdevEvent},
     },
+    desktop::{PopupManager, Window},
     input::pointer::ButtonEvent,
     output::{Mode, Output, PhysicalProperties, Subpixel},
     reexports::{
         calloop::{Dispatcher, EventLoop, LoopHandle, RegistrationToken},
         drm::control::crtc,
         input::Libinput,
-        wayland_server::{backend::GlobalId, Display},
+        wayland_server::{backend::GlobalId, protocol::wl_surface::WlSurface, Display},
     },
     utils::{Clock, Logical, Monotonic, Point, Transform, SERIAL_COUNTER},
+    wayland::compositor::{with_surface_tree_downward, SurfaceAttributes, TraversalAction},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -118,6 +120,74 @@ impl DiagnosticProbe {
     }
 }
 
+/// Frame callbacks are refresh opportunities, not acknowledgements of every
+/// client commit. Without a pending flip, a callback-only client can otherwise
+/// request another frame in the same millisecond and spin the compositor.
+#[derive(Default)]
+struct FramePacer {
+    last: Option<Instant>,
+    deadline: Option<Instant>,
+}
+
+impl FramePacer {
+    fn ready(&mut self, now: Instant, requested: bool, refresh_mhz: i32) -> bool {
+        self.deadline = None;
+        if !requested {
+            return false;
+        }
+        // Wayland output refresh is in millihertz. A malformed/unknown rate
+        // falls back to 60Hz rather than scheduling unbounded callbacks.
+        let refresh = u32::try_from(refresh_mhz)
+            .ok()
+            .filter(|r| *r > 0)
+            .unwrap_or(60_000);
+        let interval = Duration::from_nanos(1_000_000_000_000 / u64::from(refresh));
+        if let Some(deadline) = self.last.map(|last| last + interval).filter(|at| *at > now) {
+            self.deadline = Some(deadline);
+            return false;
+        }
+        self.last = Some(now);
+        true
+    }
+}
+
+fn surface_has_frame_request(surface: &WlSurface) -> bool {
+    let pending = Cell::new(false);
+    with_surface_tree_downward(
+        surface,
+        (),
+        |_, _, &()| {
+            if pending.get() {
+                TraversalAction::SkipChildren
+            } else {
+                TraversalAction::DoChildren(())
+            }
+        },
+        |_, states, &()| {
+            if !states
+                .cached_state
+                .get::<SurfaceAttributes>()
+                .current()
+                .frame_callbacks
+                .is_empty()
+            {
+                pending.set(true);
+            }
+        },
+        |_, _, &()| !pending.get(),
+    );
+    pending.get()
+}
+
+fn window_has_frame_request(window: &Window) -> bool {
+    let Some(root) = window.toplevel().map(|top| top.wl_surface()) else {
+        return false;
+    };
+    surface_has_frame_request(root)
+        || PopupManager::popups_for_surface(root)
+            .any(|(popup, _)| surface_has_frame_request(popup.wl_surface()))
+}
+
 struct OutputScanout {
     native: NativeOutput,
     output: Output,
@@ -126,6 +196,7 @@ struct OutputScanout {
     probe: Option<Box<DiagnosticProbe>>,
     toolbar: Toolbar,
     pending: Option<PendingFrame>,
+    frame_pacer: FramePacer,
     presented: bool,
 }
 
@@ -155,6 +226,7 @@ impl OutputScanout {
             probe,
             toolbar: Toolbar::default(),
             pending: None,
+            frame_pacer: FramePacer::default(),
             presented: false,
         }
     }
@@ -176,10 +248,36 @@ impl OutputScanout {
                     );
                 }
                 state.lock_frame_presented(lock);
+            } else if !state.desktop_hidden {
+                self.window_frames(state);
             }
             self.presented = true;
         }
         Ok(())
+    }
+
+    /// Like Sway's primary-output scene traversal, only notify a window on
+    /// its owning output, even while an old oversized buffer crosses an edge.
+    fn window_frames(&mut self, state: &ViWm) {
+        let output = &self.output;
+        let visible = || {
+            state.space.elements_for_output(output).filter(|window| {
+                window.toplevel().is_some_and(|top| {
+                    state
+                        .workspaces
+                        .locate_window(top.wl_surface())
+                        .is_some_and(|(owner, _, _)| owner == output)
+                })
+            })
+        };
+        let requested = visible().any(window_has_frame_request);
+        let refresh = output.current_mode().map_or(60_000, |mode| mode.refresh);
+        if self.frame_pacer.ready(Instant::now(), requested, refresh) {
+            let time = state.start_time.elapsed();
+            for window in visible() {
+                window.send_frame(output, time, None, |_, _| Some(output.clone()));
+            }
+        }
     }
 
     fn render(
@@ -299,14 +397,14 @@ impl OutputScanout {
         if !state.desktop_hidden {
             state.launcher_frame(&self.output);
             state.cursor_frame(&self.output);
-            state
-                .space
-                .elements_for_output(&self.output)
-                .for_each(|window| {
-                    window.send_frame(&self.output, state.start_time.elapsed(), None, |_, _| {
-                        Some(self.output.clone())
-                    });
-                });
+            // A submitted frame is serviced by complete() at page flip.
+            // If there was no damage, schedule only a requested callback at
+            // the next refresh; never manufacture an idle repaint.
+            if self.pending.is_none() {
+                self.window_frames(state);
+            }
+        } else {
+            self.frame_pacer.deadline = None;
         }
         Ok(())
     }
@@ -527,7 +625,12 @@ impl Scanout {
                     .map(|frame| frame.deadline)
                     .or_else(|| {
                         allow_clock
-                            .then(|| output.toolbar.clock_deadline())
+                            .then(|| {
+                                [output.toolbar.clock_deadline(), output.frame_pacer.deadline]
+                                    .into_iter()
+                                    .flatten()
+                                    .min()
+                            })
                             .flatten()
                     })
             })
@@ -1186,6 +1289,30 @@ mod tests {
     };
     use smithay::backend::udev::UdevEvent;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn frame_requests_are_paced_without_idle_deadlines() {
+        use super::FramePacer;
+        use std::time::{Duration, Instant};
+
+        let mut pace = FramePacer::default();
+        let start = Instant::now();
+        assert!(!pace.ready(start, false, 60_000));
+        assert!(pace.deadline.is_none());
+        assert!(pace.ready(start, true, 60_000));
+        assert!(!pace.ready(start + Duration::from_millis(1), true, 60_000));
+        let next = pace.deadline.unwrap();
+        assert_eq!(next - start, Duration::from_nanos(16_666_666));
+        assert!(!pace.ready(start + Duration::from_millis(2), false, 60_000));
+        assert!(pace.deadline.is_none());
+        assert!(pace.ready(next, true, 60_000));
+        assert!(!pace.ready(next + Duration::from_millis(2), true, 120_000));
+        assert_eq!(
+            pace.deadline.unwrap() - next,
+            Duration::from_nanos(8_333_333)
+        );
+        assert!(pace.ready(next + Duration::from_millis(20), true, 0));
+    }
 
     #[test]
     fn full_repaint_probe_detects_changes_without_idle_page_flips() {
