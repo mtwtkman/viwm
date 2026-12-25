@@ -33,7 +33,7 @@ use crate::{
         entry_neighbor, focus_neighbor, inset_internal_edges, neighbor, neighbor_from, Axis,
         Direction, Layout, TileRect,
     },
-    output::TabPage,
+    output::{OutputWorkspace, TabPage},
     state::PendingToplevel,
     ViWm,
 };
@@ -94,14 +94,16 @@ impl XdgShellHandler for ViWm {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        let time = Clock::<Monotonic>::new().now().as_millis();
         if let Some(pending) = self.pending_toplevels.remove(surface.wl_surface()) {
             if let Some(id) = pending.previous_tab {
-                self.remove_closed_empty_tab(id, Clock::<Monotonic>::new().now().as_millis());
+                self.remove_closed_empty_tab(id, time);
             }
             self.prune_hidden_workspaces();
-            return;
+        } else {
+            self.remove_mapped_toplevel(&surface, true);
         }
-        self.remove_mapped_toplevel(&surface, true);
+        self.finish_close_batch(time);
     }
 
     fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
@@ -581,6 +583,23 @@ impl ViWm {
         };
         let origin = pending.target_tab();
         let root = pending.window.toplevel().unwrap().wl_surface().clone();
+        // A parent may respond to a scoped close from a hidden page by
+        // opening a save-confirmation dialog. Reveal it only while the user
+        // remains in the closing scope; never auto-close the new dialog.
+        let reveal_close_dialog = self.active_output() == Some(output)
+            && !self.desktop_hidden
+            && self.launcher_focus.is_none()
+            && !self.seat.get_pointer().unwrap().is_grabbed()
+            && (!self.seat.get_keyboard().unwrap().is_grabbed() || self.ime_has_grab())
+            && self.close_batch.as_ref().is_some_and(|pages| {
+                pages.contains(&self.tab().id)
+                    && origin.is_some_and(|id| pages.contains(&id))
+                    && pending
+                        .window
+                        .toplevel()
+                        .and_then(ToplevelSurface::parent)
+                        .is_some()
+            });
         let placement = launch_placement(&root, true);
         let floating = pending_float(&pending, bounds, placement);
         if floating.is_some() || matches!(placement, Some(LaunchPlacement::Split(_))) {
@@ -612,7 +631,7 @@ impl ViWm {
         let visible = workspace.active_tab == target;
         let page = &mut workspace.tabs[target];
         let anchor = remembered_window(page).cloned();
-        if visible && !self.desktop_hidden {
+        if (visible || reveal_close_dialog) && !self.desktop_hidden {
             page.fullscreen = None;
         }
         let axis = match placement {
@@ -649,6 +668,8 @@ impl ViWm {
             self.space.map_element(window, bounds.loc, false);
             self.retile_output(output);
             self.refresh_pointer(time);
+        } else if reveal_close_dialog {
+            self.select_tab(target, time);
         }
         self.prune_hidden_workspaces();
         // The user deliberately selected a different monitor while this
@@ -1038,11 +1059,21 @@ impl ViWm {
         if multiple {
             self.remove_closed_empty_tab(id, time);
         }
+        self.finish_close_batch(time);
     }
 
     /// Close an empty tab if a sibling remains, or the non-first empty
     /// workspace. Null-buffer unmap retains the tab for a possible remap.
     fn remove_closed_empty_tab(&mut self, id: u64, time: u32) -> bool {
+        if self
+            .close_batch
+            .as_ref()
+            .is_some_and(|pages| pages.contains(&id))
+        {
+            // Keep the close scope stable until all requested clients have
+            // actually closed. An app may still present a save dialog.
+            return false;
+        }
         let Some((output, index)) = self.workspaces.locate_tab(id) else {
             return false;
         };
@@ -1159,8 +1190,11 @@ impl ViWm {
 
     pub(crate) fn prune_hidden_workspaces(&mut self) {
         let pending = &self.pending_toplevels;
-        self.workspaces
-            .prune_hidden_empty(|id| pending.values().any(|top| top.target_tab() == Some(id)));
+        let batch = &self.close_batch;
+        self.workspaces.prune_hidden_empty(|id| {
+            batch.as_ref().is_some_and(|pages| pages.contains(&id))
+                || pending.values().any(|top| top.target_tab() == Some(id))
+        });
     }
 
     fn focus_selected_workspace(&mut self, time: u32) {
@@ -1380,6 +1414,146 @@ impl ViWm {
         }
         self.insert_on_launch_focus(surface);
         self.follow_window_focus(time);
+    }
+
+    /// :tabc and :qa request ordinary close from a fixed snapshot of
+    /// clients. Wait for actual destruction, including deferred save dialogs.
+    pub(crate) fn close_scope(&mut self, workspace: bool, time: u32) {
+        if self.desktop_hidden
+            || self.launcher_focus.is_some()
+            || self.seat.get_pointer().unwrap().is_grabbed()
+            || (self.seat.get_keyboard().unwrap().is_grabbed() && !self.ime_has_grab())
+        {
+            return;
+        }
+        let Some(bounds) = self.tile_bounds() else {
+            return;
+        };
+        let owner = &self.workspaces.active;
+        let index = owner.active_tab;
+        let range = if workspace {
+            owner.workspace_range(index)
+        } else {
+            index..index + 1
+        };
+        let pages: Vec<_> = owner.tabs[range.clone()]
+            .iter()
+            .map(|page| page.id)
+            .collect();
+        let mut targets: Vec<_> = owner.tabs[range]
+            .iter()
+            .flat_map(|page| page.placements(bounds))
+            .filter_map(|(window, _)| window.toplevel().cloned())
+            .collect();
+        targets.extend(
+            self.pending_toplevels
+                .values()
+                .filter(|top| top.target_tab().is_some_and(|id| pages.contains(&id)))
+                .filter_map(|top| top.window.toplevel().cloned()),
+        );
+        // A new explicit close replaces earlier tracking; it does not
+        // cancel or force any previously sent XDG close requests.
+        self.close_batch = Some(pages);
+        for top in targets {
+            if top.alive() {
+                top.send_close();
+            }
+        }
+        self.prune_hidden_workspaces();
+        self.finish_close_batch(time);
+    }
+
+    fn finish_close_batch(&mut self, time: u32) {
+        let Some(pages) = self.close_batch.as_ref() else {
+            return;
+        };
+        if pages.iter().any(|&id| {
+            self.workspaces
+                .locate_tab(id)
+                .is_some_and(|(output, index)| {
+                    self.workspaces.get(output).unwrap().tabs[index]
+                        .last_window()
+                        .is_some()
+                })
+                || self
+                    .pending_toplevels
+                    .values()
+                    .any(|top| top.target_tab() == Some(id))
+        }) {
+            return;
+        }
+        let pages = self.close_batch.take().unwrap();
+        let visible = self.workspaces.iter().find_map(|owner| {
+            if pages.contains(&owner.tab().id) {
+                Some((owner.output()?.clone(), owner.active_tab))
+            } else {
+                None
+            }
+        });
+        let mut other_output = false;
+        if let Some((output, index)) = visible {
+            let active = self.active_output() == Some(&output);
+            let owner = self.workspaces.get(&output).unwrap();
+            if let Some(next) = close_batch_neighbor(owner, index, &pages) {
+                if active {
+                    self.select_tab(next, time);
+                } else {
+                    let owner = self.workspaces.get_mut(&output).unwrap();
+                    owner.select_page(next);
+                    owner.focused_title = remembered_window(owner.tab())
+                        .and_then(Window::toplevel)
+                        .map(|top| surface_title(top.wl_surface()))
+                        .unwrap_or_default();
+                    self.retile_output(&output);
+                    self.refresh_pointer(time);
+                }
+            } else {
+                // A connected output must retain one visible empty page.
+                // Only move the seat if the user is still on this output.
+                other_output = active && !self.desktop_hidden && self.launcher_focus.is_none();
+            }
+        }
+        // Selecting a neighbor may prune the entire empty workspace.
+        // Resolve each remaining opaque page ID afresh.
+        for id in pages {
+            if let Some((output, index)) = self.workspaces.locate_tab(id) {
+                let output = output.clone();
+                let owner = self.workspaces.get_mut(&output).unwrap();
+                if owner.active_tab != index {
+                    owner.remove_page(index);
+                }
+            }
+        }
+        self.prune_hidden_workspaces();
+        if other_output
+            && !self.seat.get_pointer().unwrap().is_grabbed()
+            && (!self.seat.get_keyboard().unwrap().is_grabbed() || self.ime_has_grab())
+        {
+            let target = self.workspaces.iter().find_map(|owner| {
+                let output = owner.output()?;
+                if self.active_output() == Some(output) {
+                    return None;
+                }
+                let index = if owner.tab().last_window().is_some() {
+                    owner.active_tab
+                } else {
+                    owner
+                        .tabs
+                        .iter()
+                        .position(|page| page.last_window().is_some())?
+                };
+                Some((output.clone(), index))
+            });
+            if let Some((output, index)) = target {
+                if self.activate_workspace(&output) {
+                    if index == self.workspaces.active.active_tab {
+                        self.focus_selected_workspace(time);
+                    } else {
+                        self.select_tab(index, time);
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn close_focused_window(&self) -> bool {
@@ -1976,6 +2150,33 @@ impl ViWm {
             state.geometry = state.positioner.get_unconstrained_geometry(target);
         });
     }
+}
+
+/// Prefer the preceding sibling, then the following sibling. Otherwise use
+/// the previous populated workspace, with the existing wrap direction.
+fn close_batch_neighbor(owner: &OutputWorkspace, index: usize, pages: &[u64]) -> Option<usize> {
+    let range = owner.workspace_range(index);
+    let available = |i: usize| !pages.contains(&owner.tabs[i].id);
+    if let Some(sibling) = (range.start..index)
+        .rev()
+        .chain(index + 1..range.end)
+        .find(|&i| available(i))
+    {
+        return Some(sibling);
+    }
+    (0..range.start)
+        .rev()
+        .chain((range.end..owner.tabs.len()).rev())
+        .filter(|&i| owner.tabs[i].selected && available(i))
+        .find_map(|i| {
+            if owner.tabs[i].last_window().is_some() {
+                Some(i)
+            } else {
+                owner
+                    .workspace_range(i)
+                    .find(|&page| available(page) && owner.tabs[page].last_window().is_some())
+            }
+        })
 }
 
 /// Set only on a matched/mapped rule or manual/explicit split override.

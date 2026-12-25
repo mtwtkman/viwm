@@ -104,9 +104,13 @@ and cancel with Esc (or Backspace on an empty command).
 | `:ls` | Search all existing window titles and focus the selected window |
 | `:move N` | Move the focused window to workspace N (create if absent) |
 | `:q` | Close the focused window |
+| `:tabc` | Close all windows in the current tab, then close the tab |
+| `:qa` | Close all windows in the current workspace (all of its tabs), then select another window if available |
 | `:exit` | Exit viwm |
 
 `:ls` uses a transient dmenu-compatible picker to search live titles across all outputs, workspaces and tabs. Selecting a row focuses that existing window in Insert mode; Escape preserves the previous focus and layout. Known fuzzel/wofi launchers are inferred, or set `window_picker = wofi --dmenu` (a non-forking command returning the exact selected row on stdout). Picker titles are not cached by viwm. Optional action binding: `list_windows = Alt+Tab`.
+
+The scoped close commands request ordinary application close, respecting save dialogs. The compositor remains running and removes empty tabs/workspaces after the clients close; at least one visible empty page remains per connected output if necessary.
 
 ## Configuration
 
@@ -241,7 +245,7 @@ Use `workspace_1 = Super+1` or `move_to_workspace_1 = Super+Shift+1` to customiz
 Supported action names: `focus_{left,down,up,right}`,
 `move_window_{left,down,up,right}`, `resize_{height,width}_{grow,shrink}`,
 `equalize`, `toggle_fullscreen`, `toggle_floating`, `focus_layer`, `new_tab`,
-`move_window_to_new_tab`, `tab_next`, `tab_previous`, `list_windows`, `close_window`, `split_horizontal`,
+`move_window_to_new_tab`, `tab_next`, `tab_previous`, `list_windows`, `close_window`, `close_tab`, `close_workspace`, `split_horizontal`,
 and `split_vertical`. The same named actions can be entered as Ex commands.
 The former Super+w prefix remains temporarily compatible during migration.
 Directional moves swap aligned tiles but reparent a window across an asymmetric

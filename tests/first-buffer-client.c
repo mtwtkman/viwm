@@ -60,6 +60,82 @@ static void size_changed(void *unused, struct xdg_toplevel *top, int32_t w,
 
 static void closed(void *unused, struct xdg_toplevel *top) {
     (void)unused; (void)top;
+    puts("close-requested");
+    fflush(stdout);
+}
+
+/* A controllable modal child, as an application might show after a close
+ * request. The original client stays alive until the fixture sends q. */
+struct dialog {
+    struct wl_surface *surface;
+    struct xdg_surface *xdg;
+    struct xdg_toplevel *top;
+    struct wl_buffer *buffer;
+    bool configured;
+    int32_t width, height;
+};
+
+static void dialog_configure(void *data, struct xdg_surface *surface, uint32_t serial) {
+    struct dialog *dialog = data;
+    xdg_surface_ack_configure(surface, serial);
+    dialog->configured = true;
+}
+
+static void dialog_size(void *data, struct xdg_toplevel *top, int32_t w,
+                        int32_t h, struct wl_array *states) {
+    (void)top; (void)states;
+    struct dialog *dialog = data;
+    dialog->width = w;
+    dialog->height = h;
+}
+
+static const struct xdg_surface_listener dialog_surface_listener = {
+    .configure = dialog_configure,
+};
+static const struct xdg_toplevel_listener dialog_top_listener = {
+    .configure = dialog_size, .close = closed,
+};
+
+static bool show_dialog(struct wl_display *display, struct xdg_toplevel *parent,
+                        struct dialog *dialog) {
+    dialog->configured = false;
+    dialog->surface = wl_compositor_create_surface(compositor);
+    dialog->xdg = xdg_wm_base_get_xdg_surface(shell, dialog->surface);
+    xdg_surface_add_listener(dialog->xdg, &dialog_surface_listener, dialog);
+    dialog->top = xdg_surface_get_toplevel(dialog->xdg);
+    xdg_toplevel_add_listener(dialog->top, &dialog_top_listener, dialog);
+    xdg_toplevel_set_parent(dialog->top, parent);
+    xdg_toplevel_set_title(dialog->top, "save-confirmation");
+    wl_surface_commit(dialog->surface);
+    while (!dialog->configured)
+        if (wl_display_dispatch(display) < 0)
+            return false;
+    int32_t w = dialog->width, h = dialog->height;
+    if (w < 1 || h < 1 || w > 4096 || h > 4096)
+        return false;
+    int fd = memfd_create("viwm-dialog-test", MFD_CLOEXEC);
+    if (fd < 0 || ftruncate(fd, w * h * 4) < 0)
+        return false;
+    struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, w * h * 4);
+    dialog->buffer = wl_shm_pool_create_buffer(pool, 0, w, h, w * 4, WL_SHM_FORMAT_XRGB8888);
+    wl_shm_pool_destroy(pool);
+    close(fd);
+    wl_surface_attach(dialog->surface, dialog->buffer, 0, 0);
+    wl_surface_damage(dialog->surface, 0, 0, w, h);
+    wl_surface_commit(dialog->surface);
+    if (wl_display_roundtrip(display) < 0)
+        return false;
+    puts("dialog-mapped");
+    fflush(stdout);
+    return true;
+}
+
+static void hide_dialog(struct dialog *dialog) {
+    wl_buffer_destroy(dialog->buffer);
+    xdg_toplevel_destroy(dialog->top);
+    xdg_surface_destroy(dialog->xdg);
+    wl_surface_destroy(dialog->surface);
+    dialog->top = NULL;
 }
 
 int main(void) {
@@ -97,6 +173,7 @@ int main(void) {
     const char *title = getenv("VIWM_TEST_TITLE");
     if (title)
         xdg_toplevel_set_title(top, title);
+    struct dialog dialog = {0};
     while (true) {
         configured = false;
         wl_surface_commit(surface);
@@ -129,7 +206,20 @@ int main(void) {
         fflush(stdout);
 
         command = getchar();
-        while (command == 't' || command == 'v' || command == 'a') {
+        while (command == 't' || command == 'v' || command == 'a' ||
+               command == 'p' || command == 'c' || command == 'x') {
+            if (command == 'p' || command == 'c' || command == 'x') {
+                if (command == 'c' && (!dialog.top && !show_dialog(display, top, &dialog)))
+                    return 15;
+                if (command == 'x' && dialog.top)
+                    hide_dialog(&dialog);
+                if (wl_display_roundtrip(display) < 0)
+                    return 16;
+                puts("polled");
+                fflush(stdout);
+                command = getchar();
+                continue;
+            }
             const char *value = getenv(command == 't' ? "VIWM_TEST_LATE_TITLE" :
                                        command == 'v' ? "VIWM_TEST_NEXT_TITLE" :
                                                         "VIWM_TEST_LATE_APP_ID");
@@ -179,6 +269,8 @@ int main(void) {
         if (getchar() != 'r')
             return 9;
     }
+    if (dialog.top)
+        hide_dialog(&dialog);
     xdg_toplevel_destroy(top);
     xdg_surface_destroy(xdg);
     wl_surface_destroy(surface);
