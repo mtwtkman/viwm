@@ -12,6 +12,7 @@ mod icons;
 mod input;
 mod launch_route;
 mod layout;
+mod layout_trace;
 mod native;
 mod network;
 mod output;

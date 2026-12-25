@@ -78,6 +78,14 @@ wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+leave:' "$d/second.log"
 wait_for pixel 50 100 ff0000
 wait_for pixel "$((half+30))" 100 '!ff0000'
 wait_for pixel "$((half-1))" 100 '!ff0000'
+# Now commit the new XDG geometry while deliberately retaining the oversized
+# buffer, matching the native diagnostic where committed geometry is correct
+# but bbox still has the previous size.
+printf g >&3
+wait_for grep -Fxq "geometry $((half-1)) $((h-24))" "$d/first.log"
+wait_for pixel 50 100 ff0000
+wait_for pixel "$((half+30))" 100 '!ff0000'
+wait_for pixel "$((half-1))" 100 '!ff0000'
 xdotool mousemove --window "$host" "$((half+50))" 100 click 1
 xdotool key x
 wait_for grep -Fq "utf8: 'x'" "$d/second.log"

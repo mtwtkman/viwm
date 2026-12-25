@@ -130,12 +130,14 @@ impl ViWm {
             }
             let position: Point<i32, Physical> =
                 (loc - output_geo.loc).to_physical_precise_round(scale);
-            let mut root_bbox = window.bbox();
-            root_bbox.loc += loc;
-            let clip = assignment.filter(|a| a.clip && !a.rect.contains_rect(root_bbox));
+            // A child's committed buffer may still have the previous size
+            // even after the XDG geometry and configure serial match. Enforce
+            // the assigned tile on every toplevel render element rather than
+            // trusting a window-level bounding box to decide whether to clip.
+            let clip = assignment.filter(|a| a.clip);
             let Some(clip) = clip else {
-                // Common path: the client already fits. Preserve Smithay's
-                // normal render elements and avoid per-surface crop work.
+                // Floating windows retain Smithay's normal unconstrained
+                // render elements, including client-side shadows.
                 elements.extend(
                     window
                         .render_elements::<WaylandSurfaceRenderElement<_>>(

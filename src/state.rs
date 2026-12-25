@@ -25,7 +25,10 @@ use smithay::{
         idle_inhibit::IdleInhibitManagerState,
         idle_notify::IdleNotifierState,
         output::OutputManagerState,
-        selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
+        selection::{
+            data_device::DataDeviceState, primary_selection::PrimarySelectionState,
+            wlr_data_control::DataControlState,
+        },
         shell::{
             wlr_layer::WlrLayerShellState,
             xdg::{decoration::XdgDecorationState, XdgShellState},
@@ -97,6 +100,7 @@ pub struct ViWm {
     pub(crate) idle_output_active: bool,
     pub data_device_state: DataDeviceState,
     pub(crate) primary_selection_state: PrimarySelectionState,
+    pub(crate) data_control_state: DataControlState,
     pub popups: PopupManager,
     pub(crate) popup_grab: Option<PopupGrab<Self>>,
     pub(crate) popup_input: VecDeque<(Serial, WlSurface)>,
@@ -161,6 +165,12 @@ impl ViWm {
         IdleInhibitManagerState::new::<Self>(&dh);
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
+        let data_control_state =
+            DataControlState::new::<Self, _>(&dh, Some(&primary_selection_state), |client| {
+                client
+                    .get_data::<ClientState>()
+                    .is_some_and(|state| !state.input_method)
+            });
         let popups = PopupManager::default();
 
         // A seat is a group of keyboards, pointer and touch devices.
@@ -251,6 +261,7 @@ impl ViWm {
             idle_output_active: true,
             data_device_state,
             primary_selection_state,
+            data_control_state,
             popups,
             popup_grab: None,
             popup_input: VecDeque::new(),

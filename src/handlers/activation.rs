@@ -117,6 +117,11 @@ impl XdgActivationHandler for ViWm {
                 {
                     return false;
                 }
+                crate::launch_route::trace(format_args!(
+                    "route {}: launcher token accepted, serial={}",
+                    intent.id,
+                    data.serial.is_some()
+                ));
                 // Bound grants to the inherited token and the latest token
                 // from this launcher; both are revoked on use or cancel.
                 self.activation_state.retain_tokens(|_, token| {
@@ -163,6 +168,17 @@ impl XdgActivationHandler for ViWm {
             .user_data
             .get::<RoutedActivation>()
             .map(|route| route.0.clone());
+        if let Some(intent) = &route {
+            crate::launch_route::trace(format_args!(
+                "route {}: activation, pending={}, mapped={}, keyboard_grab={}, ime_grab={}, pointer_grab={}",
+                intent.id,
+                self.pending_toplevels.contains_key(&surface),
+                self.workspaces.locate_window(&surface).is_some(),
+                self.seat.get_keyboard().unwrap().is_grabbed(),
+                self.ime_has_grab(),
+                self.seat.get_pointer().unwrap().is_grabbed()
+            ));
+        }
         // GTK launchers can try to activate their own layer-shell surface
         // using the inherited token. A layer is never an app launch target.
         // Leave the grant available only for a real toplevel.
@@ -175,11 +191,15 @@ impl XdgActivationHandler for ViWm {
         // Ordinary grants expire after five seconds; routed grants share the
         // launch route's bounded lifetime and are revoked on cancel, expiry,
         // lock, VT handoff or input outside the launcher.
+        // A trusted IME grab forwards focus changes; it is not a popup or
+        // drag grab. Do not discard a verified explicit launcher placement
+        // just because the input method is still handling the previous field.
         if !self.activation_state.remove_token(&token)
             || (route.is_none() && data.timestamp.elapsed() >= VALID_FOR)
             || self.desktop_hidden
             || self.seat.get_pointer().unwrap().is_grabbed()
-            || self.seat.get_keyboard().unwrap().is_grabbed()
+            || (self.seat.get_keyboard().unwrap().is_grabbed()
+                && !(route.is_some() && self.ime_has_grab()))
         {
             return;
         }
