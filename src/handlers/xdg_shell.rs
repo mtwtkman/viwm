@@ -98,6 +98,7 @@ impl XdgShellHandler for ViWm {
             if let Some(id) = pending.previous_tab {
                 self.remove_closed_empty_tab(id, Clock::<Monotonic>::new().now().as_millis());
             }
+            self.prune_hidden_workspaces();
             return;
         }
         self.remove_mapped_toplevel(&surface, true);
@@ -643,6 +644,7 @@ impl ViWm {
             self.retile_output(output);
             self.refresh_pointer(time);
         }
+        self.prune_hidden_workspaces();
         // The user deliberately selected a different monitor while this
         // client was starting. Preserve their existing keyboard focus/mode.
     }
@@ -985,12 +987,13 @@ impl ViWm {
         let output = output.clone();
         let workspace = self.workspaces.get(&output).unwrap();
         let range = workspace.workspace_range(index);
-        if (index == 0 && range.len() == 1)
+        if (index == workspace.active_tab
+            && (workspace.tabs.len() == 1 || (index == 0 && range.len() == 1)))
             || workspace.tabs[index].last_window().is_some()
             || self
                 .pending_toplevels
                 .values()
-                .any(|pending| pending.previous_tab == Some(id))
+                .any(|pending| pending.target_tab() == Some(id))
         {
             return false;
         }
@@ -1017,7 +1020,11 @@ impl ViWm {
                     .unwrap_or_default();
             }
         }
-        self.workspaces.get_mut(&output).unwrap().remove_page(index);
+        // Selecting the neighbor may already have reclaimed this empty group.
+        if let Some((_, index)) = self.workspaces.locate_tab(id) {
+            self.workspaces.get_mut(&output).unwrap().remove_page(index);
+        }
+        self.prune_hidden_workspaces();
         if selected && !active {
             self.retile_output(&output);
             self.refresh_pointer(time);
@@ -1044,8 +1051,11 @@ impl ViWm {
             let last = range.end == self.workspaces.active.tabs.len();
             self.workspaces.active.adjacent_workspace(last)
         };
+        let id = self.tab().id;
         self.select_tab(neighbor, time);
-        self.workspaces.active.remove_page(old);
+        if let Some((_, index)) = self.workspaces.locate_tab(id) {
+            self.workspaces.active.remove_page(index);
+        }
     }
 
     pub(crate) fn select_tab(&mut self, index: usize, time: u32) {
@@ -1081,8 +1091,15 @@ impl ViWm {
             self.space.unmap_elem(&window);
         }
         self.workspaces.active.select_page(index);
+        self.prune_hidden_workspaces();
         self.retile();
         self.focus_selected_workspace(time);
+    }
+
+    pub(crate) fn prune_hidden_workspaces(&mut self) {
+        let pending = &self.pending_toplevels;
+        self.workspaces
+            .prune_hidden_empty(|id| pending.values().any(|top| top.target_tab() == Some(id)));
     }
 
     fn focus_selected_workspace(&mut self, time: u32) {

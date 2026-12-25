@@ -103,6 +103,17 @@ xdotool key Super_L+2 b
 wait_for key_received b b
 wait_for geometry a "$half" "$h"
 wait_for geometry b "$bw" "$h"
+workspace_strip() {
+    python3 tests/toolbar-pixels.py "$host" strip-hash "$((half + 8))" 0 120 24
+}
+old_badges=$(workspace_strip)
+xdotool key Super_L+8
+empty_badge_added() { [[ $(workspace_strip) != "$old_badges" ]]; }
+wait_for empty_badge_added
+xdotool key Super_L+2
+empty_badge_removed() { [[ $(workspace_strip) == "$old_badges" ]]; }
+wait_for empty_badge_removed
+printf 'Leaving an empty numbered workspace reclaims its badge and ID.\n'
 
 # The configured chord replaces the default, and a new workspace belongs
 # to the current output. Neither B's previous client nor A is destroyed.
@@ -204,7 +215,7 @@ latest_geometry() {
 twelve_split=$(latest_geometry twelve)
 tabtwo_split=$(latest_geometry tabtwo)
 title_strip() {
-    python3 tests/toolbar-pixels.py "$host" strip-hash "$((half + 8))" 0 240 24
+    python3 tests/toolbar-pixels.py "$host" strip-hash "$((half + 8))" 0 "$((bw / 2 + 64))" 24
 }
 strip_changed() { [[ $(title_strip) != "$1" ]]; }
 strip_restored() { [[ $(title_strip) == "$1" ]]; }

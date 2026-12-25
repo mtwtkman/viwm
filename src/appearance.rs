@@ -381,9 +381,15 @@ pub(crate) fn initialize(explicit: Option<&OsStr>) -> io::Result<bool> {
     } else {
         (Appearance::DEFAULT, None, false, SessionOptions::default())
     };
-    if let Some(font) = font {
-        value.cell_width = crate::toolbar_font::initialize(&font, value.font_size, value.height)?;
-    }
+    let primary = if let Some(font) = font {
+        let (width, path, index) =
+            crate::toolbar_font::initialize(&font, value.font_size, value.height)?;
+        value.cell_width = width;
+        Some((path, index))
+    } else {
+        None
+    };
+    crate::title_font::initialize(primary, value.font_size);
     APPEARANCE
         .set(value)
         .map_err(|_| io::Error::other("Appearance already initialized"))?;

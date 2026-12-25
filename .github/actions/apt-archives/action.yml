@@ -18,11 +18,11 @@ runs:
       run: |
         set -euo pipefail
         packages=(libwayland-dev libxkbcommon-dev libegl1-mesa-dev libgles2-mesa-dev
-          libgbm-dev libudev-dev libinput-dev libseat-dev libpulse-dev libdisplay-info-dev pkg-config)
+          libgbm-dev libudev-dev libinput-dev libseat-dev libpulse-dev libdisplay-info-dev libfreetype-dev pkg-config)
         if [[ "$PROFILE" == full ]]; then
           packages+=(libgl1-mesa-dri libxkbcommon-x11-0 xvfb xauth xdotool wev foot
             fuzzel wofi shared-mime-info kanshi wlr-randr swayidle swaylock wayland-protocols
-            python3-gi gir1.2-gtk-4.0 fontconfig fonts-dejavu-core pulseaudio pulseaudio-utils
+            python3-gi gir1.2-gtk-4.0 fontconfig fonts-dejavu-core fonts-noto-color-emoji pulseaudio pulseaudio-utils
             fcitx5 fcitx5-mozc dbus-x11 wayland-utils)
         elif [[ "$PROFILE" != dev ]]; then
           echo "Unknown package profile: $PROFILE" >&2

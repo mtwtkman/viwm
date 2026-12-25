@@ -1,5 +1,5 @@
 """Read a small strip of the isolated Xvfb window in the nested test."""
-from ctypes import CDLL, c_char_p, c_int, c_uint, c_ulong, c_void_p
+from ctypes import CDLL, POINTER, byref, c_char_p, c_int, c_uint, c_ulong, c_void_p
 from hashlib import sha256
 from sys import argv
 
@@ -20,11 +20,34 @@ get_image = function(
 get_pixel = function("XGetPixel", c_ulong, c_void_p, c_int, c_int)
 destroy_image = function("XDestroyImage", c_int, c_void_p)
 close_display = function("XCloseDisplay", c_int, c_void_p)
+get_geometry = function("XGetGeometry", c_int, c_void_p, c_ulong,
+    POINTER(c_ulong), POINTER(c_int), POINTER(c_int), POINTER(c_uint),
+    POINTER(c_uint), POINTER(c_uint), POINTER(c_uint))
 
 display = open_display(None)
 if not display:
     raise SystemExit("Could not open the test display")
 try:
+    root, x, y = c_ulong(), c_int(), c_int()
+    window_width, window_height, border, depth = c_uint(), c_uint(), c_uint(), c_uint()
+    if not get_geometry(display, int(argv[1]), byref(root), byref(x), byref(y),
+                        byref(window_width), byref(window_height), byref(border), byref(depth)):
+        raise SystemExit("Could not read geometry")
+    mid = window_width.value // 2
+    if argv[2] == "centered-emoji":
+        # A😀Z: four 8px cells, symmetric around the output center.
+        image = get_image(display, int(argv[1]), mid-16, 0, 32, 24, c_ulong(-1).value, 2)
+        if not image:
+            raise SystemExit("Could not read centered emoji")
+        try:
+            def colors(a,b):
+                return {get_pixel(image,x,y) & 0xFFFFFF for x in range(a,b) for y in range(24)}
+            bg, fg = 0x202B43, 0xEFF2F6
+            colored = colors(8,24) - {bg,fg}
+            raise SystemExit(not (fg in colors(0,8) and fg in colors(24,32) and
+                                  any((p >> 16) & 255 > p & 255 for p in colored)))
+        finally:
+            destroy_image(image)
     if argv[2] == "strip-hash":
         x0, y0, width, height = map(int, argv[3:7])
         image = get_image(display, int(argv[1]), x0, y0, width, height, c_ulong(-1).value, 2)
@@ -70,12 +93,13 @@ try:
     if argv[2] == "foreground":
         height = int(argv[3])
         bg, fg = (int(value, 16) for value in argv[4:6])
-        image = get_image(display, int(argv[1]), height + 16, 0, 180, height, c_ulong(-1).value, 2)
+        span = max(180, mid + 48 - height - 16)
+        image = get_image(display, int(argv[1]), height + 16, 0, span, height, c_ulong(-1).value, 2)
         if not image:
             raise SystemExit("Could not read the text strip")
         try:
             colors = {get_pixel(image, x, y) & 0xFFFFFF
-                      for x in range(180) for y in range(height)}
+                      for x in range(span) for y in range(height)}
             raise SystemExit(colors != {bg, fg})
         finally:
             destroy_image(image)
@@ -84,12 +108,13 @@ try:
         # outline font must produce coverage-blended text in the title strip.
         height = int(argv[3])
         bg = int(argv[4], 16)
-        image = get_image(display, int(argv[1]), height + 16, 0, 180, height, c_ulong(-1).value, 2)
+        span = max(180, mid + 48 - height - 16)
+        image = get_image(display, int(argv[1]), height + 16, 0, span, height, c_ulong(-1).value, 2)
         if not image:
             raise SystemExit("Could not read the font strip")
         try:
             colors = {get_pixel(image, x, y) & 0xFFFFFF
-                      for x in range(180) for y in range(height)}
+                      for x in range(span) for y in range(height)}
             raise SystemExit(not (bg in colors and len(colors - {bg, 0xEFF2F6}) > 3))
         finally:
             destroy_image(image)
@@ -120,7 +145,7 @@ try:
     bar_height = int(argv[5]) if clock and len(argv) > 5 else 24
     width, height = (
         (int(argv[3]), int(argv[4])) if black else
-        (1, 1) if corner else (16 * font_size + 8, bar_height) if clock else (200, 24)
+        (1, 1) if corner else (16 * font_size + 8, bar_height) if clock else (max(200, mid + 64), 24)
     )
     x0 = int(argv[3]) - width if clock else 0
     image = get_image(display, int(argv[1]), x0, 0, width, height, c_ulong(-1).value, 2)
