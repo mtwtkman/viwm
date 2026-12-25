@@ -23,6 +23,7 @@ mod title_font;
 mod toolbar;
 mod toolbar_font;
 mod volume;
+mod window_picker;
 mod winit;
 
 use std::{ffi::OsString, io};

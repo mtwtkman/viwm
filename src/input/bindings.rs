@@ -145,6 +145,7 @@ pub(super) fn named_action(name: &str) -> Option<KeyboardAction> {
         "focus_layer" => FocusLayer,
         "new_tab" => LaunchFuzzel(Some(LaunchPlacement::Tab)),
         "move_window_to_new_tab" => MoveWindowToNewTab,
+        "list_windows" => ListWindows,
         "tab_next" => CycleTab { backwards: false },
         "tab_previous" => CycleTab { backwards: true },
         "close_window" => CloseFocusedWindow,

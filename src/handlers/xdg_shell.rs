@@ -1291,6 +1291,97 @@ impl ViWm {
         })
     }
 
+    /// Snapshot only on explicit invocation. Use the owning tab tree, not
+    /// Space's currently visible elements, so hidden pages are selectable.
+    pub(crate) fn window_picker_entries(&self) -> Vec<crate::window_picker::Entry> {
+        use crate::window_picker::{Entry, MAX_ENTRIES};
+        let focused = self.desktop_return_focus();
+        let mut entries = Vec::new();
+        for owner in self.workspaces.iter() {
+            let Some(bounds) = owner
+                .output()
+                .and_then(|output| self.tile_bounds_for_output(output))
+            else {
+                continue;
+            };
+            for (index, page) in owner.tabs.iter().enumerate() {
+                let tab = index - owner.workspace_range(index).start + 1;
+                for (window, _) in page.placements(bounds) {
+                    if entries.len() == MAX_ENTRIES {
+                        return entries;
+                    }
+                    let Some(top) = window.toplevel().filter(|top| top.alive()) else {
+                        continue;
+                    };
+                    let root = top.wl_surface();
+                    let title = surface_title(root);
+                    let app = with_states(root, |states| {
+                        let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
+                        let state = data.lock().unwrap();
+                        state.app_id.as_deref().map(crate::window_picker::app_label)
+                    })
+                    .unwrap_or_default();
+                    let row = crate::window_picker::row(
+                        entries.len() + 1,
+                        page.number,
+                        tab,
+                        focused.as_ref() == Some(root),
+                        &title,
+                        &app,
+                    );
+                    entries.push(Entry {
+                        row,
+                        surface: root.clone(),
+                    });
+                }
+            }
+        }
+        entries
+    }
+
+    /// A selection is an explicit user action, not an activation token from
+    /// a client. Re-resolve its exact surface after the picker has exited.
+    pub(crate) fn select_picked_window(&mut self, surface: WlSurface) {
+        if self.desktop_hidden
+            || self.launcher_focus.is_some()
+            || self.seat.get_pointer().unwrap().is_grabbed()
+            || (self.seat.get_keyboard().unwrap().is_grabbed() && !self.ime_has_grab())
+        {
+            return;
+        }
+        let Some((output, tab, window)) = self.workspaces.locate_window(&surface) else {
+            return;
+        };
+        if !window.toplevel().is_some_and(|top| top.alive()) {
+            return;
+        }
+        let window = window.clone();
+        let output = output.clone();
+        if !self.activate_workspace(&output) {
+            return;
+        }
+        let time = Clock::<Monotonic>::new().now().as_millis();
+        self.select_tab(tab, time);
+        if self
+            .tab()
+            .fullscreen
+            .as_ref()
+            .is_some_and(|root| root != &surface)
+        {
+            self.tab_mut().fullscreen = None;
+            self.retile();
+        }
+        self.raise_window(&window);
+        self.set_window_focus(Some(surface.clone()), SERIAL_COUNTER.next_serial());
+        for top in self.space.elements().filter_map(Window::toplevel) {
+            if top.is_initial_configure_sent() {
+                top.send_pending_configure();
+            }
+        }
+        self.insert_on_launch_focus(surface);
+        self.follow_window_focus(time);
+    }
+
     pub(crate) fn close_focused_window(&self) -> bool {
         let Some(keyboard) = self.seat.get_keyboard() else {
             return false;

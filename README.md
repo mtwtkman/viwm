@@ -101,9 +101,12 @@ and cancel with Esc (or Backspace on an empty command).
 | `:ws N` | Select workspace number N (create if absent) |
 | `:tab` | Launch an application in a new tab of the current workspace |
 | `:tabdetach` | Move the focused window into a new tab of the current workspace |
+| `:ls` | Search all existing window titles and focus the selected window |
 | `:move N` | Move the focused window to workspace N (create if absent) |
 | `:q` | Close the focused window |
 | `:exit` | Exit viwm |
+
+`:ls` uses a transient dmenu-compatible picker to search live titles across all outputs, workspaces and tabs. Selecting a row focuses that existing window in Insert mode; Escape preserves the previous focus and layout. Known fuzzel/wofi launchers are inferred, or set `window_picker = wofi --dmenu` (a non-forking command returning the exact selected row on stdout). Picker titles are not cached by viwm. Optional action binding: `list_windows = Alt+Tab`.
 
 ## Configuration
 
@@ -238,7 +241,7 @@ Use `workspace_1 = Super+1` or `move_to_workspace_1 = Super+Shift+1` to customiz
 Supported action names: `focus_{left,down,up,right}`,
 `move_window_{left,down,up,right}`, `resize_{height,width}_{grow,shrink}`,
 `equalize`, `toggle_fullscreen`, `toggle_floating`, `focus_layer`, `new_tab`,
-`move_window_to_new_tab`, `tab_next`, `tab_previous`, `close_window`, `split_horizontal`,
+`move_window_to_new_tab`, `tab_next`, `tab_previous`, `list_windows`, `close_window`, `split_horizontal`,
 and `split_vertical`. The same named actions can be entered as Ex commands.
 The former Super+w prefix remains temporarily compatible during migration.
 Directional moves swap aligned tiles but reparent a window across an asymmetric
