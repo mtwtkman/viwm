@@ -12,7 +12,11 @@ use smithay::{
     },
 };
 
-use crate::{input::InputMode, launch_route::launch_origin, ViWm};
+use crate::{
+    input::InputMode,
+    launch_route::{launch_intent, launch_origin},
+    ViWm,
+};
 
 pub(crate) struct LauncherFocus {
     pub(crate) previous: Option<WlSurface>,
@@ -68,6 +72,10 @@ impl WlrLayerShellHandler for ViWm {
                 .is_err()
         {
             surface.send_close();
+        } else if let Some(intent) = launch_intent(surface.wl_surface()) {
+            // Register only the client that actually owns the accepted
+            // launcher layer, not every app connecting to its launch socket.
+            intent.register_launcher(surface.wl_surface());
         }
     }
 

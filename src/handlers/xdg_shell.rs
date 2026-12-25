@@ -28,7 +28,7 @@ use smithay::{
 
 use crate::{
     floating::FloatGeometry,
-    launch_route::{launch_origin, launch_origin_tab, launch_placement, LaunchPlacement},
+    launch_route::{launch_origin, launch_origin_tab, LaunchIntent, LaunchPlacement},
     layout::{
         entry_neighbor, focus_neighbor, inset_internal_edges, neighbor, neighbor_from, Axis,
         Direction, Layout, TileRect,
@@ -69,6 +69,11 @@ impl XdgShellHandler for ViWm {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        with_states(surface.wl_surface(), |states| {
+            states
+                .data_map
+                .insert_if_missing(|| ToplevelCreated(std::time::Instant::now()));
+        });
         let origin_tab = launch_origin_tab(surface.wl_surface()).or_else(|| {
             let parent = surface.parent()?;
             let (output, index, _) = self.workspaces.locate_window(&parent)?;
@@ -84,6 +89,7 @@ impl XdgShellHandler for ViWm {
             surface.wl_surface().clone(),
             PendingToplevel {
                 window: Window::new_wayland_window(surface),
+                routed_intent: None,
                 previous_tab: None,
                 origin_tab,
                 previous_floating: None,
@@ -229,6 +235,8 @@ pub fn handle_popup_commit(popups: &mut PopupManager, surface: &WlSurface) {
         }
     }
 }
+
+struct ToplevelCreated(std::time::Instant);
 
 fn remembered_window(page: &TabPage) -> Option<&Window> {
     page.focus
@@ -392,6 +400,7 @@ impl ViWm {
                 root.clone(),
                 PendingToplevel {
                     window,
+                    routed_intent: None,
                     previous_tab,
                     origin_tab: None,
                     previous_floating,
@@ -459,7 +468,7 @@ impl ViWm {
             };
             let workspace = self.workspace_for_output(&output).unwrap();
             let active = self.active_output() == Some(&output);
-            let placement = launch_placement(top.wl_surface(), false);
+            let placement = pending.placement(false);
             let fullscreen = pending.fullscreen
                 && !self.desktop_hidden
                 && matches!(placement, None | Some(LaunchPlacement::Auto));
@@ -504,6 +513,84 @@ impl ViWm {
         top.send_configure();
     }
 
+    /// Associate a verified activation capability with a fresh toplevel
+    /// created on an existing Wayland connection. An older window is only
+    /// activated, never moved. A late activation can arrive after first
+    /// mapping; reinsert that fresh window using its explicit launch intent.
+    pub(crate) fn apply_routed_activation(
+        &mut self,
+        surface: &WlSurface,
+        intent: std::sync::Arc<LaunchIntent>,
+    ) -> bool {
+        if intent.placement(false).is_none() {
+            crate::launch_route::trace(format_args!("route {}: already placed", intent.id));
+            return false; // The dedicated launch socket already placed it.
+        }
+        let fresh = with_states(surface, |states| {
+            states
+                .data_map
+                .get::<ToplevelCreated>()
+                .is_some_and(|created| created.0 >= intent.created)
+        });
+        if !fresh {
+            crate::launch_route::trace(format_args!("route {}: target predates launch", intent.id));
+            // Activation of an existing toplevel is not a newly opened window.
+            intent.placement(true);
+            return false;
+        }
+        if let Some(pending) = self.pending_toplevels.get_mut(surface) {
+            if pending.previous_tab.is_some() {
+                return false; // A remap is not a fresh launch.
+            }
+            crate::launch_route::trace(format_args!("route {}: pending placement", intent.id));
+            pending.origin_tab = intent.tab_id;
+            pending.output = intent.output.clone();
+            pending.routed_intent = Some(intent);
+            let pending = self.pending_toplevels.get(surface).unwrap();
+            if pending
+                .window
+                .toplevel()
+                .unwrap()
+                .is_initial_configure_sent()
+            {
+                self.configure_pending_toplevel(pending);
+            }
+            return true;
+        }
+        let Some((owner, index, window)) = self.workspaces.locate_window(surface) else {
+            return false;
+        };
+        // An automatic placement has already done what :app asks for when
+        // it is in the originating tab. Avoid a needless reconfiguration.
+        let page = &self.workspaces.get(owner).unwrap().tabs[index];
+        if page.is_minimized(window) {
+            intent.placement(true);
+            return false;
+        }
+        if intent.placement(false) == Some(LaunchPlacement::Auto) && Some(page.id) == intent.tab_id
+        {
+            intent.placement(true);
+            return false;
+        }
+        crate::launch_route::trace(format_args!("route {}: late placement", intent.id));
+        let previous_floating = page.floating_geometry(window);
+        let fullscreen = page.fullscreen.as_ref() == Some(surface);
+        let window = window.clone();
+        let top = window.toplevel().unwrap().clone();
+        self.remove_mapped_toplevel(&top, false);
+        let pending = PendingToplevel {
+            window,
+            routed_intent: Some(intent.clone()),
+            previous_tab: None,
+            origin_tab: intent.tab_id,
+            previous_floating,
+            output: intent.output.clone(),
+            fullscreen,
+        };
+        self.map_toplevel(pending);
+        true
+    }
+
     fn map_toplevel(&mut self, pending: PendingToplevel) {
         let root = pending.window.toplevel().unwrap().wl_surface();
         if self
@@ -538,7 +625,7 @@ impl ViWm {
             .tile_bounds()
             .unwrap_or_else(|| TileRect::new((0, 0).into(), (1, 1).into()));
         let top = pending.window.toplevel().unwrap().wl_surface().clone();
-        let placement = launch_placement(&top, true);
+        let placement = pending.placement(true);
         let floating = pending_float(&pending, bounds, placement);
         if floating.is_some() || matches!(placement, Some(LaunchPlacement::Split(_))) {
             mark_float_rule_handled(pending.window.toplevel().unwrap().wl_surface());
@@ -628,7 +715,7 @@ impl ViWm {
                         .and_then(ToplevelSurface::parent)
                         .is_some()
             });
-        let placement = launch_placement(&root, true);
+        let placement = pending.placement(true);
         let floating = pending_float(&pending, bounds, placement);
         if floating.is_some() || matches!(placement, Some(LaunchPlacement::Split(_))) {
             mark_float_rule_handled(pending.window.toplevel().unwrap().wl_surface());

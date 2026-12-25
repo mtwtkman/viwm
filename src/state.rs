@@ -106,6 +106,7 @@ pub struct ViWm {
 
 pub(crate) struct PendingToplevel {
     pub(crate) window: Window,
+    pub(crate) routed_intent: Option<Arc<crate::launch_route::LaunchIntent>>,
     pub(crate) previous_tab: Option<u64>,
     pub(crate) origin_tab: Option<u64>,
     pub(crate) previous_floating: Option<crate::floating::FloatGeometry>,
@@ -114,6 +115,13 @@ pub(crate) struct PendingToplevel {
 }
 
 impl PendingToplevel {
+    pub(crate) fn placement(&self, consume: bool) -> Option<crate::launch_route::LaunchPlacement> {
+        if let Some(intent) = &self.routed_intent {
+            return intent.placement(consume);
+        }
+        crate::launch_route::launch_placement(self.window.toplevel()?.wl_surface(), consume)
+    }
+
     pub(crate) fn target_tab(&self) -> Option<u64> {
         self.previous_tab.or(self.origin_tab)
     }

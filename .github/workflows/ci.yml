@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, stabilize/v0.0.2]
   pull_request:
   workflow_dispatch:
 
@@ -12,7 +12,7 @@ jobs:
   # PR caches cannot be reused by other PRs until populated on main.
   # Warm the full integration profile on the same Ubuntu version as PR CI.
   warm-apt-cache:
-    if: github.ref == 'refs/heads/main'
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stabilize/v0.0.2')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,7 +23,7 @@ jobs:
   rust:
     # Main already builds a release binary. Use a generic glibc 2.39
     # runner for that build so maintainers can test it without compiling.
-    runs-on: ${{ github.ref == 'refs/heads/main' && 'ubuntu-24.04' || 'ubuntu-latest' }}
+    runs-on: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stabilize/v0.0.2') && 'ubuntu-24.04' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
       - name: Prepare build and test dependencies
@@ -33,7 +33,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component rustfmt
       - uses: Swatinem/rust-cache@v2
       - run: cargo +stable fmt --check
-      - if: github.ref != 'refs/heads/main'
+      - if: github.ref != 'refs/heads/main' && github.ref != 'refs/heads/stabilize/v0.0.2'
         run: cargo +stable build
       - name: Check the version command without a display or seat
         if: github.event_name == 'pull_request'
@@ -100,6 +100,20 @@ jobs:
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
         run: bash tests/nested-configured-launcher.sh ./target/debug/viwm
+      - name: Verify remote single-instance app placement
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 2
+        run: |
+          bash tests/nested-remote-launch.sh ./target/debug/viwm wofi
+          bash tests/nested-remote-launch.sh ./target/debug/viwm fuzzel
+          bash tests/nested-remote-launch.sh ./target/debug/viwm serialless
+      - name: Reproduce Firefox native Wayland placement
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 8
+        run: |
+          bash tests/nested-firefox-launch.sh ./target/debug/viwm fuzzel
+          bash tests/nested-firefox-launch.sh ./target/debug/viwm wofi
+          bash tests/nested-firefox-launch.sh ./target/debug/viwm fuzzel ime
       - name: Verify per-tab minimize and restore
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
@@ -136,14 +150,14 @@ jobs:
           bash tests/nested-ime.sh ./target/debug/viwm
       - name: Check the Linux idle sampler
         run: python3 tests/sample-idle.py -v
-      - if: github.ref == 'refs/heads/main'
+      - if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stabilize/v0.0.2')
         env:
           VIWM_BUILD_REVISION: ${{ github.sha }}
         run: |
           cargo +stable build --release
           ./target/release/viwm --version
       - name: Upload generic main binary for testing
-        if: github.ref == 'refs/heads/main'
+        if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stabilize/v0.0.2')
         uses: actions/upload-artifact@v4
         with:
           name: viwm-x86_64-linux-glibc-${{ github.sha }}
