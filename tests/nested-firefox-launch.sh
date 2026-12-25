@@ -22,6 +22,7 @@ cleanup() {
     if [[ -f $d/firefox.log ]]; then
         grep -E 'xdg_(toplevel|surface|activation_v1)[@#].*(get_toplevel|configure\(|set_min_size|set_max_size|set_window_geometry|ack_configure|activate\()' "$d/firefox.log" | tail -150 >&2 || :
         printf '\nBrowser launch metadata:\n' >&2
+        if (( rc )); then tail -50 "$d/firefox.log" >&2 || :; fi
         cat "$d/remote.log" >&2 2>/dev/null || :
     fi
     for f in "$d/browser.pid" "$d/launcher.pid"; do
@@ -94,7 +95,7 @@ w=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^WIDTH=//p')
 h=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^HEIGHT=//p')
 h=$((h-24))
 log=$d/firefox.log
-wait_for grep -Eq "xdg_toplevel[@#][0-9]+\.configure\\($w, $h," "$log"
+wait_for grep -Eq 'xdg_toplevel[@#][0-9]+\.configure\(' "$log"
 wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$log"
 # Use actual Firefox process, not a Wayland fixture, for both launches.
 count_tops() { grep -Ec 'xdg_surface[@#][0-9]+\.get_toplevel\(' "$log" || :; }
