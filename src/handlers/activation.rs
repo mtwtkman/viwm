@@ -12,10 +12,7 @@ use smithay::{
     },
 };
 
-use crate::{
-    launch_route::LaunchIntent,
-    ViWm,
-};
+use crate::{launch_route::LaunchIntent, ViWm};
 
 const VALID_FOR: Duration = Duration::from_secs(5);
 
