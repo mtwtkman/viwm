@@ -59,6 +59,7 @@ enum KeyboardAction {
     MoveToTab {
         backwards: bool,
     },
+    MoveWindowToNewTab,
     CloseEmptyTab,
     CloseFocusedWindow,
     UnknownCommand,
@@ -138,6 +139,7 @@ impl ModalSequence {
                                     LaunchPlacement::Split(SplitAxis::X),
                                 )),
                                 "tab" => KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Tab)),
+                                "tabdetach" => KeyboardAction::MoveWindowToNewTab,
                                 "ws" => {
                                     KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Workspace))
                                 }
@@ -663,6 +665,7 @@ impl ViWm {
             KeyboardAction::CycleTab { backwards } => self.cycle_tab(backwards, time),
             KeyboardAction::CycleWorkspace { backwards } => self.cycle_workspace(backwards, time),
             KeyboardAction::MoveToTab { backwards } => self.move_focused_to_tab(backwards, time),
+            KeyboardAction::MoveWindowToNewTab => self.move_focused_to_new_tab(time),
             KeyboardAction::CloseEmptyTab => self.close_empty_tab(time),
             KeyboardAction::CloseFocusedWindow => {
                 if !self.close_focused_window() {
@@ -1249,6 +1252,14 @@ mod tests {
             Some(KeyboardAction::LaunchFuzzel(Some(
                 crate::launch_route::LaunchPlacement::Tab
             )))
+        );
+        assert_eq!(
+            command("tabdetach"),
+            Some(KeyboardAction::MoveWindowToNewTab)
+        );
+        assert_eq!(
+            command("move_window_to_new_tab"),
+            Some(KeyboardAction::MoveWindowToNewTab)
         );
         assert_eq!(command("ws 42"), Some(KeyboardAction::SelectWorkspace(42)));
         assert_eq!(
