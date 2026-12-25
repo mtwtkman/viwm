@@ -84,6 +84,10 @@ jobs:
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
         run: bash tests/nested-workspaces.sh ./target/debug/viwm
+      - name: Verify floating windows and exact application rules
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 2
+        run: bash tests/nested-floating.sh ./target/debug/viwm
       - name: Verify nested output removal and reconnection
         if: github.event_name == 'pull_request'
         timeout-minutes: 2

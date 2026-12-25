@@ -132,7 +132,7 @@ impl XdgActivationHandler for ViWm {
             self.tab_mut().fullscreen = None;
             self.retile();
         }
-        self.space.raise_element(&window, true);
+        self.raise_window(&window);
         for window in self.space.elements() {
             if let Some(top) = window
                 .toplevel()

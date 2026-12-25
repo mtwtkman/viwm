@@ -64,6 +64,8 @@ enum KeyboardAction {
     UnknownCommand,
     LaunchFuzzel(Option<LaunchPlacement>),
     ToggleFullscreen,
+    ToggleFloating,
+    FocusLayer,
     #[cfg(feature = "test-privacy-shield")]
     TestPrivacyShield,
 }
@@ -127,6 +129,7 @@ impl ModalSequence {
                             let action = match text.as_str() {
                                 "q" => KeyboardAction::CloseFocusedWindow,
                                 "exit" => KeyboardAction::Native(NativeKeyAction::Quit),
+                                "float" => KeyboardAction::ToggleFloating,
                                 "app" => KeyboardAction::LaunchFuzzel(None),
                                 "sp" => KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Split(
                                     SplitAxis::Y,
@@ -671,6 +674,8 @@ impl ViWm {
                 crate::startup::launch_fuzzel(self, placement)
             }
             KeyboardAction::ToggleFullscreen => self.toggle_fullscreen(time),
+            KeyboardAction::ToggleFloating => self.toggle_floating(time),
+            KeyboardAction::FocusLayer => self.focus_layer(time),
             KeyboardAction::Native(action) => {
                 self.focus_prefix_started = None;
                 self.modal_sequence = ModalSequence::Idle;
@@ -875,7 +880,7 @@ impl ViWm {
                         .element_under(pointer.current_location())
                         .map(|(w, l)| (w.clone(), l))
                     {
-                        self.space.raise_element(&window, true);
+                        self.raise_window(&window);
                         self.set_window_focus(
                             Some(window.toplevel().unwrap().wl_surface().clone()),
                             serial,

@@ -84,6 +84,8 @@ and cancel with Esc (or Backspace on an empty command).
 | `t`, `Tab` / `Shift+Tab`, `Shift+t` | Transitional local workspace creation/cycling/close (Normal) |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Move the focused window to the next/previous workspace (Normal) |
 | `f` (Normal) / `Super+f` | Toggle fullscreen |
+| `Super+Shift+Space` / `:float` | Toggle the focused window between tiled and floating |
+| `Super+Space` | Switch focus between floating and tiled layers |
 | `Alt+Space` | Launch an app with the configured launcher (same as `:app`) |
 | `Super+Enter` | Reopen the startup client (native) |
 | `Ctrl+Alt+F1–F12` | Switch TTY (native) |
@@ -215,6 +217,8 @@ focus_left = Super+h
 move_window_left = Super+Ctrl+h
 toggle_fullscreen = Super+f
 new_tab = Super+t
+toggle_floating = Super+Shift+space
+focus_layer = Super+space
 ```
 
 Modifiers are `Super`, `Ctrl`, `Alt`, and `Shift`; combine them with `+`
@@ -225,7 +229,8 @@ shortcuts are rejected. Choose chords that do not conflict with client typing.
 Use `workspace_1 = Super+1` or `move_to_workspace_1 = Super+Shift+1` to customize numbered workspace actions.
 Supported action names: `focus_{left,down,up,right}`,
 `move_window_{left,down,up,right}`, `resize_{height,width}_{grow,shrink}`,
-`equalize`, `toggle_fullscreen`, `close_window`, `split_horizontal`,
+`equalize`, `toggle_fullscreen`, `toggle_floating`, `focus_layer`, `new_tab`,
+`tab_next`, `tab_previous`, `close_window`, `split_horizontal`,
 and `split_vertical`. The same named actions can be entered as Ex commands.
 The former Super+w prefix remains temporarily compatible during migration.
 Directional moves swap aligned tiles but reparent a window across an asymmetric
@@ -235,6 +240,28 @@ If neither a local neighbor nor another output exists in that direction, move
 the focused tile to a full outer row/column on that edge, preserving the
 remaining split tree. A tile already spanning the requested edge is unchanged.
 A pending split for the next application launch is unchanged.
+
+### Floating windows
+
+A floating window belongs to its current tab page, above the tiled layer.
+Toggle with `Super+Shift+Space` or `:float`. Use the usual directional
+window-move keys (Super+Shift+hjkl) to move it in 32px steps, and the Normal
+resize keys `+`, `-`, `>`, `<` to adjust its height or width in 32px steps.
+Geometry is clamped to the output's usable area; moving across an edge
+retains floating state. Workspace movement, fullscreen and tab switching
+preserve the floating geometry. `Super+Space` switches focus between the
+layers. Explicitly tiling again inserts the window into the current split tree.
+
+Optional startup-only rules use the exact Wayland app ID, one rule per line:
+
+```ini
+float = org.gnome.Calculator
+float = pavucontrol
+```
+
+Ordinary launches of matching apps default to a centered floating window.
+Explicit `:sp` / `:vsp` launches remain tiled. No extra background monitor
+or window rule engine is used.
 
 ### Session initialization
 

@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -90,6 +91,9 @@ int main(void) {
     xdg_surface_add_listener(xdg, &surface_listener, NULL);
     struct xdg_toplevel *top = xdg_surface_get_toplevel(xdg);
     xdg_toplevel_add_listener(top, &top_listener, NULL);
+    const char *app_id = getenv("VIWM_TEST_APP_ID");
+    if (app_id)
+        xdg_toplevel_set_app_id(top, app_id);
     while (true) {
         configured = false;
         wl_surface_commit(surface);

@@ -106,6 +106,7 @@ pub(crate) struct PendingToplevel {
     pub(crate) window: Window,
     pub(crate) previous_tab: Option<u64>,
     pub(crate) origin_tab: Option<u64>,
+    pub(crate) previous_floating: Option<crate::floating::FloatGeometry>,
     pub(crate) output: Option<Output>,
     pub(crate) fullscreen: bool,
 }
@@ -319,8 +320,7 @@ impl ViWm {
                 })
                 .or_else(|| {
                     self.tab()
-                        .layout
-                        .last()
+                        .last_window()
                         .filter(|window| self.space.element_location(window).is_some())
                         .and_then(Window::toplevel)
                         .map(|top| top.wl_surface().clone())

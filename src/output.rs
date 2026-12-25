@@ -6,7 +6,10 @@ use smithay::{
     utils::{Logical, Point, Rectangle},
 };
 
-use crate::layout::{Axis, Layout};
+use crate::{
+    floating::FloatGeometry,
+    layout::{Axis, Layout, TileRect},
+};
 
 /// Keep the usual single-output workspace inline. Only additional outputs
 /// allocate a second workspace; switching the active output moves ownership
@@ -275,13 +278,12 @@ impl OutputWorkspace {
 
     pub(crate) fn window_on_tab(&self, root: &WlSurface) -> Option<(usize, &Window)> {
         self.tabs.iter().enumerate().find_map(|(index, page)| {
-            page.layout
-                .find(&|window| {
-                    window
-                        .toplevel()
-                        .is_some_and(|top| top.wl_surface() == root)
-                })
-                .map(|window| (index, window))
+            page.find_window(&|window| {
+                window
+                    .toplevel()
+                    .is_some_and(|top| top.wl_surface() == root)
+            })
+            .map(|window| (index, window))
         })
     }
 }
@@ -290,6 +292,7 @@ pub(crate) struct TabPage {
     pub(crate) id: u64,
     pub(crate) number: u32,
     pub layout: Layout<Window>,
+    pub(crate) floating: Vec<FloatingWindow>,
     pub next_split: Option<Axis>,
     pub fullscreen: Option<WlSurface>,
     pub focus: Option<WlSurface>,
@@ -298,7 +301,76 @@ pub(crate) struct TabPage {
     pub(crate) selected: bool,
 }
 
+pub(crate) struct FloatingWindow {
+    pub(crate) window: Window,
+    pub(crate) geometry: FloatGeometry,
+}
+
 impl TabPage {
+    pub(crate) fn find_window(&self, matches: &impl Fn(&Window) -> bool) -> Option<&Window> {
+        self.layout.find(matches).or_else(|| {
+            self.floating
+                .iter()
+                .map(|item| &item.window)
+                .find(|window| matches(window))
+        })
+    }
+
+    pub(crate) fn last_window(&self) -> Option<&Window> {
+        self.floating
+            .last()
+            .map(|item| &item.window)
+            .or_else(|| self.layout.last())
+    }
+
+    pub(crate) fn floating_geometry(&self, window: &Window) -> Option<FloatGeometry> {
+        self.floating
+            .iter()
+            .find(|item| &item.window == window)
+            .map(|item| item.geometry)
+    }
+
+    pub(crate) fn floating_geometry_mut(&mut self, window: &Window) -> Option<&mut FloatGeometry> {
+        self.floating
+            .iter_mut()
+            .find(|item| &item.window == window)
+            .map(|item| &mut item.geometry)
+    }
+
+    pub(crate) fn remove_window(&mut self, window: &Window) -> Option<FloatGeometry> {
+        if let Some(index) = self.floating.iter().position(|item| &item.window == window) {
+            Some(self.floating.remove(index).geometry)
+        } else {
+            self.layout.remove(window);
+            None
+        }
+    }
+
+    pub(crate) fn insert_window(
+        &mut self,
+        window: Window,
+        anchor: Option<&Window>,
+        bounds: TileRect,
+        axis: Option<Axis>,
+        floating: Option<FloatGeometry>,
+    ) {
+        if let Some(geometry) = floating {
+            self.floating.push(FloatingWindow { window, geometry });
+        } else {
+            self.layout.insert(window, anchor, bounds, axis);
+        }
+    }
+
+    pub(crate) fn placements(&self, bounds: TileRect) -> Vec<(Window, TileRect)> {
+        let mut placed = self.layout.placements(bounds);
+        placed.extend(
+            self.floating
+                .iter()
+                .map(|item| (item.window.clone(), item.geometry.resolve(bounds))),
+        );
+        placed
+    }
+
     pub fn new(number: u32) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -306,6 +378,7 @@ impl TabPage {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             number,
             layout: Layout::Empty,
+            floating: Vec::new(),
             next_split: None,
             fullscreen: None,
             focus: None,
