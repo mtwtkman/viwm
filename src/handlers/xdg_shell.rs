@@ -1048,8 +1048,7 @@ impl ViWm {
                 old + 1
             }
         } else {
-            let last = range.end == self.workspaces.active.tabs.len();
-            self.workspaces.active.adjacent_workspace(last)
+            self.workspaces.active.adjacent_workspace(true)
         };
         let id = self.tab().id;
         self.select_tab(neighbor, time);
