@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 binary=$(realpath "$1")
-xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp -noreset' dbus-run-session -- bash -s -- "$binary" "${2:-fuzzel}" "${3:-plain}" <<'INNER'
+test_sources=$(realpath "$(dirname "$0")")
+xvfb-run -a -s '-screen 0 1600x900x24 -nolisten tcp -noreset' dbus-run-session -- bash -s -- "$binary" "${2:-fuzzel}" "${3:-plain}" "$test_sources" <<'INNER'
 set -euo pipefail
 unset WAYLAND_DISPLAY WAYLAND_SOCKET XDG_ACTIVATION_TOKEN
 export LIBGL_ALWAYS_SOFTWARE=1 MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland NO_AT_BRIDGE=1 GTK_USE_PORTAL=0
@@ -144,10 +145,11 @@ full_size() { last_size | grep -Fq "configure($w, $h,"; }
 # Verify actual client input after every tab launch, not just its configure.
 # Unique local document titles prove that the latest focused browser can navigate.
 verify_input() {
-    local marker=$1 id
+    local marker=$1 color=${2:-202020} id
     id=$(latest_top)
     cat >"$d/$marker.html" <<HTML
 <!doctype html><title>Waiting for frames</title>
+<style>html,body { background:#$color; }</style>
 <canvas width="160" height="90"></canvas><video muted autoplay playsinline></video>
 <script>
 const canvas = document.querySelector("canvas");
@@ -173,6 +175,51 @@ HTML
     xdotool key Return
     wait_for grep -Fq "$id.set_title(\"$marker" "$log"
 }
+# The resize regression uses visible, uniquely colored local documents, and
+# checks the *committed* XDG geometry of every old/new window as well as pixels
+# near each shared edge. Use dimensions above Firefox's minimum width.
+if [[ $3 == resize ]]; then
+    geometry_matches() {
+        local top=$1 width=$2 height=$3 surface
+        surface=$(sed -nE "s/.*(xdg_surface[@#][0-9]+)\\.get_toplevel\\(new id $top\\).*/\\1/p" "$log" | tail -n1)
+        [[ -n $surface ]] || return 1
+        grep -F "$top.configure(" "$log" | tail -n1 | grep -Fq "configure($width, $height," || return 1
+        grep -F "$surface.set_window_geometry(" "$log" | tail -n1 | grep -Fq ", $width, $height)"
+    }
+    helper="$4/toolbar-pixels.py"
+    pixel() { python3 "$helper" "$host" pixel "$1" "$2" "$3"; }
+    # Keep the outer viewport 1280x800: all panes are at least 639px wide.
+    left=$((w/2))
+    right=$((w-left))
+    upper=$((h/2))
+    lower=$((h-upper))
+    first=$(latest_top)
+    verify_input viwm-resize-first 8a172d
+    wait_for geometry_matches "$first" "$w" "$h"
+    launch vsp
+    second=$(latest_top)
+    verify_input viwm-resize-second 168040
+    wait_for geometry_matches "$first" "$((left-1))" "$h"
+    wait_for geometry_matches "$second" "$right" "$h"
+    wait_for pixel "$((left-45))" "$((24+h-50))" 8a172d
+    wait_for pixel "$((left+45))" "$((24+h-50))" 168040
+    launch sp
+    third=$(latest_top)
+    verify_input viwm-resize-third 284bad
+    wait_for geometry_matches "$first" "$((left-1))" "$h"
+    wait_for geometry_matches "$second" "$right" "$((upper-1))"
+    wait_for geometry_matches "$third" "$right" "$lower"
+    # Check both sides of the T-junction, after focusing each pane in turn,
+    # without equalizing or requesting any compensating redraw.
+    for direction in k h l j; do
+        xdotool key "Super_L+$direction"
+        wait_for pixel "$((left-45))" "$((24+upper-50))" 8a172d
+        wait_for pixel "$((left+45))" "$((24+upper-50))" 168040
+        wait_for pixel "$((left+45))" "$((24+h-50))" 284bad
+    done
+    printf 'Three Firefox tiles committed their assigned geometries and preserved adjacent content after initial split and focus changes.\n'
+    exit 0
+fi
 verify_input viwm-initial
 launch sp
 printf 'After sp, latest configure: %s\n' "$(last_size)"
