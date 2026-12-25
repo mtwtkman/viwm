@@ -34,14 +34,16 @@ use crate::ViWm;
 pub(crate) struct Volume {
     percent: u32,
     muted: bool,
+    bluetooth: bool,
 }
 
 impl Volume {
-    pub(crate) fn from_pulse(raw: u32, muted: bool) -> Self {
+    pub(crate) fn from_pulse(raw: u32, muted: bool, bluetooth: bool) -> Self {
         let normal = u64::from(PulseVolume::NORMAL.0);
         Self {
             percent: ((u64::from(raw) * 100 + normal / 2) / normal) as u32,
             muted,
+            bluetooth,
         }
     }
 
@@ -65,8 +67,8 @@ impl Volume {
         self.muted
     }
 
-    pub(crate) fn is_silent(self) -> bool {
-        self.muted || self.percent == 0
+    pub(crate) fn is_bluetooth(self) -> bool {
+        self.bluetooth
     }
 }
 
@@ -109,12 +111,24 @@ struct Sink {
     index: u32,
     channels: ChannelVolumes,
     muted: bool,
+    bluetooth: bool,
 }
 
 impl Sink {
     fn status(self) -> Volume {
-        Volume::from_pulse(self.channels.avg().0, self.muted)
+        Volume::from_pulse(self.channels.avg().0, self.muted, self.bluetooth)
     }
+}
+
+// PulseAudio and PipeWire-Pulse expose the route through default sink
+// properties; a canonical BlueZ sink name is a fallback for older servers.
+// Radio state and non-default sinks do not determine the audio route.
+fn bluetooth_sink(bus: Option<&str>, api: Option<&str>, name: Option<&str>) -> bool {
+    matches!(bus, Some("bluetooth"))
+        || matches!(api, Some("bluez5" | "bluez"))
+        || name.is_some_and(|name| {
+            name.starts_with("bluez_output.") || name.starts_with("bluez_sink.")
+        })
 }
 
 // Change the loudest channel by 5 percentage points, preserving the channel
@@ -242,6 +256,11 @@ fn connected(
                     index: info.index,
                     channels: info.volume,
                     muted: info.mute,
+                    bluetooth: bluetooth_sink(
+                        info.proplist.get_str("device.bus").as_deref(),
+                        info.proplist.get_str("device.api").as_deref(),
+                        info.name.as_deref(),
+                    ),
                 })),
                 ListResult::Error => result.set(None),
                 ListResult::End => {}
@@ -392,12 +411,46 @@ mod tests {
     #[test]
     fn volume_percent_rounds_without_overflow_and_distinguishes_mute() {
         let normal = PulseVolume::NORMAL.0;
-        assert_eq!(Volume::from_pulse(normal / 2, false).label(), "50%");
-        assert_eq!(Volume::from_pulse(normal * 3 / 2, false).label(), "150%");
-        assert!(Volume::from_pulse(normal, true).is_silent());
-        assert!(Volume::from_pulse(0, false).is_silent());
-        assert!(!Volume::from_pulse(normal, false).is_silent());
-        assert_eq!(Volume::from_pulse(u32::MAX, false).label(), "999+%");
+        assert_eq!(Volume::from_pulse(normal / 2, false, false).label(), "50%");
+        assert_eq!(
+            Volume::from_pulse(normal * 3 / 2, false, false).label(),
+            "150%"
+        );
+        assert!(Volume::from_pulse(normal, true, false).is_muted());
+        assert!(!Volume::from_pulse(0, false, false).is_muted());
+        assert!(!Volume::from_pulse(normal, false, false).is_muted());
+        assert_eq!(Volume::from_pulse(u32::MAX, false, false).label(), "999+%");
+    }
+
+    #[test]
+    fn bluetooth_route_uses_default_sink_properties_and_canonical_names_only() {
+        for (bus, api, name) in [
+            (Some("bluetooth"), None, Some("arbitrary")),
+            (None, Some("bluez5"), Some("arbitrary")),
+            (None, Some("bluez"), None),
+            (None, None, Some("bluez_output.01_23_45_67_89_AB.1")),
+            (None, None, Some("bluez_sink.01_23_45_67_89_AB.a2dp_sink")),
+        ] {
+            assert!(bluetooth_sink(bus, api, name));
+        }
+        for (bus, api, name) in [
+            (None, None, None),
+            (Some("usb"), Some("alsa"), Some("alsa_output.usb-device")),
+            (Some("pci"), Some("alsa"), Some("alsa_output.pci-device")),
+            (None, None, Some("bluetooth-speaker")),
+            (None, Some("unknown"), Some("bluezish")),
+        ] {
+            assert!(!bluetooth_sink(bus, api, name));
+        }
+        for muted in [false, true] {
+            let speaker = Volume::from_pulse(PulseVolume::NORMAL.0, muted, false);
+            let headphone = Volume::from_pulse(PulseVolume::NORMAL.0, muted, true);
+            assert_ne!(speaker, headphone);
+            assert!(!speaker.is_bluetooth());
+            assert!(headphone.is_bluetooth());
+            assert_eq!(speaker.label(), headphone.label());
+            assert_eq!(speaker.is_muted(), headphone.is_muted());
+        }
     }
 
     #[test]
@@ -527,6 +580,7 @@ mod tests {
             Some(Volume {
                 percent: 100,
                 muted: false,
+                bluetooth: false,
             }),
         );
         pactl(&runtime, &["set-default-sink", "viwm_first"]);
@@ -536,6 +590,7 @@ mod tests {
             Some(Volume {
                 percent: 35,
                 muted: false,
+                bluetooth: false,
             }),
         );
         pactl(&runtime, &["set-sink-mute", "viwm_first", "1"]);
@@ -544,6 +599,7 @@ mod tests {
             Some(Volume {
                 percent: 35,
                 muted: true,
+                bluetooth: false,
             }),
         );
         // The same transport used by media-key presses, including repeated
@@ -554,6 +610,7 @@ mod tests {
             Some(Volume {
                 percent: 35,
                 muted: false,
+                bluetooth: false,
             }),
         );
         control.send(Control::Raise).unwrap();
@@ -563,6 +620,7 @@ mod tests {
             Some(Volume {
                 percent: 45,
                 muted: false,
+                bluetooth: false,
             }),
         );
         control.send(Control::Lower).unwrap();
@@ -571,6 +629,7 @@ mod tests {
             Some(Volume {
                 percent: 40,
                 muted: false,
+                bluetooth: false,
             }),
         );
         pactl(&runtime, &["set-sink-volume", "viwm_second", "70%"]);
@@ -580,6 +639,7 @@ mod tests {
             Some(Volume {
                 percent: 70,
                 muted: false,
+                bluetooth: false,
             }),
         );
         control.send(Control::Lower).unwrap();
@@ -588,6 +648,7 @@ mod tests {
             Some(Volume {
                 percent: 65,
                 muted: false,
+                bluetooth: false,
             }),
         );
         // Commands target the new default, not the first sink.
@@ -597,8 +658,112 @@ mod tests {
             Some(Volume {
                 percent: 40,
                 muted: false,
+                bluetooth: false,
             }),
         );
+        // A Bluetooth default output can be represented by a null sink with
+        // the same device.bus property as a real BlueZ-backed audio sink.
+        let module = Command::new("pactl")
+            .arg(format!(
+                "--server=unix:{}",
+                runtime.join("pulse/native").display()
+            ))
+            .args([
+                "load-module",
+                "module-null-sink",
+                "sink_name=viwm_bt",
+                "sink_properties=device.bus=bluetooth",
+            ])
+            .output()
+            .unwrap();
+        assert!(module.status.success(), "{:?}", module.stderr);
+        let module = String::from_utf8(module.stdout).unwrap();
+        pactl(&runtime, &["set-sink-volume", "viwm_bt", "40%"]);
+        // Non-default Bluetooth sink changes must not publish a route change.
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_millis(200)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        pactl(&runtime, &["set-default-sink", "viwm_bt"]);
+        wait_for(
+            &rx,
+            Some(Volume {
+                percent: 40,
+                muted: false,
+                bluetooth: true,
+            }),
+        );
+
+        // A new client starting while Bluetooth is already default gets the
+        // correct route in its first snapshot.
+        let (_, initial_commands) = controls().unwrap();
+        let socket = format!("unix:{}", runtime.join("pulse/native").display());
+        let mut first = None;
+        assert!(!connected(&socket, &initial_commands, &mut |value| {
+            first = value;
+            false
+        }));
+        assert_eq!(
+            first,
+            Some(Volume {
+                percent: 40,
+                muted: false,
+                bluetooth: true
+            })
+        );
+
+        control.send(Control::ToggleMute).unwrap();
+        wait_for(
+            &rx,
+            Some(Volume {
+                percent: 40,
+                muted: true,
+                bluetooth: true,
+            }),
+        );
+        pactl(&runtime, &["set-sink-mute", "viwm_first", "1"]);
+        pactl(&runtime, &["set-default-sink", "viwm_first"]);
+        wait_for(
+            &rx,
+            Some(Volume {
+                percent: 40,
+                muted: true,
+                bluetooth: false,
+            }),
+        );
+        pactl(&runtime, &["set-default-sink", "viwm_bt"]);
+        wait_for(
+            &rx,
+            Some(Volume {
+                percent: 40,
+                muted: true,
+                bluetooth: true,
+            }),
+        );
+        control.send(Control::ToggleMute).unwrap();
+        wait_for(
+            &rx,
+            Some(Volume {
+                percent: 40,
+                muted: false,
+                bluetooth: true,
+            }),
+        );
+        // Both possible fallback sinks are set to the same value, so a
+        // route-only disconnect must still publish the new speaker icon.
+        pactl(&runtime, &["set-sink-mute", "viwm_first", "0"]);
+        pactl(&runtime, &["set-sink-volume", "viwm_second", "40%"]);
+        pactl(&runtime, &["set-sink-mute", "viwm_second", "0"]);
+        pactl(&runtime, &["unload-module", module.trim()]);
+        wait_for(
+            &rx,
+            Some(Volume {
+                percent: 40,
+                muted: false,
+                bluetooth: false,
+            }),
+        );
+
         drop(server);
         wait_for(&rx, None);
         let server = start(&runtime);
@@ -607,6 +772,7 @@ mod tests {
             Some(Volume {
                 percent: 100,
                 muted: false,
+                bluetooth: false,
             }),
         );
         stop.store(true, Ordering::Relaxed);
