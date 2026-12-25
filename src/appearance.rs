@@ -542,10 +542,9 @@ mod tests {
             vec![("HDMI-A-1".into(), (0, 0)), ("eDP-1".into(), (-1366, 200))]
         );
         assert_eq!(session.launcher.as_deref(), Some("wofi --show drun"));
-        let (_, _, _, picker) = Appearance::parse(
-            "window_picker = wofi --dmenu --prompt 'Window # picker' # comment",
-        )
-        .unwrap();
+        let (_, _, _, picker) =
+            Appearance::parse("window_picker = wofi --dmenu --prompt 'Window # picker' # comment")
+                .unwrap();
         assert_eq!(
             picker.window_picker.as_deref(),
             Some("wofi --dmenu --prompt 'Window # picker'")
