@@ -1,6 +1,7 @@
 pub(crate) mod activation;
 mod compositor;
 mod data_control;
+pub(crate) mod dmabuf;
 mod idle_inhibit;
 mod ime;
 pub(crate) mod ime_serial;
