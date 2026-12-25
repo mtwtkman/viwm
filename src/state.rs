@@ -165,15 +165,12 @@ impl ViWm {
         IdleInhibitManagerState::new::<Self>(&dh);
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
-        let data_control_state = DataControlState::new::<Self, _>(
-            &dh,
-            Some(&primary_selection_state),
-            |client| {
+        let data_control_state =
+            DataControlState::new::<Self, _>(&dh, Some(&primary_selection_state), |client| {
                 client
                     .get_data::<ClientState>()
                     .is_some_and(|state| !state.input_method)
-            },
-        );
+            });
         let popups = PopupManager::default();
 
         // A seat is a group of keyboards, pointer and touch devices.

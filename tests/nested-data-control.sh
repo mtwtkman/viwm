@@ -95,6 +95,9 @@ wait_for python3 "$2/toolbar-pixels.py" "$host" corner 224466
 if timeout 3s wl-paste >"$d/locked-paste" 2>"$d/locked.log"; then
     echo 'Locked session admitted a new clipboard device.' >&2
     exit 1
+else
+    status=$?
+    [[ $status != 124 ]] || { echo 'Clipboard request hung while locked.' >&2; exit 1; }
 fi
 test ! -s "$d/locked-paste"
 printf 'The locked session rejected new data-control devices.\n'
