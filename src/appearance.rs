@@ -32,6 +32,7 @@ struct SessionOptions {
     launcher: Option<String>,
     positions: Vec<(String, (i32, i32))>,
     bindings: Vec<Binding>,
+    float_apps: Vec<String>,
 }
 
 type ParsedConfig = (Appearance, Option<String>, bool, SessionOptions);
@@ -103,6 +104,18 @@ impl Appearance {
                     return Err(invalid());
                 }
                 session.positions.push((name.to_owned(), (x, y)));
+                continue;
+            }
+            if key == "float" {
+                if field.is_empty()
+                    || !field
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+                    || session.float_apps.iter().any(|id| id == field)
+                {
+                    return Err(invalid());
+                }
+                session.float_apps.push(field.to_owned());
                 continue;
             }
             if let Some(binding) = Binding::parse(key, field) {
@@ -330,6 +343,12 @@ pub(crate) fn global_bindings() -> &'static [Binding] {
         .map_or(&[], |session| session.bindings.as_slice())
 }
 
+pub(crate) fn floating_apps() -> &'static [String] {
+    SESSION
+        .get()
+        .map_or(&[], |session| session.float_apps.as_slice())
+}
+
 pub(crate) fn launcher_command() -> &'static str {
     SESSION
         .get()
@@ -554,6 +573,23 @@ mod tests {
         );
         assert_eq!(path(None, None), None);
     }
+    #[test]
+    fn floating_rules_are_startup_only_exact_app_ids() {
+        let (_, _, _, session) =
+            Appearance::parse("float = org.gnome.Calculator # desktop id\nfloat = pavucontrol\n")
+                .unwrap();
+        assert_eq!(session.float_apps, ["org.gnome.Calculator", "pavucontrol"]);
+        for invalid in [
+            "float = ",
+            "float = org.*",
+            "float = a b",
+            "float = app\nfloat = app",
+        ] {
+            assert!(Appearance::parse(invalid).is_err(), "{invalid}");
+        }
+        assert!(Appearance::parse("").unwrap().3.float_apps.is_empty());
+    }
+
     #[test]
     fn keybinding_config_parses_at_startup_and_rejects_conflicts() {
         let (_, _, _, session) =

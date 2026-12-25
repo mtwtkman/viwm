@@ -4,6 +4,7 @@ mod appearance;
 mod bluetooth;
 mod clipboard;
 mod cursor;
+mod floating;
 mod handlers;
 
 mod icons;

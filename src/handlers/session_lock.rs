@@ -424,7 +424,7 @@ impl SessionLockHandler for ViWm {
                 .map(|(_, window)| (surface, window.clone()))
         });
         let focus = visible.map(|(surface, window)| {
-            self.space.raise_element(&window, true);
+            self.raise_window(&window);
             if let Some(top) = window
                 .toplevel()
                 .filter(|top| top.is_initial_configure_sent())

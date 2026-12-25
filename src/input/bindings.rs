@@ -141,6 +141,8 @@ pub(super) fn named_action(name: &str) -> Option<KeyboardAction> {
         },
         "equalize" => Equalize,
         "toggle_fullscreen" => ToggleFullscreen,
+        "toggle_floating" => ToggleFloating,
+        "focus_layer" => FocusLayer,
         "new_tab" => LaunchFuzzel(Some(LaunchPlacement::Tab)),
         "tab_next" => CycleTab { backwards: false },
         "tab_previous" => CycleTab { backwards: true },
@@ -243,6 +245,12 @@ const DEFAULT: &[Binding] = &[
         KeyboardAction::Move(Direction::Right),
     ),
     Binding::new(keysyms::KEY_f, SUPER, KeyboardAction::ToggleFullscreen),
+    Binding::new(
+        keysyms::KEY_space,
+        SUPER | SHIFT,
+        KeyboardAction::ToggleFloating,
+    ),
+    Binding::new(keysyms::KEY_space, SUPER, KeyboardAction::FocusLayer),
     Binding::new(
         keysyms::KEY_t,
         SUPER,
