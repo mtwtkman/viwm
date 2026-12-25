@@ -254,6 +254,14 @@ pub(crate) enum Axis {
 }
 
 impl Axis {
+    fn for_bounds(bounds: TileRect) -> Self {
+        if bounds.size.w >= bounds.size.h {
+            Self::X
+        } else {
+            Self::Y
+        }
+    }
+
     fn split(&self, rect: TileRect, first_ratio: SplitRatio) -> (TileRect, TileRect) {
         let mut first = rect;
         let mut second = rect;
@@ -478,13 +486,7 @@ impl<T: Clone + PartialEq> Layout<T> {
     ) -> bool {
         match self {
             Self::Leaf(current) if current == target => {
-                let axis = axis.unwrap_or_else(|| {
-                    if bounds.size.w >= bounds.size.h {
-                        Axis::X
-                    } else {
-                        Axis::Y
-                    }
-                });
+                let axis = axis.unwrap_or_else(|| Axis::for_bounds(bounds));
                 let (first, second) = if before {
                     (item.clone(), current.clone())
                 } else {
@@ -623,6 +625,58 @@ impl<T: Clone + PartialEq> Layout<T> {
         }
     }
 
+    /// Resolve a single leaf's logical rectangle without allocating a list
+    /// or cloning every window. Traverse in the same order as placements.
+    pub(crate) fn tile_rect(&self, item: &T, bounds: TileRect) -> Option<TileRect> {
+        if bounds.size.w <= 0 || bounds.size.h <= 0 {
+            return None;
+        }
+        self.find_rect(item, bounds)
+    }
+
+    fn find_rect(&self, item: &T, bounds: TileRect) -> Option<TileRect> {
+        match self {
+            Self::Leaf(current) if current == item => Some(bounds),
+            Self::Split {
+                axis,
+                first_ratio,
+                first,
+                second,
+            } => {
+                let (a, b) = axis.split(bounds, *first_ratio);
+                first
+                    .find_rect(item, a)
+                    .or_else(|| second.find_rect(item, b))
+            }
+            _ => None,
+        }
+    }
+
+    /// Preview a fresh leaf inserted after the focus (or last leaf), as in
+    /// insert(), without cloning the tree or changing any existing split.
+    /// The actual insertion remains authoritative when the client maps.
+    pub(crate) fn insertion_rect(
+        &self,
+        focused: Option<&T>,
+        bounds: TileRect,
+        axis: Option<Axis>,
+    ) -> Option<TileRect> {
+        if bounds.size.w <= 0 || bounds.size.h <= 0 {
+            return None;
+        }
+        let target = focused
+            .and_then(|target| self.find_rect(target, bounds))
+            .or_else(|| self.last().and_then(|last| self.find_rect(last, bounds)));
+        Some(match target {
+            Some(rect) => {
+                axis.unwrap_or_else(|| Axis::for_bounds(rect))
+                    .split(rect, SplitRatio::HALF)
+                    .1
+            }
+            None => bounds,
+        })
+    }
+
     pub(crate) fn placements(&self, bounds: TileRect) -> Vec<(T, TileRect)> {
         let mut placed = Vec::new();
         if bounds.size.w > 0 && bounds.size.h > 0 {
@@ -655,6 +709,110 @@ mod tests {
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> TileRect {
         TileRect::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn direct_geometry_matches_placements_and_insertion_preview() {
+        let initial = rect(-120, 24, 1366, 744);
+        let mut layout = Layout::Empty;
+        for count in 0..=14 {
+            for bounds in [
+                initial,
+                rect(3840, -950, 511, 991),
+                rect(0, 0, 2, 1),
+                rect(-5, -7, 1, 1),
+                rect(0, 0, 0, 1),
+            ] {
+                let placed = layout.placements(bounds);
+                for item in 0..=count + 1 {
+                    assert_eq!(
+                        layout.tile_rect(&item, bounds),
+                        placed.iter().find(|(id, _)| *id == item).map(|(_, r)| *r)
+                    );
+                }
+                for focused in [None, Some(&0), Some(&count), Some(&999)] {
+                    for axis in [None, Some(Axis::X), Some(Axis::Y)] {
+                        let mut preview = layout.clone();
+                        preview.insert(9999, focused, bounds, axis);
+                        assert_eq!(
+                            layout.insertion_rect(focused, bounds, axis),
+                            preview
+                                .placements(bounds)
+                                .iter()
+                                .find(|(id, _)| *id == 9999)
+                                .map(|(_, r)| *r),
+                            "count={count}, focus={focused:?}, axis={axis:?}, bounds={bounds:?}"
+                        );
+                    }
+                }
+            }
+            layout.insert(
+                count,
+                (count > 0).then(|| &0),
+                initial,
+                Some(if count % 2 == 0 { Axis::X } else { Axis::Y }),
+            );
+            if count % 3 == 0 {
+                layout.equalize();
+                layout.resize_size(&0, Axis::X, false);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "manual CPU microbenchmark; run with cargo test --release direct_geometry_benchmark -- --ignored --nocapture"]
+    fn direct_geometry_benchmark() {
+        use std::{hint::black_box, sync::Arc, time::Instant};
+        let bounds = rect(0, 24, 1366, 744);
+        let iterations = 200_000;
+        for count in [2, 4, 8, 16] {
+            let items: Vec<_> = (0..count).map(Arc::new).collect();
+            let next = Arc::new(999);
+            let mut layout = Layout::Empty;
+            for item in &items {
+                layout.insert(item.clone(), None, bounds, None);
+            }
+            layout.equalize();
+            for path in [
+                "focus-list",
+                "focus-direct",
+                "launch-clone",
+                "launch-direct",
+            ] {
+                let start = Instant::now();
+                for i in 0..iterations {
+                    let focused = black_box(&items[i % count]);
+                    let layout = black_box(&layout);
+                    let bounds = black_box(bounds);
+                    let result = match path {
+                        "focus-list" => layout
+                            .placements(bounds)
+                            .into_iter()
+                            .find(|(item, _)| item == focused)
+                            .map(|(_, r)| r),
+                        "focus-direct" => layout.tile_rect(focused, bounds),
+                        "launch-clone" => {
+                            let mut preview = layout.clone();
+                            preview.insert(next.clone(), Some(focused), bounds, Some(Axis::X));
+                            preview
+                                .placements(bounds)
+                                .into_iter()
+                                .find(|(item, _)| item == &next)
+                                .map(|(_, r)| r)
+                        }
+                        "launch-direct" => {
+                            layout.insertion_rect(Some(focused), bounds, Some(Axis::X))
+                        }
+                        _ => unreachable!(),
+                    };
+                    assert!(black_box(result).is_some());
+                }
+                println!(
+                    "{count} leaves {path}: {} ns/call",
+                    start.elapsed().as_nanos() / iterations as u128
+                );
+            }
+        }
     }
 
     #[test]
