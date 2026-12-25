@@ -30,6 +30,7 @@ pub(crate) struct Appearance {
 #[derive(Debug, Default, Eq, PartialEq)]
 struct SessionOptions {
     launcher: Option<String>,
+    window_picker: Option<String>,
     positions: Vec<(String, (i32, i32))>,
     bindings: Vec<Binding>,
     float_rules: Vec<FloatRule>,
@@ -178,6 +179,11 @@ impl Appearance {
                     session.launcher = (field != "fuzzel").then(|| field.to_owned());
                     1024
                 }
+                "window_picker" => {
+                    crate::startup::parse_launcher_command(field).map_err(|_| invalid())?;
+                    session.window_picker = Some(field.to_owned());
+                    32768
+                }
                 "workspace_background" | "monitor_background" => {
                     value.workspace_background = color(field).ok_or_else(invalid)?;
                     2048
@@ -229,7 +235,7 @@ impl Appearance {
 // paths keep embedded hashes unless separated by whitespace.
 fn before_comment<'a>(key: &str, field: &'a str) -> &'a str {
     let field = field.trim();
-    if matches!(key, "launcher" | "float") {
+    if matches!(key, "launcher" | "window_picker" | "float") {
         // Inline comments outside quoted/escaped argv only.
         let mut quote = None;
         let mut escaped = false;
@@ -359,6 +365,12 @@ pub(crate) fn launcher_command() -> &'static str {
         .get()
         .and_then(|session| session.launcher.as_deref())
         .unwrap_or("fuzzel")
+}
+
+pub(crate) fn window_picker_command() -> Option<&'static str> {
+    SESSION
+        .get()
+        .and_then(|session| session.window_picker.as_deref())
 }
 
 pub(crate) fn output_position(name: &str) -> Option<(i32, i32)> {
@@ -530,6 +542,16 @@ mod tests {
             vec![("HDMI-A-1".into(), (0, 0)), ("eDP-1".into(), (-1366, 200))]
         );
         assert_eq!(session.launcher.as_deref(), Some("wofi --show drun"));
+        let (_, _, _, picker) = Appearance::parse(
+            "window_picker = wofi --dmenu --prompt 'Window # picker' # comment",
+        )
+        .unwrap();
+        assert_eq!(
+            picker.window_picker.as_deref(),
+            Some("wofi --dmenu --prompt 'Window # picker'")
+        );
+        assert!(Appearance::parse("window_picker=wofi\nwindow_picker=fuzzel").is_err());
+        assert!(Appearance::parse("window_picker='").is_err());
         assert_eq!(style.workspace_foreground, [0x11, 0x22, 0x33, 255]);
         assert_eq!(style.active_workspace_background, [0x44, 0x55, 0x66, 255]);
         assert_eq!(

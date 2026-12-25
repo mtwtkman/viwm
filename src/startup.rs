@@ -248,6 +248,67 @@ pub(crate) fn launch_fuzzel(state: &mut ViWm, placement: Option<LaunchPlacement>
     }
 }
 
+/// The selector shares the existing launcher lifecycle and pidfd watch.
+pub(crate) fn launch_window_picker(state: &mut ViWm) {
+    if state.desktop_hidden
+        || state.fuzzel_watch.is_some()
+        || state.launcher_focus.is_some()
+        || state.seat.get_pointer().unwrap().is_grabbed()
+        || (state.seat.get_keyboard().unwrap().is_grabbed() && !state.ime_has_grab())
+    {
+        return;
+    }
+    let entries = state.window_picker_entries();
+    if entries.is_empty() {
+        state.command_error = Some("No windows");
+        return;
+    }
+    let result = spawn_window_picker(state, entries);
+    match result {
+        Ok(token) => state.fuzzel_watch = Some(token),
+        Err(error) => {
+            state.command_error = Some("Could not start window picker");
+            eprintln!("Could not start window picker: {error}");
+        }
+    }
+}
+
+fn spawn_window_picker(
+    state: &ViWm,
+    entries: Vec<crate::window_picker::Entry>,
+) -> io::Result<RegistrationToken> {
+    let words = crate::window_picker::command(
+        crate::appearance::window_picker_command(),
+        crate::appearance::launcher_command(),
+    )?;
+    let (program, args) = words.split_first().expect("validated picker");
+    let mut command = wayland_command(state, program);
+    command.args(args);
+    if state.space.outputs().count() > 1 {
+        if let Some(output) = state.active_output() {
+            if let Some(arg) = launcher_output_arg(program, args, &output.name()) {
+                command.arg(arg);
+            }
+        }
+    }
+    let (input, mut output) = crate::window_picker::streams(&entries)?;
+    command.stdin(Stdio::from(input));
+    command.stdout(Stdio::from(output.try_clone()?));
+    watch(&state.loop_handle, command, move |state, result| {
+        state.fuzzel_watch = None;
+        // Layer destruction and pidfd readiness can be dispatched in either
+        // order; finish the transient focus before selecting an existing app.
+        state.close_launcher();
+        if result.as_ref().is_ok_and(|status| status.success()) && !state.desktop_hidden {
+            if let Ok(Some(surface)) = crate::window_picker::selection(&mut output, &entries) {
+                state.select_picked_window(surface);
+            }
+        } else if let Err(error) = result {
+            eprintln!("Could not reap window picker: {error}");
+        }
+    })
+}
+
 pub(crate) fn stop_fuzzel(state: &mut ViWm) {
     if let Some(token) = state.fuzzel_watch.take() {
         state.loop_handle.remove(token);
