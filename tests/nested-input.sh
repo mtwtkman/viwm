@@ -345,7 +345,7 @@ stop_second
 printf 'Repeated Normal resize keys adjust both split axes; old Ctrl directions no longer resize.\n'
 printf 'The requested split orientation applies once, then automatic splitting returns.\n'
 
-printf '[csd]\npreferred=client\n' >"$test_dir/foot.ini"
+printf '[main]\ntitle=viwm-ci-foot\nlocked-title=yes\n[csd]\npreferred=client\n' >"$test_dir/foot.ini"
 start_foot() {
     WAYLAND_DISPLAY=$(cat "$test_dir/socket-name") WAYLAND_DEBUG=client \
         foot -c "$test_dir/foot.ini" "$@" >"$test_dir/foot.log" 2>&1 &
@@ -499,8 +499,16 @@ printf 'foot maps a window with server-managed, frame-free decorations.\n'
 # Only entering :q closes foot. Bare q, an escaped command, and a
 # different command must not close it; command text is visible until Enter.
 wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$test_dir/foot.log"
+wait_for grep -Fq 'set_title("viwm-ci-foot")' "$test_dir/foot.log"
 xdotool key Super_L+Escape
-wait_for toolbar_image 314533 title
+# A client can have sent its first attach and received keyboard enter
+# before the host has presented its title. The previous Normal-mode bar
+# also satisfies "title", so wait for the new, fixed foot title to be
+# painted before comparing the command-dismissed raster to it.
+foot_toolbar_ready() {
+    toolbar_image 314533 title && [[ $bar_hash != "$return_bar" ]]
+}
+wait_for foot_toolbar_ready
 foot_bar=$bar_hash
 # A message is shown after Enter, not merely while the command is being typed.
 # Use the physical US-layout colon chord and synchronize each stage with
