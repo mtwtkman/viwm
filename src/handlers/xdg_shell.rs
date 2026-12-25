@@ -1014,7 +1014,8 @@ impl ViWm {
                 old + 1
             }
         } else {
-            self.workspaces.active.adjacent_workspace(false)
+            let last = range.end == self.workspaces.active.tabs.len();
+            self.workspaces.active.adjacent_workspace(last)
         };
         self.select_tab(neighbor, time);
         self.workspaces.active.remove_page(old);
