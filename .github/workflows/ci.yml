@@ -114,6 +114,10 @@ jobs:
           bash tests/nested-firefox-launch.sh ./target/debug/viwm fuzzel
           bash tests/nested-firefox-launch.sh ./target/debug/viwm wofi
           bash tests/nested-firefox-launch.sh ./target/debug/viwm fuzzel ime
+      - name: Verify wl-clipboard without transient windows
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 2
+        run: bash tests/nested-data-control.sh ./target/debug/viwm
       - name: Verify real Firefox split geometry and adjacent content
         if: github.event_name == 'pull_request'
         timeout-minutes: 3
