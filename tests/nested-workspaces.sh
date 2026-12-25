@@ -204,7 +204,7 @@ wait_for geometry twelve "$bw" "$h"
 click_key "$((half + 30))" 80 r twelve
 
 # A numbered workspace owns independent Vim-like tiled pages. Ordinary
-# applications split inside the selected page; only :tab/Super+t add pages.
+# applications split inside the selected page; :tab/Super+t explicitly launch in new pages.
 new_client tabtwo
 tabtwo_pid=${children[-1]}
 wait_for split_tile twelve
@@ -305,6 +305,70 @@ xdotool key Super_L+t
 wait_for grep -Fxq cancel "$d/launch.calls"
 wait_for strip_restored "$single_strip"
 wait_for geometry a "$half" "$h"
+
+# Detach the existing focused client, preserving its fullscreen state while
+# the sibling's source page expands. No launcher is invoked and all pages
+# stay in workspace 9 on B.
+launch_calls=$(wc -l <"$d/launch.calls")
+xdotool key Super_L+f
+wait_for geometry inner2 "$bw" "$host_height"
+xdotool key Super_L+Shift_L+t 3
+wait_for key_received inner2 3
+wait_for geometry inner2 "$bw" "$host_height"
+xdotool key Super_L+f
+wait_for geometry inner2 "$bw" "$h"
+wait_for strip_changed "$single_strip"
+detached_strip=$(title_strip)
+xdotool key Super_L+Shift_L+g 4
+wait_for key_received inner1 4
+wait_for geometry inner1 "$bw" "$h"
+wait_for strip_changed "$detached_strip"
+xdotool key Super_L+g 5
+wait_for key_received inner2 5
+wait_for strip_restored "$detached_strip"
+# Detaching a sole window would only replace the page; leave it unchanged.
+xdotool key Super_L+Shift_L+t 6
+wait_for key_received inner2 6
+wait_for strip_restored "$detached_strip"
+[[ $(wc -l <"$d/launch.calls") == "$launch_calls" ]]
+# Direct tab switching does not change the active workspace or monitor.
+xdotool key Super_L+1 7
+wait_for key_received a 7
+xdotool key Super_L+9 8
+wait_for key_received inner2 8
+wait_for strip_restored "$detached_strip"
+xdotool key Super_L+Shift_L+g 9
+wait_for key_received inner1 9
+
+# A floating window retains its geometry when detached through Ex. Its
+# source and the other previously detached tab remain independently visible.
+new_client detachfloat
+xdotool key Super_L+Shift_L+space
+wait_for geometry detachfloat "$((bw * 2 / 3))" "$((h * 2 / 3))"
+float_size=$(latest_geometry detachfloat)
+float_before=$(title_strip)
+xdotool key Super_L+Shift_L+semicolon
+xdotool type 'tabdetach'
+xdotool key Return 0
+wait_for key_received detachfloat 0
+wait_for geometry detachfloat "$((bw * 2 / 3))" "$((h * 2 / 3))"
+wait_for strip_changed "$float_before"
+float_strip=$(title_strip)
+xdotool key Super_L+Shift_L+g F7
+wait_for grep -Fq 'sym: F7' "$d/inner1.log"
+wait_for geometry inner1 "$bw" "$h"
+xdotool key Super_L+g F8
+wait_for grep -Fq 'sym: F8' "$d/detachfloat.log"
+[[ $(latest_geometry detachfloat) == "$float_size" ]]
+wait_for strip_restored "$float_strip"
+xdotool key Super_L+g F9
+wait_for grep -Fq 'sym: F9' "$d/inner2.log"
+wait_for geometry inner2 "$bw" "$h"
+xdotool key Super_L+g F10
+wait_for grep -Fq 'sym: F10' "$d/inner1.log"
+wait_for geometry a "$half" "$h"
+[[ $(wc -l <"$d/launch.calls") == "$launch_calls" ]]
+printf 'Super+g/G cycles inner pages; detach moves the existing tiled/fullscreen or floating client without a new launcher or workspace.\n'
 printf 'Independent tab pages preserve split trees, global workspace selection, fullscreen and launcher placement; toolbar shows only the current page index/count.\n'
 printf 'Global workspace numbers select existing visible/hidden workspaces on the owning monitor, create explicit IDs and preserve both monitors and client focus.\n'
 INNER

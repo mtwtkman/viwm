@@ -81,7 +81,8 @@ and cancel with Esc (or Backspace on an empty command).
 | `Super+1..9`, `Super+0` | Select workspace 1–10 globally |
 | `Super+Shift+1..9`, `Super+Shift+0` | Move the focused window to workspace 1–10 without following |
 | `Super+t` | Launch an application in a new tab of the current workspace |
-| `gt` / `gT` (Normal) | Cycle tab pages inside the current workspace |
+| `Super+g` / `Super+Shift+g` or `gt` / `gT` (Normal) | Cycle tab pages inside the current workspace |
+| `Super+Shift+t` | Move the focused window into a new tab of the current workspace |
 | `t`, `Tab` / `Shift+Tab`, `Shift+t` | Transitional local workspace creation/cycling/close (Normal) |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Move the focused window to the next/previous workspace (Normal) |
 | `f` (Normal) / `Super+f` | Toggle fullscreen |
@@ -99,6 +100,7 @@ and cancel with Esc (or Backspace on an empty command).
 | `:ws` | Launch in a new workspace |
 | `:ws N` | Select workspace number N (create if absent) |
 | `:tab` | Launch an application in a new tab of the current workspace |
+| `:tabdetach` | Move the focused window into a new tab of the current workspace |
 | `:move N` | Move the focused window to workspace N (create if absent) |
 | `:q` | Close the focused window |
 | `:exit` | Exit viwm |
@@ -168,7 +170,7 @@ No config reload is performed.
 
 Pointer motion over a visible window focuses it without a click. Keyboard focus and window moves center the compositor cursor on the selected window; active grabs, launchers, and session locks suspend automatic focus changes.
 
-Each monitor shows one globally numbered workspace, with at least one tab page. Each page owns its tiling tree, remembered focus, and fullscreen state; ordinary app launches and splits affect only the selected page. `Super+t` (or `:tab`) launches in a new page, `gt` / `gT` cycle pages without changing workspace numbers, and closing the last window removes its page if another remains. The centered title shows `[current/total]` only when the workspace contains multiple pages. Hidden empty workspaces are removed; a visible workspace remains available even without windows. Selecting a numbered workspace restores its last selected page. Fullscreen displays just the focused window on that page's output. Selecting an existing number focuses its owning monitor; a new number belongs to the current monitor. Each toolbar lists the workspaces owned by that output in ascending number order and highlights only the visible workspace on the focused output. The old monitor color keys are accepted as aliases for the workspace color keys. Directional focus and window movement can cross monitor edges;
+Each monitor shows one globally numbered workspace, with at least one tab page. Each page owns its tiling tree, remembered focus, and fullscreen state; ordinary app launches and splits affect only the selected page. `Super+t` (or `:tab`) launches in a new page, `gt` / `gT` cycle pages without changing workspace numbers, and closing the last window removes its page if another remains. `Super+Shift+t` / `:tabdetach` move the focused window to a new adjacent tab without relaunching it; moving the sole window in a page is a no-op (unless a pending client still belongs to the source). The centered title shows `[current/total]` only when the workspace contains multiple pages. Hidden empty workspaces are removed; a visible workspace remains available even without windows. Selecting a numbered workspace restores its last selected page. Fullscreen displays just the focused window on that page's output. Selecting an existing number focuses its owning monitor; a new number belongs to the current monitor. Each toolbar lists the workspaces owned by that output in ascending number order and highlights only the visible workspace on the focused output. The old monitor color keys are accepted as aliases for the workspace color keys. Directional focus and window movement can cross monitor edges;
 launchers target the active monitor.
 
 With `multi_monitor = true`, viwm exposes version 2 of
@@ -220,6 +222,9 @@ focus_left = Super+h
 move_window_left = Super+Ctrl+h
 toggle_fullscreen = Super+f
 new_tab = Super+t
+move_window_to_new_tab = Super+Shift+t
+tab_next = Super+g
+tab_previous = Super+Shift+g
 toggle_floating = Super+Shift+space
 focus_layer = Super+space
 ```
@@ -233,7 +238,7 @@ Use `workspace_1 = Super+1` or `move_to_workspace_1 = Super+Shift+1` to customiz
 Supported action names: `focus_{left,down,up,right}`,
 `move_window_{left,down,up,right}`, `resize_{height,width}_{grow,shrink}`,
 `equalize`, `toggle_fullscreen`, `toggle_floating`, `focus_layer`, `new_tab`,
-`tab_next`, `tab_previous`, `close_window`, `split_horizontal`,
+`move_window_to_new_tab`, `tab_next`, `tab_previous`, `close_window`, `split_horizontal`,
 and `split_vertical`. The same named actions can be entered as Ex commands.
 The former Super+w prefix remains temporarily compatible during migration.
 Directional moves swap aligned tiles but reparent a window across an asymmetric

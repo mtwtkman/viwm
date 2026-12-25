@@ -967,6 +967,62 @@ impl ViWm {
         self.remove_empty_inner(source_id, time);
     }
 
+    /// Detach the existing toplevel into a new page of its current numbered
+    /// workspace. No launcher, client process or new Wayland role is involved.
+    pub(crate) fn move_focused_to_new_tab(&mut self, time: u32) {
+        if self.desktop_hidden
+            || self.launcher_focus.is_some()
+            || self.seat.get_pointer().unwrap().is_grabbed()
+            || (self.seat.get_keyboard().unwrap().is_grabbed() && !self.ime_has_grab())
+        {
+            return;
+        }
+        let Some(output) = self.active_output().cloned() else {
+            return;
+        };
+        let Some(bounds) = self.tile_bounds() else {
+            return;
+        };
+        let Some(window) = self.focused_window().cloned() else {
+            return;
+        };
+        let Some(top) = window.toplevel() else {
+            return;
+        };
+        let surface = top.wl_surface().clone();
+        let source_id = self.tab().id;
+        // The empty source would immediately be deleted, so just keep its
+        // original identity if this is the only window and no remap/launch
+        // is already awaiting that tab.
+        if self.tab().find_window(&|other| other != &window).is_none()
+            && !self
+                .pending_toplevels
+                .values()
+                .any(|pending| pending.target_tab() == Some(source_id))
+        {
+            return;
+        }
+        let Some(index) = self.workspaces.create_inner_page(&output, Some(source_id)) else {
+            return;
+        };
+        let replacement = self.tab().layout.close_neighbor(&window).cloned();
+        let page = self.tab_mut();
+        let floating = page.remove_window(&window);
+        let fullscreen = page.fullscreen.take();
+        page.focus = replacement
+            .as_ref()
+            .or_else(|| page.last_window())
+            .and_then(Window::toplevel)
+            .map(|top| top.wl_surface().clone());
+        let destination = &mut self.workspaces.active.tabs[index];
+        destination.insert_window(window, None, bounds, None, floating);
+        destination.fullscreen = fullscreen.filter(|root| root == &surface);
+        destination.focus = Some(surface);
+        self.last_directional_focus = None;
+        self.select_tab(index, time);
+        self.remove_empty_inner(source_id, time);
+    }
+
     fn remove_empty_inner(&mut self, id: u64, time: u32) {
         let multiple = self
             .workspaces

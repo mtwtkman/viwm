@@ -144,6 +144,7 @@ pub(super) fn named_action(name: &str) -> Option<KeyboardAction> {
         "toggle_floating" => ToggleFloating,
         "focus_layer" => FocusLayer,
         "new_tab" => LaunchFuzzel(Some(LaunchPlacement::Tab)),
+        "move_window_to_new_tab" => MoveWindowToNewTab,
         "tab_next" => CycleTab { backwards: false },
         "tab_previous" => CycleTab { backwards: true },
         "close_window" => CloseFocusedWindow,
@@ -256,6 +257,21 @@ const DEFAULT: &[Binding] = &[
         SUPER,
         KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Tab)),
     ),
+    Binding::new(
+        keysyms::KEY_t,
+        SUPER | SHIFT,
+        KeyboardAction::MoveWindowToNewTab,
+    ),
+    Binding::new(
+        keysyms::KEY_g,
+        SUPER,
+        KeyboardAction::CycleTab { backwards: false },
+    ),
+    Binding::new(
+        keysyms::KEY_g,
+        SUPER | SHIFT,
+        KeyboardAction::CycleTab { backwards: true },
+    ),
     Binding::new(keysyms::KEY_equal, SUPER, KeyboardAction::Equalize),
     Binding::new(keysyms::KEY_1, SUPER, KeyboardAction::SelectWorkspace(1)),
     Binding::new(keysyms::KEY_2, SUPER, KeyboardAction::SelectWorkspace(2)),
@@ -354,6 +370,40 @@ mod tests {
         assert_eq!(
             lookup(&[], keysyms::KEY_t.into(), true, false, false, false),
             Some(KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Tab)))
+        );
+        assert_eq!(
+            lookup(&[], keysyms::KEY_g.into(), true, false, false, false),
+            Some(KeyboardAction::CycleTab { backwards: false })
+        );
+        assert_eq!(
+            lookup(&[], keysyms::KEY_G.into(), true, false, false, true),
+            Some(KeyboardAction::CycleTab { backwards: true })
+        );
+        assert_eq!(
+            lookup(&[], keysyms::KEY_t.into(), true, false, false, true),
+            Some(KeyboardAction::MoveWindowToNewTab)
+        );
+        assert_eq!(
+            named_action("move_window_to_new_tab"),
+            Some(KeyboardAction::MoveWindowToNewTab)
+        );
+        let remapped = Binding::resolve(vec![
+            binding("tab_next", "Alt+g"),
+            binding("tab_previous", "Alt+Shift+g"),
+            binding("move_window_to_new_tab", "Alt+Shift+t"),
+        ])
+        .unwrap();
+        assert_eq!(
+            lookup(&remapped, keysyms::KEY_g.into(), true, false, false, false),
+            None
+        );
+        assert_eq!(
+            lookup(&remapped, keysyms::KEY_g.into(), false, false, true, false),
+            Some(KeyboardAction::CycleTab { backwards: false })
+        );
+        assert_eq!(
+            lookup(&remapped, keysyms::KEY_t.into(), false, false, true, true),
+            Some(KeyboardAction::MoveWindowToNewTab)
         );
         assert_eq!(
             named_action("tab_next"),
