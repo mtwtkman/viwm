@@ -18,6 +18,7 @@ mod network;
 mod output;
 mod power;
 mod resources;
+mod scene;
 mod startup;
 mod state;
 mod title_font;

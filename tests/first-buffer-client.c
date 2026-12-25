@@ -192,6 +192,15 @@ int main(void) {
         int fd = memfd_create("viwm-first-buffer-test", MFD_CLOEXEC);
         if (fd < 0 || ftruncate(fd, bytes) < 0)
             return 5;
+        const char *color = getenv("VIWM_TEST_BUFFER_COLOR");
+        if (color) {
+            uint32_t *pixels = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+            if (pixels == MAP_FAILED) return 17;
+            uint32_t value = (uint32_t)strtoul(color, NULL, 16);
+            for (int32_t i = 0; i < width * height; ++i)
+                pixels[i] = value;
+            munmap(pixels, bytes);
+        }
         struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, bytes);
         struct wl_buffer *buffer = wl_shm_pool_create_buffer(
             pool, 0, width, height, width * 4, WL_SHM_FORMAT_XRGB8888);
@@ -207,7 +216,19 @@ int main(void) {
 
         command = getchar();
         while (command == 't' || command == 'v' || command == 'a' ||
-               command == 'p' || command == 'c' || command == 'x') {
+               command == 'p' || command == 'c' || command == 'x' || command == 'g') {
+            if (command == 'g') {
+                if (wl_display_roundtrip(display) < 0 || width < 1 || height < 1)
+                    return 18;
+                xdg_surface_set_window_geometry(xdg, 0, 0, width, height);
+                wl_surface_commit(surface);
+                if (wl_display_roundtrip(display) < 0)
+                    return 19;
+                printf("geometry %d %d\n", width, height);
+                fflush(stdout);
+                command = getchar();
+                continue;
+            }
             if (command == 'p' || command == 'c' || command == 'x') {
                 if (command == 'c' && (!dialog.top && !show_dialog(display, top, &dialog)))
                     return 15;

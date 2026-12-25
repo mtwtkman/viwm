@@ -943,10 +943,9 @@ impl ViWm {
                     if let Some(output) = output {
                         self.activate_workspace(&output);
                     }
-                    if let Some((window, _loc)) = self
-                        .space
-                        .element_under(pointer.current_location())
-                        .map(|(w, l)| (w.clone(), l))
+                    if let Some(window) = self
+                        .window_surface_under(pointer.current_location())
+                        .map(|(w, _, _)| w.clone())
                     {
                         self.raise_window(&window);
                         self.set_window_focus(

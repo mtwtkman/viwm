@@ -5,7 +5,7 @@ use std::{
 };
 
 use smithay::{
-    desktop::{PopupGrab, PopupManager, Space, Window, WindowSurfaceType},
+    desktop::{PopupGrab, PopupManager, Space, Window},
     input::{keyboard::Keycode, pointer::CursorImageStatus, Seat, SeatState},
     output::Output,
     reexports::{
@@ -470,13 +470,8 @@ impl ViWm {
         if self.on_toolbar(pos) {
             return None;
         }
-        self.space
-            .element_under(pos)
-            .and_then(|(window, location)| {
-                window
-                    .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
-                    .map(|(s, p)| (s, (p + location).to_f64()))
-            })
+        self.window_surface_under(pos)
+            .map(|(_, surface, location)| (surface, location))
     }
 
     pub(crate) fn show_toolbar_on(&self, output: &Output) -> bool {

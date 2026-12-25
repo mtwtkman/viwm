@@ -9,6 +9,7 @@ use smithay::{
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
                 solid::SolidColorRenderElement,
                 surface::WaylandSurfaceRenderElement,
+                utils::CropRenderElement,
                 Kind,
             },
             gles::{GlesError, GlesRenderer},
@@ -302,7 +303,8 @@ smithay::backend::renderer::element::render_elements! {
     pub(crate) DesktopOverlay<R> where R: ImportMem + ImportAll;
     Memory=MemoryRenderBufferRenderElement<R>,
     Cursor=SolidColorRenderElement,
-    ClientCursor=WaylandSurfaceRenderElement<R>,
+    Surface=WaylandSurfaceRenderElement<R>,
+    CroppedSurface=CropRenderElement<WaylandSurfaceRenderElement<R>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

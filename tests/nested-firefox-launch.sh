@@ -218,6 +218,19 @@ if [[ $3 == resize ]]; then
         wait_for pixel "$((left+45))" "$((24+upper-50))" 168040
         wait_for pixel "$((left+45))" "$((24+h-50))" 284bad
     done
+    # The next split is narrower than Firefox's advertised minimum. It
+    # cannot always resize to the tile but must never cover its neighbour.
+    xdotool mousemove --window "$host" "$((left+right/2))" "$((24+h-70))"
+    sleep .2
+    launch vsp
+    verify_input viwm-resize-fourth a46b12
+    middle=$((left+right/2))
+    wait_for pixel "$((middle-45))" "$((24+h-50))" 284bad
+    wait_for pixel "$((middle+45))" "$((24+h-50))" a46b12
+    xdotool mousemove --window "$host" "$((middle-80))" "$((24+h-75))"
+    sleep .2
+    wait_for pixel "$((middle+45))" "$((24+h-50))" a46b12
+    printf 'A minimum-size Firefox buffer cannot paint over its adjacent tile.\n'
     if [[ -n ${VIWM_LAYOUT_DIAGNOSTIC:-} ]]; then
         grep -Fq 'viwm-layout: configure' "$d/viwm.log"
         grep -Fq 'viwm-layout: commit' "$d/viwm.log"
