@@ -111,7 +111,24 @@ wait_for python3 "$2/toolbar-pixels.py" "$host" workspace 8 24 467a58 f4f0d0
 wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 8))" 24 243148 fae29c
 xdotool key Super_L+w l b
 wait_for grep -Fq "utf8: 'b'" "$rightlog"
-printf 'Directional focus crosses two adjacent outputs without changing Insert mode.\n'
+# Real client pointer coordinates on the destination output are local,
+# regardless of the output's global offset.
+pointer_center() {
+    local log=$1 w=$2
+    awk -v x="$((w/2))" -v y="$((height/2))" '
+        /wl_pointer.*(motion|enter):/ && /x, y:/ {
+            split($0,a,"x, y: "); split(a[2],b,", "); px=b[1]+0; py=b[2]+0; seen=1
+        }
+        END { exit !(seen && (px-x)^2 <= 4 && (py-y)^2 <= 4) }
+    ' "$log"
+}
+wait_for pointer_center "$rightlog" "$((host_width-half))"
+xdotool key Super_L+w h
+wait_for pointer_center "$left" "$half"
+xdotool mousemove --window "$host" "$((half+30))" 100 key 7
+wait_for grep -Fq "utf8: '7'" "$rightlog"
+wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 8))" 24 467a58 f4f0d0
+printf 'Directional focus crosses and centers the cursor on adjacent outputs; mouse hover switches output focus without a click.\n'
 
 # A background window closing on the other monitor cannot steal focus.
 xdotool key Super_L+w h

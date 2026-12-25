@@ -756,6 +756,57 @@ impl ViWm {
         }
     }
 
+    /// Focus follows genuine pointer movement, not scene updates or a
+    /// compositor-initiated warp. Do not switch keyboard focus while a
+    /// popup, drag, launcher, lock or command owns input.
+    fn focus_hovered_window(&mut self, serial: Serial) {
+        let pointer = self.seat.get_pointer().unwrap();
+        let keyboard = self.seat.get_keyboard().unwrap();
+        if self.desktop_hidden
+            || self.launcher_focus.is_some()
+            || pointer.is_grabbed()
+            || (keyboard.is_grabbed() && !self.ime_has_grab())
+            || self.modal_sequence.command().is_some()
+        {
+            return;
+        }
+        let Some(surface) = pointer.current_focus() else {
+            return;
+        };
+        let focused = keyboard.current_focus();
+        if focused.as_ref() == Some(&surface) {
+            return;
+        }
+        let root = self.popup_window_root(&surface);
+        if focused.as_ref() == Some(&root) {
+            return;
+        }
+        let Some((output, index, window)) = self.workspaces.locate_window(&root) else {
+            return;
+        };
+        if self
+            .workspaces
+            .get(output)
+            .is_none_or(|owner| owner.active_tab != index)
+            || self.space.element_location(window).is_none()
+        {
+            return;
+        }
+        let output = output.clone();
+        let window = window.clone();
+        if !self.activate_workspace(&output) {
+            return;
+        }
+        self.clear_activation();
+        self.raise_window(&window);
+        self.set_window_focus(Some(root), serial);
+        for top in self.space.elements().filter_map(|window| window.toplevel()) {
+            if top.is_initial_configure_sent() {
+                top.send_pending_configure();
+            }
+        }
+    }
+
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         // Smithay's ended grab restores the old pointer position and consumes
         // the first motion. Retire it before dispatching that event.
@@ -805,17 +856,19 @@ impl ViWm {
                     return;
                 };
                 let under = self.surface_under(pos);
+                let serial = SERIAL_COUNTER.next_serial();
                 pointer.motion(
                     self,
                     under,
                     &MotionEvent {
                         location: pos,
-                        serial: SERIAL_COUNTER.next_serial(),
+                        serial,
                         time: event.time_msec(),
                     },
                 );
                 pointer.frame(self);
                 self.sync_cursor_output();
+                self.focus_hovered_window(serial);
             }
             InputEvent::PointerMotionAbsolute { event, .. } => {
                 let Some(output_geo) = crate::output::combined_bounds(self.pointer_geometry())
@@ -846,6 +899,7 @@ impl ViWm {
                 );
                 pointer.frame(self);
                 self.sync_cursor_output();
+                self.focus_hovered_window(serial);
             }
             InputEvent::PointerButton { event, .. } => {
                 let pointer = self.seat.get_pointer().unwrap();

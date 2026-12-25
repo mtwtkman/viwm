@@ -339,8 +339,10 @@ impl ViWm {
                 }
             }
             self.set_window_focus(focus, SERIAL_COUNTER.next_serial());
+            self.follow_window_focus(Clock::<Monotonic>::new().now().as_millis());
+        } else {
+            self.refresh_pointer(Clock::<Monotonic>::new().now().as_millis());
         }
-        self.refresh_pointer(Clock::<Monotonic>::new().now().as_millis());
     }
 
     pub(crate) fn commit_toplevel(&mut self, root: &WlSurface, is_root_commit: bool) {
@@ -566,7 +568,11 @@ impl ViWm {
         if activate && !self.tab().floating.is_empty() {
             self.raise_window(&window);
         }
-        self.refresh_pointer(time);
+        if activate {
+            self.follow_window_focus(time);
+        } else {
+            self.refresh_pointer(time);
+        }
     }
 
     fn map_background_toplevel(&mut self, pending: PendingToplevel, output: &Output, time: u32) {
@@ -892,7 +898,7 @@ impl ViWm {
                 top.send_pending_configure();
             }
         }
-        self.refresh_pointer(time);
+        self.follow_window_focus(time);
     }
 
     /// Vim-like gt/gT select an independent tiled page inside the current
@@ -1129,25 +1135,78 @@ impl ViWm {
                 top.send_pending_configure();
             }
         }
-        self.refresh_pointer(time);
+        self.follow_window_focus(time);
+    }
+
+    /// Move the compositor cursor once, using the same output-relative tile
+    /// rectangle as retile_output. Do not feed this synthetic motion back
+    /// into focus-follows-mouse; a floating window may cover a focused tile.
+    /// This is only called for foreground focus/keyboard movement, never
+    /// client commits, background layout changes, or real pointer motion.
+    pub(crate) fn follow_window_focus(&mut self, time: u32) {
+        if self.desktop_hidden
+            || self.launcher_focus.is_some()
+            || self.seat.get_pointer().unwrap().is_grabbed()
+            || (self.seat.get_keyboard().unwrap().is_grabbed() && !self.ime_has_grab())
+        {
+            return;
+        }
+        let rect = self.focused_window().and_then(|window| {
+            // A hidden or unmapped root must not displace the cursor.
+            self.space.element_location(window)?;
+            let bounds = self.tile_bounds()?;
+            if self.tab().fullscreen.as_ref().is_some_and(|root| {
+                window
+                    .toplevel()
+                    .is_some_and(|top| top.wl_surface() == root)
+            }) {
+                return self.active_output_geometry();
+            }
+            if let Some(geometry) = self.tab().floating_geometry(window) {
+                return Some(geometry.resolve(bounds));
+            }
+            self.tab()
+                .layout
+                .placements(bounds)
+                .into_iter()
+                .find(|(candidate, _)| candidate == window)
+                .map(|(_, rect)| inset_internal_edges(rect, bounds))
+        });
+        if let Some(rect) = rect {
+            let position = rect.loc.to_f64()
+                + smithay::utils::Point::from((
+                    f64::from(rect.size.w) / 2.0,
+                    f64::from(rect.size.h) / 2.0,
+                ));
+            self.position_pointer(position, time);
+        } else {
+            self.refresh_pointer(time);
+        }
     }
 
     pub(crate) fn refresh_pointer(&mut self, time: u32) {
+        let location = self.seat.get_pointer().unwrap().current_location();
+        self.position_pointer(location, time);
+    }
+
+    fn position_pointer(
+        &mut self,
+        desired: smithay::utils::Point<f64, smithay::utils::Logical>,
+        time: u32,
+    ) {
         if self.desktop_hidden || self.seat.get_pointer().unwrap().is_grabbed() {
             return;
         }
-        let serial = SERIAL_COUNTER.next_serial();
         let pointer = self.seat.get_pointer().unwrap();
-        let location =
-            crate::output::clamp_pointer(self.pointer_geometry(), pointer.current_location())
-                .unwrap_or_else(|| pointer.current_location());
+        let location = crate::output::clamp_pointer(self.pointer_geometry(), desired)
+            .unwrap_or_else(|| pointer.current_location());
         let under = self.surface_under(location);
         pointer.motion(
             self,
             under,
             &MotionEvent {
                 location,
-                serial,
+                serial: SERIAL_COUNTER.next_serial(),
                 time,
             },
         );
@@ -1282,7 +1341,7 @@ impl ViWm {
         self.last_directional_focus = None;
         self.retile();
         self.raise_window(&window);
-        self.refresh_pointer(time);
+        self.follow_window_focus(time);
     }
 
     pub(crate) fn focus_layer(&mut self, time: u32) {
@@ -1311,7 +1370,7 @@ impl ViWm {
                 top.send_pending_configure();
             }
         }
-        self.refresh_pointer(time);
+        self.follow_window_focus(time);
     }
 
     pub(crate) fn resize_focused_size(&mut self, axis: Axis, grow: bool, time: u32) {
@@ -1376,7 +1435,7 @@ impl ViWm {
                 if let Some(geometry) = self.tab_mut().floating_geometry_mut(&window) {
                     if geometry.move_by(bounds, direction) {
                         self.retile();
-                        self.refresh_pointer(time);
+                        self.follow_window_focus(time);
                     } else {
                         let placed = [(window.clone(), geometry.resolve(bounds))];
                         self.move_or_focus_output(&placed, Some(&window), direction, true, time);
@@ -1455,11 +1514,10 @@ impl ViWm {
                         direction,
                     )
                 };
-                // Keyboard focus follows the moved window, and the pointer
-                // is retargeted to whichever tile is under it.
+                // Both keyboard focus and cursor follow the moved window.
                 if changed {
                     self.retile();
-                    self.refresh_pointer(time);
+                    self.follow_window_focus(time);
                 }
             }
             return;
@@ -1469,6 +1527,7 @@ impl ViWm {
         };
         self.raise_window(target);
         let destination = target.toplevel().map(|top| top.wl_surface().clone());
+        let changed = origin != destination;
         self.set_window_focus(destination.clone(), SERIAL_COUNTER.next_serial());
         if let (Some(from), Some(to)) = (origin, destination) {
             if self
@@ -1485,6 +1544,9 @@ impl ViWm {
             if top.is_initial_configure_sent() {
                 top.send_pending_configure();
             }
+        }
+        if changed {
+            self.follow_window_focus(time);
         }
     }
 
@@ -1630,7 +1692,7 @@ impl ViWm {
                 top.send_pending_configure();
             }
         }
-        self.refresh_pointer(time);
+        self.follow_window_focus(time);
         true
     }
 
