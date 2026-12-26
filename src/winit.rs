@@ -104,6 +104,7 @@ pub fn init_winit(
                             lock_frame = frame;
                         } else {
                             let mut overlays = cursor.elements(renderer, state, &output).unwrap();
+                            state.append_layer_overlays(renderer, &output, &mut overlays);
                             let bar = toolbar
                                 .elements(renderer, size.w, size.h, state, &output)
                                 .unwrap();

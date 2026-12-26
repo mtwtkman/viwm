@@ -933,6 +933,9 @@ impl ViWm {
                 if ButtonState::Pressed == button_state
                     && !pointer.is_grabbed()
                     && self.launcher_focus.is_none()
+                    && self
+                        .passive_surface_under(pointer.current_location())
+                        .is_none()
                     && !self.on_toolbar(pointer.current_location())
                 {
                     let output = self

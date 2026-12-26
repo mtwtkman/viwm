@@ -1,4 +1,4 @@
-//! Transient layer-shell launcher support.
+//! Exclusive launchers and non-focusing top/overlay layer-shell surfaces.
 use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
     desktop::{layer_map_for_output, LayerSurface, WindowSurfaceType},
@@ -37,21 +37,13 @@ impl WlrLayerShellHandler for ViWm {
     ) {
         let origin = launch_origin(surface.wl_surface())
             .filter(|output| self.workspace_for_output(output).is_some());
-        let output = if origin.is_some() {
-            // A configured launcher may explicitly select another monitor.
-            // Its layer is allowed there, but its selected application keeps
-            // the original launch route's placement and output.
-            match requested_output.as_ref() {
-                Some(requested) => Output::from_resource(requested)
-                    .filter(|output| self.workspace_for_output(output).is_some()),
-                None => origin,
-            }
-        } else {
-            self.active_output().cloned().filter(|output| {
-                requested_output
-                    .as_ref()
-                    .is_none_or(|r| Output::from_resource(r).as_ref() == Some(output))
-            })
+        // Passive overlays may target any enabled output. An exclusive
+        // non-routed launcher must still use the focused output (checked on
+        // its first commit, when keyboard interactivity is actually known).
+        let output = match requested_output.as_ref() {
+            Some(requested) => Output::from_resource(requested)
+                .filter(|output| self.workspace_for_output(output).is_some()),
+            None => origin.or_else(|| self.active_output().cloned()),
         };
         if self.desktop_hidden || !matches!(layer, Layer::Top | Layer::Overlay) {
             surface.send_close();
@@ -61,29 +53,17 @@ impl WlrLayerShellHandler for ViWm {
             surface.send_close();
             return;
         };
-        if self.launcher_layer().is_some() {
-            surface.send_close();
-            return;
-        }
-        let mut map = layer_map_for_output(&output);
-        if map.layers().next().is_some()
-            || map
-                .map_layer(&LayerSurface::new(surface.clone(), namespace))
-                .is_err()
+        if layer_map_for_output(&output)
+            .map_layer(&LayerSurface::new(surface.clone(), namespace))
+            .is_err()
         {
             surface.send_close();
-        } else if let Some(intent) = launch_intent(surface.wl_surface()) {
-            // Register only the client that actually owns the accepted
-            // launcher layer, not every app connecting to its launch socket.
-            intent.register_launcher(surface.wl_surface());
         }
     }
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
-        if let Some((output, layer)) = self.launcher_layer() {
-            if layer.layer_surface() == &surface {
-                self.remove_launcher(&output, &layer);
-            }
+        if let Some((output, layer)) = self.layer_for_root(surface.wl_surface()) {
+            self.remove_layer(&output, &layer);
         }
     }
 }
@@ -91,34 +71,63 @@ impl WlrLayerShellHandler for ViWm {
 smithay::delegate_layer_shell!(ViWm);
 
 impl ViWm {
-    fn launcher_layer(&self) -> Option<(Output, LayerSurface)> {
+    fn layer_for_root(&self, root: &WlSurface) -> Option<(Output, LayerSurface)> {
         self.space.outputs().find_map(|output| {
             let map = layer_map_for_output(output);
-            let layer = map.layers().next()?.clone();
+            let layer = map
+                .layers()
+                .find(|layer| layer.wl_surface() == root)?
+                .clone();
             Some((output.clone(), layer))
         })
     }
 
+    fn launcher_layer(&self) -> Option<(Output, LayerSurface)> {
+        self.layer_for_root(self.launcher_surface.as_ref()?)
+    }
+
     pub(crate) fn commit_launcher(&mut self, surface: &WlSurface) {
-        let Some((output, layer)) = self.launcher_layer() else {
+        let Some((output, layer)) = self.layer_for_root(surface) else {
             return;
         };
-        if layer.wl_surface() != surface {
-            return;
-        }
         let shell = layer.layer_surface();
         let state = layer.cached_state();
-        if !matches!(state.layer, Layer::Top | Layer::Overlay)
-            || matches!(state.exclusive_zone, ExclusiveZone::Exclusive(_))
-            || state.keyboard_interactivity != KeyboardInteractivity::Exclusive
+        let was_launcher = self.launcher_surface.as_ref() == Some(surface);
+        let exclusive = state.keyboard_interactivity == KeyboardInteractivity::Exclusive;
+        let valid = matches!(state.layer, Layer::Top | Layer::Overlay)
+            && !matches!(state.exclusive_zone, ExclusiveZone::Exclusive(_))
+            && (exclusive || state.keyboard_interactivity == KeyboardInteractivity::None)
+            && (!was_launcher || exclusive);
+        let routed = launch_intent(surface);
+        if !valid
+            || (exclusive
+                && (self.desktop_hidden
+                    || self
+                        .launcher_surface
+                        .as_ref()
+                        .is_some_and(|root| root != surface)
+                    || (routed.is_none() && self.active_output() != Some(&output))))
         {
             shell.send_close();
-            self.remove_launcher(&output, &layer);
+            self.remove_layer(&output, &layer);
             return;
+        }
+        if exclusive && !was_launcher {
+            self.launcher_surface = Some(surface.clone());
+            if let Some(intent) = routed {
+                // Only a validated exclusive launcher can authorize the
+                // serial-less launch route; passive notifications cannot.
+                intent.register_launcher(surface);
+            }
         }
         layer_map_for_output(&output).arrange();
         shell.send_pending_configure();
 
+        // Passive surfaces never acquire keyboard focus or alter WM mode.
+        // They are rendered and receive pointer events as ordinary overlays.
+        if !exclusive {
+            return;
+        }
         let mapped =
             with_renderer_surface_state(surface, |s| s.buffer().is_some()).unwrap_or(false);
         if mapped && self.launcher_focus.is_none() && !self.desktop_hidden {
@@ -144,13 +153,24 @@ impl ViWm {
     pub(crate) fn close_launcher(&mut self) {
         if let Some((output, layer)) = self.launcher_layer() {
             layer.layer_surface().send_close();
-            self.remove_launcher(&output, &layer);
+            self.remove_layer(&output, &layer);
         }
     }
 
-    fn remove_launcher(&mut self, output: &Output, layer: &LayerSurface) {
+    pub(crate) fn close_output_layers(&mut self, output: &Output) {
+        let layers: Vec<_> = layer_map_for_output(output).layers().cloned().collect();
+        for layer in layers {
+            layer.layer_surface().send_close();
+            self.remove_layer(output, &layer);
+        }
+    }
+
+    fn remove_layer(&mut self, output: &Output, layer: &LayerSurface) {
         layer_map_for_output(output).unmap_layer(layer);
-        self.restore_launcher_focus();
+        if self.launcher_surface.as_ref() == Some(layer.wl_surface()) {
+            self.launcher_surface = None;
+            self.restore_launcher_focus();
+        }
     }
 
     pub(crate) fn insert_on_launch_focus(&mut self, target: WlSurface) {
@@ -222,13 +242,40 @@ impl ViWm {
             .map(|(surface, relative)| (surface, (relative + loc).to_f64()))
     }
 
+    pub(crate) fn passive_surface_under(
+        &self,
+        pos: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        let output = self.space.output_under(pos).next()?;
+        let output_loc = self.space.output_geometry(output)?.loc;
+        let map = layer_map_for_output(output);
+        for class in [Layer::Overlay, Layer::Top] {
+            for layer in map.layers_on(class).rev().filter(|layer| {
+                layer.cached_state().keyboard_interactivity == KeyboardInteractivity::None
+            }) {
+                let Some(geo) = map.layer_geometry(layer) else {
+                    continue;
+                };
+                let loc = geo.loc + output_loc;
+                if let Some((surface, relative)) = layer.surface_under(
+                    pos - loc.to_f64(),
+                    WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE,
+                ) {
+                    return Some((surface, (relative + loc).to_f64()));
+                }
+            }
+        }
+        None
+    }
+
     pub(crate) fn arrange_launcher(&self, output: &Output) {
         layer_map_for_output(output).arrange();
     }
 
     pub(crate) fn launcher_frame(&self, output: &Output) {
-        if let Some((owner, layer)) = self.launcher_layer().filter(|(owner, _)| owner == output) {
-            layer.send_frame(&owner, self.start_time.elapsed(), None, |_, _| {
+        let map = layer_map_for_output(output);
+        for layer in map.layers() {
+            layer.send_frame(output, self.start_time.elapsed(), None, |_, _| {
                 Some(output.clone())
             });
         }

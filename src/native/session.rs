@@ -415,6 +415,7 @@ impl OutputScanout {
                 }
             } else {
                 let mut overlays = cursor.elements(renderer, state, &self.output)?;
+                state.append_layer_overlays(renderer, &self.output, &mut overlays);
                 let bar = self
                     .toolbar
                     .elements(renderer, size.w, size.h, state, &self.output)?;

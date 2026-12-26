@@ -89,6 +89,7 @@ pub struct ViWm {
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
     pub(crate) layer_shell_state: WlrLayerShellState,
+    pub(crate) launcher_surface: Option<WlSurface>,
     pub(crate) launcher_focus: Option<crate::handlers::launcher::LauncherFocus>,
     pub(crate) activation_state: XdgActivationState,
     pub(crate) activation_input: Option<crate::handlers::activation::ActivationInput>,
@@ -251,6 +252,7 @@ impl ViWm {
             compositor_state,
             xdg_shell_state,
             layer_shell_state,
+            launcher_surface: None,
             launcher_focus: None,
             activation_state,
             activation_input: None,
@@ -290,6 +292,7 @@ impl ViWm {
         }
         let time = Clock::<Monotonic>::new().now().as_millis();
         self.close_launcher();
+        self.close_output_layers(output);
         self.dismiss_popup_grab(time);
         let was_active = self.active_output() == Some(output);
         let old_focus = self.desktop_return_focus();
@@ -465,6 +468,9 @@ impl ViWm {
         }
         if self.launcher_focus.is_some() {
             return self.launcher_surface_under(pos);
+        }
+        if let Some(surface) = self.passive_surface_under(pos) {
+            return Some(surface);
         }
         if self.on_toolbar(pos) {
             return None;

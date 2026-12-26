@@ -326,6 +326,7 @@ pub(super) fn init(
                                 );
                             } else {
                                 let mut overlay = cursor.elements(renderer, state, output).unwrap();
+                                state.append_layer_overlays(renderer, output, &mut overlay);
                                 overlay.extend(
                                     toolbar
                                         .elements(
