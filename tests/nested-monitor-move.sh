@@ -71,8 +71,21 @@ new_client() {
     children+=("$!")
     wait_for grep -Eq "$enter_pattern" "$d/$1.log"
 }
+# A configure is not proof the client has committed its newly sized
+# buffer. Wait for a real pointer event at the requested pixel before
+# clicking, especially when moving a small tile to a larger output tile.
+pointer_events() {
+    grep -Ec 'wl_pointer[^]]*\][[:space:]]+(enter|motion):' "$d/$1.log" || :
+}
+pointer_hit() {
+    xdotool mousemove --window "$host" "$(($1 - 1))" "$2" mousemove --window "$host" "$1" "$2"
+    (( $(pointer_events "$3") > $4 ))
+}
 click_key() {
-    xdotool mousemove --window "$host" "$1" "$2" click 1 key "$3"
+    local before
+    before=$(pointer_events "$4")
+    wait_for pointer_hit "$1" "$2" "$4" "$before"
+    xdotool click 1 key "$3"
     wait_for key_received "$4" "$3"
 }
 
