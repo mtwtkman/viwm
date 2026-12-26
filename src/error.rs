@@ -10,8 +10,14 @@ use smithay::{
 #[derive(Debug)]
 pub(crate) enum InitError {
     Keyboard(keyboard::Error),
-    StartClient { program: OsString, source: io::Error },
-    ReadKeymap { path: OsString, source: io::Error },
+    StartClient {
+        program: OsString,
+        source: io::Error,
+    },
+    ReadKeymap {
+        path: OsString,
+        source: io::Error,
+    },
     Keymap(keyboard::Error),
     Socket(BindError),
     RegisterListener(calloop::Error),
