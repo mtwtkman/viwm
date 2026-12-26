@@ -77,7 +77,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let options = session_options("", args)?;
-    appearance::initialize(options.config.as_deref())?;
+    appearance::initialize(options.config.as_deref(), options.launcher.as_deref())?;
     let keymap = options.load_keymap()?;
     let startup = startup::resolve(options.startup.as_deref(), options.no_startup);
     let mut event_loop: EventLoop<ViWm> = EventLoop::try_new()?;
