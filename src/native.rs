@@ -239,6 +239,35 @@ fn output_topology(selected: &InlineList<OutputSpec>) -> OutputTopology {
 
 type RunResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+/// Distinguish a device/connector absence from unrelated OS NotFound errors.
+/// Only the former can safely wait indefinitely for a udev notification.
+#[derive(Debug, PartialEq, Eq)]
+enum NativeDeviceError {
+    NoDrmDevices,
+    NoConnectedOutput,
+    NoScanoutBuffers,
+    NoEnabledConnector,
+    RequestedModeUnavailable,
+    RequestedOutputsUnavailable,
+    MissingCurrentMode,
+}
+
+impl std::fmt::Display for NativeDeviceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NoDrmDevices => "No DRM devices found for the session seat",
+            Self::NoConnectedOutput => "No connected output with a compatible CRTC and mode",
+            Self::NoScanoutBuffers => "Connected outputs could not obtain scanout buffers",
+            Self::NoEnabledConnector => "No enabled connector in configuration",
+            Self::RequestedModeUnavailable => "Requested mode is no longer available",
+            Self::RequestedOutputsUnavailable => "Requested outputs could not all obtain scanout",
+            Self::MissingCurrentMode => "Native scanout has no current output mode",
+        })
+    }
+}
+
+impl std::error::Error for NativeDeviceError {}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FrameId(u64);
 
@@ -302,11 +331,7 @@ impl NativeDevice {
         let mut devices = udev.device_list().collect::<Vec<_>>();
         devices.sort_by(|a, b| a.1.cmp(b.1));
         if devices.is_empty() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "No DRM devices found for the session seat",
-            )
-            .into());
+            return Err(NativeDeviceError::NoDrmDevices.into());
         }
 
         let mut saw_connected = false;
@@ -340,7 +365,7 @@ impl NativeDevice {
                 })
             });
             if fallback && strict_enabled.is_some() {
-                return Err(std::io::Error::other("No enabled connector in configuration").into());
+                return Err(NativeDeviceError::NoEnabledConnector.into());
             }
             let drm_fd = DrmDeviceFd::new(DeviceFd::from(device.try_clone()?));
             let (mut drm, drm_notifier) = DrmDevice::new(drm_fd.clone(), multi_monitor)?;
@@ -398,9 +423,7 @@ impl NativeDevice {
                     } else if strict_enabled.is_some() {
                         let _ = device.drm.reset_state();
                         device.drm.pause();
-                        return Err(
-                            std::io::Error::other("Requested mode is no longer available").into(),
-                        );
+                        return Err(NativeDeviceError::RequestedModeUnavailable.into());
                     }
                 }
                 match device.create_output(spec) {
@@ -422,10 +445,7 @@ impl NativeDevice {
                 {
                     let _ = device.drm.reset_state();
                     device.drm.pause();
-                    return Err(std::io::Error::other(
-                        "Requested outputs could not all obtain scanout",
-                    )
-                    .into());
+                    return Err(NativeDeviceError::RequestedOutputsUnavailable.into());
                 }
             }
             if outputs.iter().next().is_some() {
@@ -437,16 +457,9 @@ impl NativeDevice {
         }
 
         if saw_connected {
-            return Err(std::io::Error::other(
-                "Connected outputs could not obtain scanout buffers",
-            )
-            .into());
+            return Err(NativeDeviceError::NoScanoutBuffers.into());
         }
-        Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "No connected output with a compatible CRTC and mode",
-        )
-        .into())
+        Err(NativeDeviceError::NoConnectedOutput.into())
     }
 
     fn topology_changed(&self, fd: &SeatFd) -> std::io::Result<bool> {

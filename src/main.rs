@@ -107,7 +107,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var_os("VIWM_TEST_AUDIO_KEYS").is_some_and(|value| value == "1") {
         volume::watch(&event_loop.handle(), &mut state)?;
     }
-    crate::winit::init_winit(&mut event_loop, &mut state)?;
+    let nested_failure = crate::winit::init_winit(&mut event_loop, &mut state)?;
     #[cfg(feature = "test-privacy-shield")]
     if std::env::var_os("VIWM_TEST_SESSION_LOCK").is_some_and(|value| value == "1") {
         state.enable_session_lock();
@@ -122,10 +122,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     startup::run(&state, startup.as_deref());
 
-    event_loop.run(None, &mut state, |state| {
+    let dispatch = event_loop.run(None, &mut state, |state| {
         // Timer events can produce Wayland messages even without a redraw.
-        let _ = state.display_handle.flush_clients();
-    })?;
+        if let Err(error) = state.display_handle.flush_clients() {
+            nested_failure.record(error::WaylandFlushError(error));
+            state.loop_signal.stop();
+        }
+    });
+    nested_failure.finish()?;
+    dispatch?;
 
     Ok(())
 }

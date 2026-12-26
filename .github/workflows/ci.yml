@@ -136,7 +136,7 @@ jobs:
       - name: Verify explicit startup applications and empty desktop
         if: matrix.shard == 'core'
         timeout-minutes: 2
-        run: bash tests/nested-startup.sh ./target/debug/viwm
+        run: VIWM_TEST_RENDER_FAULTS=1 bash tests/nested-startup.sh ./target/debug/viwm
       - name: Verify opt-in launcher and terminal programs
         if: matrix.shard == 'core'
         timeout-minutes: 2
