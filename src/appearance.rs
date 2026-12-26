@@ -3,12 +3,56 @@ use crate::{float_rules::FloatRule, input::bindings::Binding};
 
 use std::{
     cell::{Cell, RefCell},
+    error::Error,
     ffi::OsStr,
+    fmt,
     fs::OpenOptions,
     io::{self, Read},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
+
+/// Errors at the configuration boundary; an unsuccessful reload never
+/// mutates live settings. Keep the path and original failure for callers.
+#[derive(Debug)]
+pub(crate) enum ConfigError {
+    ResolvePath(io::Error),
+    Read { path: PathBuf, source: io::Error },
+    Parse { path: PathBuf, source: io::Error },
+    Font { selector: String, source: io::Error },
+    Uninitialized,
+    NoPath,
+    RestartRequired,
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ResolvePath(_) => f.write_str("Could not resolve configuration path"),
+            Self::Read { path, .. } => write!(f, "Could not load viwm appearance {path:?}"),
+            Self::Parse { path, .. } => write!(
+                f,
+                "Could not load viwm appearance {path:?}: invalid configuration"
+            ),
+            Self::Font { selector, .. } => write!(f, "Could not prepare toolbar font {selector:?}"),
+            Self::Uninitialized => f.write_str("Configuration is not initialized"),
+            Self::NoPath => f.write_str("No configuration path"),
+            Self::RestartRequired => f.write_str("Output configuration requires a restart"),
+        }
+    }
+}
+
+impl Error for ConfigError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::ResolvePath(source)
+            | Self::Read { source, .. }
+            | Self::Parse { source, .. }
+            | Self::Font { source, .. } => Some(source),
+            Self::Uninitialized | Self::NoPath | Self::RestartRequired => None,
+        }
+    }
+}
 
 type Color = [u8; 4];
 
@@ -456,9 +500,9 @@ fn default_path(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     config_directory(xdg, home).map(|path| path.join("config"))
 }
 
-fn read(path: &Path, required: bool) -> io::Result<ParsedConfig> {
+fn read(path: &Path, required: bool) -> Result<ParsedConfig, ConfigError> {
     const MAX_BYTES: u64 = 16384;
-    let result = (|| {
+    let result = (|| -> io::Result<Option<String>> {
         let file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
@@ -466,7 +510,7 @@ fn read(path: &Path, required: bool) -> io::Result<ParsedConfig> {
         {
             Ok(file) => file,
             Err(error) if !required && error.kind() == io::ErrorKind::NotFound => {
-                return Ok((Appearance::DEFAULT, None, false, SessionOptions::default()));
+                return Ok(None);
             }
             Err(error) => return Err(error),
         };
@@ -484,14 +528,18 @@ fn read(path: &Path, required: bool) -> io::Result<ParsedConfig> {
                 "Appearance file is larger than 16384 bytes",
             ));
         }
-        Appearance::parse(&text)
+        Ok(Some(text))
     })();
-    result.map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("Could not load viwm appearance {path:?}: {error}"),
-        )
-    })
+    match result.map_err(|source| ConfigError::Read {
+        path: path.to_owned(),
+        source,
+    })? {
+        Some(text) => Appearance::parse(&text).map_err(|source| ConfigError::Parse {
+            path: path.to_owned(),
+            source,
+        }),
+        None => Ok((Appearance::DEFAULT, None, false, SessionOptions::default())),
+    }
 }
 
 // Only the compositor event-loop thread accesses these values. Cell/RefCell
@@ -543,10 +591,15 @@ pub(crate) fn output_position(name: &str) -> Option<(i32, i32)> {
 fn prepare_font(
     value: &mut Appearance,
     font: Option<&str>,
-) -> io::Result<Option<(crate::toolbar_font::Atlas, PathBuf, u32)>> {
+) -> Result<Option<(crate::toolbar_font::Atlas, PathBuf, u32)>, ConfigError> {
     if let Some(font) = font {
         let (atlas, path, index) =
-            crate::toolbar_font::prepare(font, value.font_size, value.height)?;
+            crate::toolbar_font::prepare(font, value.font_size, value.height).map_err(
+                |source| ConfigError::Font {
+                    selector: font.to_owned(),
+                    source,
+                },
+            )?;
         value.cell_width = atlas.cell_width;
         Ok(Some((atlas, path, index)))
     } else {
@@ -566,9 +619,9 @@ fn install_font(prepared: Option<(crate::toolbar_font::Atlas, PathBuf, u32)>, si
 pub(crate) fn initialize(
     explicit: Option<&OsStr>,
     launcher: Option<&[String]>,
-) -> io::Result<bool> {
+) -> Result<bool, ConfigError> {
     let path = if let Some(path) = explicit {
-        Some(std::path::absolute(Path::new(path))?)
+        Some(std::path::absolute(Path::new(path)).map_err(ConfigError::ResolvePath)?)
     } else {
         default_path(
             std::env::var_os("XDG_CONFIG_HOME").as_deref(),
@@ -603,16 +656,11 @@ pub(crate) fn initialize(
 /// Returns whether the toolbar height changed. No watcher or extra thread.
 /// A rejected read, parse, binding conflict, or font load leaves the live
 /// configuration unchanged. Hardware topology and CLI arguments are fixed.
-pub(crate) fn reload() -> io::Result<bool> {
+pub(crate) fn reload() -> Result<bool, ConfigError> {
     SOURCE.with(|source| {
         let mut source = source.borrow_mut();
-        let source = source
-            .as_mut()
-            .ok_or_else(|| io::Error::other("Configuration is not initialized"))?;
-        let path = source
-            .path
-            .as_ref()
-            .ok_or_else(|| io::Error::other("No configuration path"))?;
+        let source = source.as_mut().ok_or(ConfigError::Uninitialized)?;
+        let path = source.path.as_ref().ok_or(ConfigError::NoPath)?;
         let (mut value, font, multi_monitor, mut session) = read(path, true)?;
         if !multi_monitor {
             session.positions.clear();
@@ -620,7 +668,7 @@ pub(crate) fn reload() -> io::Result<bool> {
         SESSION.with(|old| {
             let old = old.borrow();
             if multi_monitor != source.multi_monitor || session.positions != old.positions {
-                return Err(io::Error::other("Output configuration requires a restart"));
+                return Err(ConfigError::RestartRequired);
             }
             session.launcher = old.launcher.clone();
             Ok(())
@@ -655,6 +703,36 @@ pub(crate) fn current() -> Appearance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configuration_errors_preserve_paths_and_sources() {
+        let path = std::env::temp_dir().join(format!("viwm-missing-config-{}", std::process::id()));
+        let error = read(&path, true).unwrap_err();
+        assert!(matches!(&error, ConfigError::Read { path: failed, .. } if failed == &path));
+        assert_eq!(
+            error
+                .source()
+                .unwrap()
+                .downcast_ref::<io::Error>()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+        let error = ConfigError::Parse {
+            path: path.clone(),
+            source: Appearance::parse("font_size=not-a-number").unwrap_err(),
+        };
+        assert!(matches!(&error, ConfigError::Parse { path: failed, .. } if failed == &path));
+        assert_eq!(
+            error
+                .source()
+                .unwrap()
+                .downcast_ref::<io::Error>()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
 
     #[test]
     fn documented_default_config_matches_built_in_defaults() {

@@ -943,7 +943,7 @@ fn run_session(
 ) -> RunResult {
     let mut event_loop = EventLoop::<ViWm>::try_new()?;
     let display = Display::new()?;
-    let mut state = ViWm::new(&mut event_loop, display, &session.seat());
+    let mut state = ViWm::new(&mut event_loop, display, &session.seat())?;
     state.apply_keymap(keymap)?;
     state.native = true;
     state.set_idle_output_active(false);

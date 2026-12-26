@@ -71,6 +71,24 @@ run_case() {
         client)
             wait_for configured "$XDG_RUNTIME_DIR/client.log"
             [[ $(wc -l <"$XDG_RUNTIME_DIR/explicit-client") == 1 && ! -e "$XDG_RUNTIME_DIR/explicit-init" ]]
+            # A protocol-invalid client must not terminate the compositor.
+            python3 - "$XDG_RUNTIME_DIR" "$(cat "$XDG_RUNTIME_DIR/explicit-client")" <<'PYCLIENT'
+import os, socket, struct, sys
+with socket.socket(socket.AF_UNIX) as connection:
+    connection.settimeout(5)
+    connection.connect(os.path.join(sys.argv[1], sys.argv[2]))
+    # wl_display object 1, undefined request opcode, 8-byte message.
+    connection.sendall(struct.pack("=II", 1, (8 << 16) | 0xffff))
+    try:
+        connection.recv(4096)
+    except ConnectionResetError:
+        pass
+PYCLIENT
+            kill -0 "$pid"
+            WAYLAND_DISPLAY="$(cat "$XDG_RUNTIME_DIR/explicit-client")" wayland-info >/dev/null
+            wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+enter:' "$XDG_RUNTIME_DIR/client.log"
+            xdotool key a
+            wait_for grep -Fq "utf8: 'a'" "$XDG_RUNTIME_DIR/client.log"
             ;;
         both)
             wait_for configured "$XDG_RUNTIME_DIR/client.log"
@@ -86,6 +104,14 @@ run_case() {
     pid=
     [[ ! -e "$XDG_RUNTIME_DIR/unexpected-foot" ]]
 }
+# Invalid runtime directory is a typed startup failure, not a panic.
+if env -u XDG_RUNTIME_DIR "$1" --no-startup >"$XDG_RUNTIME_DIR/missing-runtime.log" 2>&1; then
+    echo "Started without XDG_RUNTIME_DIR" >&2
+    exit 1
+fi
+grep -Fq 'Could not create Wayland listening socket' "$XDG_RUNTIME_DIR/missing-runtime.log"
+grep -Fq 'XDG_RUNTIME_DIR' "$XDG_RUNTIME_DIR/missing-runtime.log"
+! grep -Fq 'panicked at' "$XDG_RUNTIME_DIR/missing-runtime.log"
 mv "$XDG_CONFIG_HOME/viwm/init" "$XDG_CONFIG_HOME/viwm/init.saved"
 run_case bare "$1"
 mv "$XDG_CONFIG_HOME/viwm/init.saved" "$XDG_CONFIG_HOME/viwm/init"
