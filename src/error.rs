@@ -138,6 +138,28 @@ mod tests {
     }
 
     #[test]
+    fn launch_error_preserves_its_source() {
+        let error = LaunchRouteError::Socket(BindError::AlreadyInUse);
+        assert!(matches!(
+            error.source().unwrap().downcast_ref::<BindError>(),
+            Some(BindError::AlreadyInUse)
+        ));
+        let error = InitError::StartClient {
+            program: "missing".into(),
+            source: io::Error::from_raw_os_error(libc::ENOENT),
+        };
+        assert_eq!(
+            error
+                .source()
+                .unwrap()
+                .downcast_ref::<io::Error>()
+                .unwrap()
+                .raw_os_error(),
+            Some(libc::ENOENT)
+        );
+    }
+
+    #[test]
     fn dispatch_failure_preserves_errno() {
         let error = WaylandDispatchError(io::Error::from_raw_os_error(libc::EIO));
         assert_eq!(

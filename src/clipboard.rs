@@ -2,7 +2,7 @@
 use std::{
     collections::HashMap,
     fs::File,
-    io::{ErrorKind, Read, Write},
+    io::{self, ErrorKind, Read, Write},
     os::fd::OwnedFd,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -134,29 +134,28 @@ impl ViWm {
         } else if !offer.started {
             offer.started = true;
             let mime = offer.mime.clone();
-            self.start_capture(mime);
+            if let Err(error) = self.start_capture(mime) {
+                crate::error::report("Could not retain clipboard", &error);
+            }
         }
     }
 
-    fn start_capture(&mut self, mime: String) {
-        let Ok((reader, writer)) = pipe_with(PipeFlags::CLOEXEC) else {
-            return;
+    fn start_capture(&mut self, mime: String) -> io::Result<()> {
+        let Some(clipboard) = self.clipboard.as_ref() else {
+            return Ok(());
         };
-        let Ok(flags) = fcntl_getfl(&reader) else {
-            return;
-        };
-        if fcntl_setfl(&reader, flags | OFlags::NONBLOCK).is_err() {
-            return;
-        }
-        let generation = self.clipboard.as_ref().unwrap().generation;
+        let generation = clipboard.generation;
+        let (reader, writer) = pipe_with(PipeFlags::CLOEXEC)?;
+        let flags = fcntl_getfl(&reader)?;
+        fcntl_setfl(&reader, flags | OFlags::NONBLOCK)?;
         let mut reader = File::from(reader);
-        let Ok(poll_fd) = reader.try_clone() else {
-            return;
-        };
+        let poll_fd = reader.try_clone()?;
         let source = self.loop_handle.insert_source(
             Generic::new(poll_fd, Interest::READ, Mode::Level),
             move |_, _, state| {
-                let clipboard = state.clipboard.as_mut().unwrap();
+                let Some(clipboard) = state.clipboard.as_mut() else {
+                    return Ok(PostAction::Remove);
+                };
                 if clipboard.generation != generation {
                     return Ok(PostAction::Remove);
                 }
@@ -178,6 +177,9 @@ impl ViWm {
                     {
                         return Ok(PostAction::Continue);
                     }
+                    Err(error) => {
+                        crate::error::report("Could not read retained clipboard offer", &error);
+                    }
                     _ => {}
                 }
                 if !offer.complete {
@@ -190,11 +192,13 @@ impl ViWm {
                 Ok(PostAction::Remove)
             },
         );
-        let Ok(source) = source else { return };
+        let source = source.map_err(|error| io::Error::from(error.error))?;
         let timer =
             self.loop_handle
                 .insert_source(Timer::from_duration(TIMEOUT), move |_, _, state| {
-                    let clipboard = state.clipboard.as_mut().unwrap();
+                    let Some(clipboard) = state.clipboard.as_mut() else {
+                        return TimeoutAction::Drop;
+                    };
                     if clipboard.generation != generation {
                         return TimeoutAction::Drop;
                     }
@@ -204,16 +208,26 @@ impl ViWm {
                     clipboard.offer = None;
                     TimeoutAction::Drop
                 });
-        let Ok(timer) = timer else {
-            self.loop_handle.remove(source);
-            return;
+        let timer = match timer {
+            Ok(timer) => timer,
+            Err(error) => {
+                self.loop_handle.remove(source);
+                return Err(io::Error::from(error.error));
+            }
         };
         if request_data_device_client_selection(&self.seat, mime, writer).is_err() {
+            // The owner may already have disconnected or replaced its offer.
             self.loop_handle.remove(source);
             self.loop_handle.remove(timer);
-            return;
+            return Ok(());
         }
-        self.clipboard.as_mut().unwrap().capture = Some((source, timer));
+        if let Some(clipboard) = self.clipboard.as_mut() {
+            clipboard.capture = Some((source, timer));
+        } else {
+            self.loop_handle.remove(source);
+            self.loop_handle.remove(timer);
+        }
+        Ok(())
     }
 
     pub(crate) fn retire_clipboard(&mut self) {
@@ -279,7 +293,9 @@ impl ViWm {
         let source = self.loop_handle.insert_source(
             Generic::new(poll_fd, Interest::WRITE, Mode::Level),
             move |_, _, state| {
-                let clipboard = state.clipboard.as_mut().unwrap();
+                let Some(clipboard) = state.clipboard.as_mut() else {
+                    return Ok(PostAction::Remove);
+                };
                 let Some(offer) = clipboard
                     .offer
                     .as_ref()
@@ -298,6 +314,10 @@ impl ViWm {
                     {
                         return Ok(PostAction::Continue);
                     }
+                    Err(error) if error.kind() == ErrorKind::BrokenPipe => {}
+                    Err(error) => {
+                        crate::error::report("Could not write retained clipboard offer", &error);
+                    }
                     _ => {}
                 }
                 if let Some((_, timer)) = clipboard.pastes.remove(&id) {
@@ -310,7 +330,10 @@ impl ViWm {
         let timer =
             self.loop_handle
                 .insert_source(Timer::from_duration(TIMEOUT), move |_, _, state| {
-                    if let Some((source, _)) = state.clipboard.as_mut().unwrap().pastes.remove(&id)
+                    if let Some((source, _)) = state
+                        .clipboard
+                        .as_mut()
+                        .and_then(|clipboard| clipboard.pastes.remove(&id))
                     {
                         state.loop_handle.remove(source);
                     }
