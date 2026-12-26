@@ -1,12 +1,12 @@
-//! Optional startup-rasterized font. Keep only the ASCII coverage atlas;
-//! the font bytes, outlines and rasterizer allocations are dropped at startup.
+//! Optional startup/reload-rasterized font. Keep only the ASCII coverage atlas;
+//! the font bytes, outlines and rasterizer allocations are dropped after preparation.
 use std::{
+    cell::RefCell,
     fs::OpenOptions,
     io::{self, Read},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Command,
-    sync::OnceLock,
 };
 
 use ab_glyph::{point, Font, FontRef, ScaleFont};
@@ -203,23 +203,17 @@ impl Atlas {
     }
 }
 
-static ATLAS: OnceLock<Atlas> = OnceLock::new();
+thread_local! {
+    static ATLAS: RefCell<Option<Atlas>> = const { RefCell::new(None) };
+}
 
-pub(crate) fn initialize(
-    selector: &str,
-    size: i32,
-    height: i32,
-) -> io::Result<(i32, PathBuf, u32)> {
+pub(crate) fn prepare(selector: &str, size: i32, height: i32) -> io::Result<(Atlas, PathBuf, u32)> {
     let result = (|| {
         let (path, index) = resolve(selector)?;
         let bytes = read_font(&path)?;
         let atlas = Atlas::rasterize(&bytes, index, size, height)?;
         eprintln!("viwm toolbar font: {path:?} (face {index})");
-        let width = atlas.cell_width;
-        ATLAS
-            .set(atlas)
-            .map_err(|_| io::Error::other("Toolbar font already initialized"))?;
-        Ok((width, path, index))
+        Ok((atlas, path, index))
     })();
     result.map_err(|error: io::Error| {
         io::Error::new(
@@ -229,8 +223,12 @@ pub(crate) fn initialize(
     })
 }
 
-pub(crate) fn current() -> Option<&'static Atlas> {
-    ATLAS.get()
+pub(crate) fn replace(atlas: Option<Atlas>) {
+    ATLAS.replace(atlas);
+}
+
+pub(crate) fn with_current<T>(f: impl FnOnce(Option<&Atlas>) -> T) -> T {
+    ATLAS.with(|atlas| f(atlas.borrow().as_ref()))
 }
 
 #[cfg(test)]

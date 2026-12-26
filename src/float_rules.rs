@@ -1,4 +1,4 @@
-//! Startup-only exact app ID and optional compiled title regex matching.
+//! Exact app ID and optional compiled title regex matching.
 //! Rules are checked only at application metadata/first-buffer events.
 use crate::{floating::FloatGeometry, layout::TileRect};
 use regex_lite::{Regex, RegexBuilder};

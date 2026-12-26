@@ -88,7 +88,12 @@ mkdir -p "$config_dir"
 cp -n example/default.config "$config_dir/config"
 ```
 
-All settings are optional and read only at startup; restart viwm after editing.
+All settings are optional. They are read at startup and only when explicitly
+requested by `:reload` or `Super+Shift+c` (rebind via `reload_config`).
+Invalid configuration leaves the previous settings active; no filesystem
+watcher or polling is used. Multi-monitor mode and output positions, CLI
+options and the init script remain startup-only. Reloaded floating rules apply
+on subsequent application metadata events, not by rearranging existing windows.
 For example, `terminal = foot` enables the terminal shortcut and
 `launch_terminal = Super+Enter` is its default binding. Move the former
 `launcher = ...` config value to `--launcher '...'`; the old key is ignored
@@ -169,10 +174,12 @@ indicates the current mode.
 | `Alt+Space` | Launch an app with the configured launcher (same as `:new`) |
 | `Super+Enter` | Launch the configured `terminal` command (no-op if unset; rebind via `launch_terminal`) |
 | `Ctrl+Alt+F1–F12` | Switch TTY (native) |
+| `Super+Shift+c` | Reload configuration explicitly |
 | `Super+Shift+e` | Exit viwm |
 
 | Command | Action |
 | --- | --- |
+| `:reload` | Reload configuration explicitly |
 | `:new` | Launch an app with automatic placement |
 | `:sp` / `:vsp` | Launch in a top/bottom or side-by-side split |
 | `:ws` | Launch in a new workspace |

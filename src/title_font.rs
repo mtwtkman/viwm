@@ -1,5 +1,5 @@
 //! Unicode fallback for window titles. ASCII keeps the original atlas.
-//! Resolve installed faces once at startup; rasterize only used glyphs and
+//! Resolve installed faces at startup or explicit reload; rasterize only used glyphs and
 //! keep a bounded, small bitmap cache. No font service or worker at runtime.
 use freetype::{bitmap::PixelMode, face::LoadFlag, Face, Library};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf};
@@ -29,7 +29,10 @@ thread_local! {
 }
 
 pub(crate) fn initialize(primary: Option<(PathBuf, u32)>, size: i32) {
-    let Ok(library) = Library::init() else { return };
+    let Ok(library) = Library::init() else {
+        FONTS.replace(None);
+        return;
+    };
     let mut paths = Vec::new();
     if let Some(primary) = primary {
         paths.push(primary);

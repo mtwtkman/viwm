@@ -154,7 +154,7 @@ jobs:
         run: |
           bash tests/nested-window-picker.sh ./target/debug/viwm fuzzel
           bash tests/nested-window-picker.sh ./target/debug/viwm wofi
-      - name: Verify startup-only toolbar appearance
+      - name: Verify explicit configuration reload and toolbar appearance
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
         run: bash tests/nested-appearance.sh ./target/debug/viwm

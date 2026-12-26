@@ -67,6 +67,7 @@ enum KeyboardAction {
     UnknownCommand,
     LaunchFuzzel(Option<LaunchPlacement>),
     LaunchTerminal,
+    ReloadConfig,
     ToggleFullscreen,
     ToggleFloating,
     ToggleMinimize,
@@ -135,6 +136,7 @@ impl ModalSequence {
                                 "q" => KeyboardAction::CloseFocusedWindow,
                                 "tabc" => KeyboardAction::CloseTab,
                                 "qa" => KeyboardAction::CloseWorkspace,
+                                "reload" => KeyboardAction::ReloadConfig,
                                 "exit" => KeyboardAction::Native(NativeKeyAction::Quit),
                                 "float" => KeyboardAction::ToggleFloating,
                                 "new" => KeyboardAction::LaunchFuzzel(None),
@@ -540,26 +542,30 @@ impl ViWm {
                     if (modifiers.logo || modifiers.ctrl || modifiers.alt || modifiers.shift)
                         && state.modal_sequence.command().is_none()
                     {
-                        let configured = crate::appearance::global_bindings();
-                        if modifiers.logo
-                            || (modifiers.ctrl && modifiers.shift)
-                            || !configured.is_empty()
-                        {
-                            let symbol = key
-                                .raw_latin_sym_or_raw_current_sym()
-                                .unwrap_or_else(|| key.modified_sym());
-                            if let Some(action) = bindings::lookup(
-                                configured,
-                                symbol,
-                                modifiers.logo,
-                                modifiers.ctrl,
-                                modifiers.alt,
-                                modifiers.shift,
-                            ) {
-                                state.focus_prefix_started = None;
-                                state.modal_sequence = ModalSequence::Idle;
-                                return Some(action);
+                        let action = crate::appearance::with_bindings(|configured| {
+                            if modifiers.logo
+                                || (modifiers.ctrl && modifiers.shift)
+                                || !configured.is_empty()
+                            {
+                                let symbol = key
+                                    .raw_latin_sym_or_raw_current_sym()
+                                    .unwrap_or_else(|| key.modified_sym());
+                                bindings::lookup(
+                                    configured,
+                                    symbol,
+                                    modifiers.logo,
+                                    modifiers.ctrl,
+                                    modifiers.alt,
+                                    modifiers.shift,
+                                )
+                            } else {
+                                None
                             }
+                        });
+                        if let Some(action) = action {
+                            state.focus_prefix_started = None;
+                            state.modal_sequence = ModalSequence::Idle;
+                            return Some(action);
                         }
                     }
                     if state.input_mode == InputMode::Insert
@@ -688,6 +694,22 @@ impl ViWm {
                 crate::startup::launch_fuzzel(self, placement)
             }
             KeyboardAction::LaunchTerminal => crate::startup::launch_terminal(self),
+            KeyboardAction::ReloadConfig => match crate::appearance::reload() {
+                Ok(height_changed) => {
+                    if height_changed {
+                        let outputs: Vec<_> = self.space.outputs().cloned().collect();
+                        for output in outputs {
+                            self.retile_output(&output);
+                        }
+                        self.refresh_pointer(time);
+                    }
+                    eprintln!("Configuration reloaded.");
+                }
+                Err(error) => {
+                    self.command_error = Some("Config reload failed");
+                    eprintln!("Configuration reload failed: {error}");
+                }
+            },
             KeyboardAction::ToggleFullscreen => self.toggle_fullscreen(time),
             KeyboardAction::ToggleFloating => self.toggle_floating(time),
             KeyboardAction::ToggleMinimize => self.toggle_minimize(time),
