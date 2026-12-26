@@ -83,6 +83,8 @@ if grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$d/mako.log"; then
     echo 'Notification took keyboard focus' >&2
     exit 1
 fi
+# Record the client's initial focus before the launcher owns it.
+client_enters_before=$(grep -Ec 'wl_keyboard[^]]*\][[:space:]]+enter:' "$d/client.log")
 printf 'alpha\nzulu\n' >"$d/entries"
 env -u DISPLAY WAYLAND_DEBUG=client fuzzel --dmenu --layer=overlay <"$d/entries" >"$d/selected" 2>"$d/fuzzel.log" &
 launcher=$!
@@ -93,6 +95,14 @@ launcher_closed() { ! kill -0 "$launcher" 2>/dev/null; }
 wait_for launcher_closed
 wait "$launcher" || :
 launcher=
+# The launcher process can exit before the compositor handles its surface
+# removal. Wait for the real keyboard-enter event before sending the next key.
+client_refocused() {
+    local count
+    count=$(grep -Ec 'wl_keyboard[^]]*\][[:space:]]+enter:' "$d/client.log" || :)
+    (( count > client_enters_before ))
+}
+wait_for client_refocused
 xdotool key b
 wait_for grep -Fq "utf8: 'b'" "$d/client.log"
 # Click-to-dismiss must reach mako, not the desktop behind it.
