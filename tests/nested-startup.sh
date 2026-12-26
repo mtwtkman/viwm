@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+set -euo pipefail
+binary=$(realpath "${1:-target/debug/viwm}")
+xvfb-run -a -s '-screen 0 1280x800x24 -nolisten tcp -noreset' bash -s -- "$binary" <<'INNER'
+set -euo pipefail
+unset WAYLAND_DISPLAY WAYLAND_SOCKET
+export LC_ALL=C LIBGL_ALWAYS_SOFTWARE=1
+d=$(mktemp -d)
+export XDG_RUNTIME_DIR="$d/runtime"
+export XDG_CONFIG_HOME="$d/config"
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+mkdir -p "$XDG_CONFIG_HOME/viwm" "$d/bin"
+export PATH="$d/bin:$PATH"
+pid=
+cleanup() {
+    local result=$?
+    if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || :; wait "$pid" 2>/dev/null || :; fi
+    if (( result != 0 )); then tail -n 80 "$XDG_RUNTIME_DIR/"*.log >&2 || :; fi
+    rm -rf -- "$d"
+}
+trap cleanup EXIT
+cat >"$d/bin/foot" <<'FOOT'
+#!/bin/sh
+echo implicit >>"$XDG_RUNTIME_DIR/unexpected-foot"
+FOOT
+cat >"$d/client" <<'CLIENT'
+#!/bin/sh
+printf '%s\n' "$WAYLAND_DISPLAY" >>"$XDG_RUNTIME_DIR/explicit-client"
+exec stdbuf -oL wev >"$XDG_RUNTIME_DIR/client.log" 2>&1
+CLIENT
+cat >"$XDG_CONFIG_HOME/viwm/init" <<'INIT'
+#!/bin/sh
+printf '%s\n' "$WAYLAND_DISPLAY" >>"$XDG_RUNTIME_DIR/explicit-init"
+exec stdbuf -oL wev >"$XDG_RUNTIME_DIR/init.log" 2>&1
+INIT
+chmod +x "$d/bin/foot" "$d/client" "$XDG_CONFIG_HOME/viwm/init"
+wait_for() {
+    for ((attempt=0; attempt<100; ++attempt)); do
+        if "$@"; then return 0; fi
+        kill -0 "$pid" 2>/dev/null || break
+        sleep .1
+    done
+    printf 'Timed out waiting for: %s\n' "$*" >&2
+    return 1
+}
+host_ready() {
+    local ids
+    ids=$(xdotool search --onlyvisible --pid "$pid" 2>/dev/null) || return 1
+    host=${ids%%$'\n'*}
+    [[ -n $host ]]
+}
+exited() { ! kill -0 "$pid" 2>/dev/null; }
+configured() { grep -Eq 'xdg_surface[^]]*\][[:space:]]+configure:' "$1" 2>/dev/null; }
+run_case() {
+    local name=$1
+    shift
+    rm -f "$XDG_RUNTIME_DIR/explicit-client" "$XDG_RUNTIME_DIR/explicit-init" "$XDG_RUNTIME_DIR/unexpected-foot" "$XDG_RUNTIME_DIR/client.log" "$XDG_RUNTIME_DIR/init.log"
+    "$1" "${@:2}" >"$XDG_RUNTIME_DIR/$name.log" 2>&1 &
+    pid=$!
+    wait_for host_ready
+    xdotool windowfocus --sync "$host"
+    case $name in
+        bare|empty)
+            sleep .3
+            [[ ! -e "$XDG_RUNTIME_DIR/explicit-client" && ! -e "$XDG_RUNTIME_DIR/explicit-init" ]]
+            ;;
+        init)
+            wait_for configured "$XDG_RUNTIME_DIR/init.log"
+            [[ $(wc -l <"$XDG_RUNTIME_DIR/explicit-init") == 1 && ! -e "$XDG_RUNTIME_DIR/explicit-client" ]]
+            ;;
+        client)
+            wait_for configured "$XDG_RUNTIME_DIR/client.log"
+            [[ $(wc -l <"$XDG_RUNTIME_DIR/explicit-client") == 1 && ! -e "$XDG_RUNTIME_DIR/explicit-init" ]]
+            ;;
+        both)
+            wait_for configured "$XDG_RUNTIME_DIR/client.log"
+            wait_for configured "$XDG_RUNTIME_DIR/init.log"
+            [[ $(wc -l <"$XDG_RUNTIME_DIR/explicit-client") == 1 && $(wc -l <"$XDG_RUNTIME_DIR/explicit-init") == 1 ]]
+            [[ $(cat "$XDG_RUNTIME_DIR/explicit-client") == "$(cat "$XDG_RUNTIME_DIR/explicit-init")" ]]
+            ;;
+    esac
+    [[ ! -e "$XDG_RUNTIME_DIR/unexpected-foot" ]]
+    xdotool key Super_L+Shift_L+e
+    wait_for exited
+    wait "$pid"
+    pid=
+    [[ ! -e "$XDG_RUNTIME_DIR/unexpected-foot" ]]
+}
+mv "$XDG_CONFIG_HOME/viwm/init" "$XDG_CONFIG_HOME/viwm/init.saved"
+run_case bare "$1"
+mv "$XDG_CONFIG_HOME/viwm/init.saved" "$XDG_CONFIG_HOME/viwm/init"
+run_case empty "$1" --no-startup
+run_case init "$1"
+run_case client "$1" --no-startup -c "$d/client"
+run_case both "$1" -c "$d/client"
+printf 'Empty desktop, explicit init, explicit -c, and both launch paths verified without implicit foot.\n'
+INNER

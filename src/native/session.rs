@@ -867,7 +867,7 @@ fn virtual_console_number(path: &Path) -> Option<i32> {
 }
 
 pub(crate) fn run_native(
-    command: &OsStr,
+    command: Option<&OsStr>,
     startup: Option<&OsStr>,
     retain_clipboard: bool,
     keymap: Option<String>,
@@ -928,7 +928,7 @@ pub(crate) fn run_native(
 }
 
 fn run_session(
-    command: &OsStr,
+    command: Option<&OsStr>,
     mut session: LibSeatSession,
     dispatcher: Dispatcher<'static, LibSeatSessionNotifier, ViWm>,
     mut input: Libinput,
@@ -1027,12 +1027,15 @@ fn run_session(
         )
         .map_err(|err| io::Error::other(err.to_string()))?;
 
-    eprintln!(
-        "Native session: tty{current_vt}; Super+Enter reopens the client; Super+Shift+e or :exit exits."
-    );
+    eprintln!("Native session: tty{current_vt}; Super+Shift+e or :exit exits.");
+    if command.is_some() {
+        eprintln!("Native session: Super+Enter reopens the explicit startup client.");
+    }
     eprintln!("Native session: swaylock support enabled; no automatic lock or suspend is configured by viwm.");
     crate::startup::run_ime(&mut state, ime)?;
-    let mut child = Some(spawn_client(command, &state)?);
+    let mut child = command
+        .map(|program| spawn_client(program, &state))
+        .transpose()?;
     crate::startup::run(&state, startup);
     if let Err(error) = crate::volume::watch(&handle, &mut state) {
         eprintln!("Audio status unavailable: {error}");
@@ -1270,7 +1273,7 @@ fn run_session(
             }
             if state.native_action == Some(NativeKeyAction::LaunchClient) {
                 state.native_action = None;
-                if child.is_none() {
+                if let Some(command) = command.filter(|_| child.is_none()) {
                     match spawn_client(command, &state) {
                         Ok(client) => child = Some(client),
                         Err(error) => eprintln!("Could not reopen native client: {error}"),
