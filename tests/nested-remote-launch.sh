@@ -74,10 +74,10 @@ Exec=$d/selected
 DBusActivatable=false
 DESKTOP
 export PATH="$d/bin:$PATH"
-if [[ $3 == wofi ]]; then printf 'launcher = wofi --show drun\n' >"$d/config-file"
-elif [[ $3 == serialless ]]; then printf 'launcher = serialless\n' >"$d/config-file"
-else printf 'launcher = fuzzel\n' >"$d/config-file"; fi
-"$1" --config "$d/config-file" --no-startup -c "$d/client" >"$d/viwm.log" 2>&1 &
+if [[ $3 == wofi ]]; then launcher_command='wofi --show drun'
+elif [[ $3 == serialless ]]; then launcher_command='serialless'
+else launcher_command='fuzzel'; fi
+"$1" --launcher "$launcher_command" --no-startup -c "$d/client" >"$d/viwm.log" 2>&1 &
 pid=$!
 wait_for() {
     for ((i=0; i<100; ++i)); do

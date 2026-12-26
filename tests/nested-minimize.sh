@@ -39,7 +39,7 @@ cleanup() {
     rm -rf -- "$d"
 }
 trap cleanup EXIT
-"$1" --no-startup -c "$d/client" >"$d/viwm.log" 2>&1 &
+"$1" --launcher fuzzel --no-startup -c "$d/client" >"$d/viwm.log" 2>&1 &
 pid=$!
 wait_for() {
     local attempt

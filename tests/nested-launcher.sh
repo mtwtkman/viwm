@@ -71,7 +71,7 @@ printf '%s\n' "$WAYLAND_DISPLAY" > "$XDG_RUNTIME_DIR/socket"
 exec stdbuf -oL wev > "$XDG_RUNTIME_DIR/client.log" 2>&1
 CLIENT
 chmod +x "$XDG_RUNTIME_DIR/client"
-"$1" -c "$XDG_RUNTIME_DIR/client" >"$XDG_RUNTIME_DIR/viwm.log" 2>&1 &
+"$1" --launcher fuzzel -c "$XDG_RUNTIME_DIR/client" >"$XDG_RUNTIME_DIR/viwm.log" 2>&1 &
 pid=$!
 wait_for() {
     local attempt

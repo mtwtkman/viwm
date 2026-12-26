@@ -52,7 +52,10 @@ impl Chord {
             }
             mods |= bit;
         }
-        let sym = xkb::keysym_from_name(key.trim(), xkb::KEYSYM_NO_FLAGS);
+        let sym = match key.trim() {
+            "Enter" => keysyms::KEY_Return.into(),
+            name => xkb::keysym_from_name(name, xkb::KEYSYM_NO_FLAGS),
+        };
         if sym.raw() == 0 || sym.is_modifier_key() {
             return Err("unknown or modifier-only key");
         }
@@ -72,7 +75,6 @@ impl Chord {
                 self.key,
                 keysyms::KEY_Escape
                     | keysyms::KEY_bracketleft
-                    | keysyms::KEY_Return
                     | keysyms::KEY_w
                     | keysyms::KEY_colon
             ))
@@ -115,6 +117,7 @@ pub(super) fn named_action(name: &str) -> Option<KeyboardAction> {
     use Direction::*;
     use KeyboardAction::*;
     Some(match name {
+        "launch_terminal" => LaunchTerminal,
         "focus_left" => Focus(Left),
         "focus_down" => Focus(Down),
         "focus_up" => Focus(Up),
@@ -215,6 +218,7 @@ impl Binding {
 }
 
 const DEFAULT: &[Binding] = &[
+    Binding::new(keysyms::KEY_Return, SUPER, KeyboardAction::LaunchTerminal),
     Binding::new(
         keysyms::KEY_h,
         SUPER,
@@ -400,6 +404,23 @@ mod tests {
     use super::*;
     fn binding(name: &str, value: &str) -> Binding {
         Binding::parse(name, value).unwrap().unwrap()
+    }
+
+    #[test]
+    fn terminal_shortcut_is_configurable_and_conflicts_are_checked() {
+        let enter = keysyms::KEY_Return.into();
+        assert_eq!(
+            lookup(&[], enter, true, false, false, false),
+            Some(KeyboardAction::LaunchTerminal)
+        );
+        assert_eq!(binding("launch_terminal", "Super+Enter"), DEFAULT[0]);
+        let overrides = Binding::resolve(vec![binding("launch_terminal", "Alt+Return")]).unwrap();
+        assert_eq!(lookup(&overrides, enter, true, false, false, false), None);
+        assert_eq!(
+            lookup(&overrides, enter, false, false, true, false),
+            Some(KeyboardAction::LaunchTerminal)
+        );
+        assert!(Binding::resolve(vec![binding("focus_left", "Super+Enter")]).is_err());
     }
 
     #[test]
@@ -623,7 +644,6 @@ mod tests {
             "Meta+h",
             "Super+not_a_keysym",
             "Super+Escape",
-            "Super+Return",
             "Super+Shift+e",
             "Ctrl+Alt+F2",
             "Alt+space",

@@ -19,7 +19,7 @@ stdbuf -oL wev >"$XDG_RUNTIME_DIR/$name.log" 2>&1 &
 echo "$!" >"$XDG_RUNTIME_DIR/$name.pid"
 LAUNCHER
 chmod +x "$d/launcher"
-printf '%s\n' 'workspace_7 = Alt+7' "launcher = $d/launcher" > "$XDG_CONFIG_HOME/viwm/config"
+printf '%s\n' 'workspace_7 = Alt+7' > "$XDG_CONFIG_HOME/viwm/config"
 pid=
 children=()
 cleanup() {
@@ -43,7 +43,7 @@ printf '%s\n' "$WAYLAND_DISPLAY" > "$XDG_RUNTIME_DIR/socket"
 exec stdbuf -oL wev > "$XDG_RUNTIME_DIR/a.log" 2>&1
 CLIENT
 chmod +x "$d/client"
-"$1" --no-startup -c "$d/client" >"$d/viwm.log" 2>&1 &
+"$1" --launcher "$d/launcher" --no-startup -c "$d/client" >"$d/viwm.log" 2>&1 &
 pid=$!
 wait_for() {
     local attempt

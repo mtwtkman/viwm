@@ -12,11 +12,7 @@ export XDG_CONFIG_HOME="$d/config" XDG_CACHE_HOME="$d/cache"
 export REAL_PICKER
 REAL_PICKER=$(command -v "$2")
 mkdir -p "$d/bin" "$XDG_CONFIG_HOME/viwm"
-if [[ $2 == wofi ]]; then
-    printf 'launcher = wofi --show drun\n' >"$XDG_CONFIG_HOME/viwm/config"
-else
-    printf 'launcher = fuzzel\n' >"$XDG_CONFIG_HOME/viwm/config"
-fi
+if [[ $2 == wofi ]]; then launcher_command='wofi --show drun'; else launcher_command=fuzzel; fi
 cat >"$d/bin/$2" <<'PICKER'
 #!/bin/sh
 printf '%s\n' "$$" >"$XDG_RUNTIME_DIR/picker.pid"
@@ -52,7 +48,7 @@ cleanup() {
     rm -rf -- "$d"
 }
 trap cleanup EXIT
-"$1" --no-startup -c "$d/client" >"$d/viwm.log" 2>&1 &
+"$1" --launcher "$launcher_command" --no-startup -c "$d/client" >"$d/viwm.log" 2>&1 &
 pid=$!
 wait_for() {
     local attempt
