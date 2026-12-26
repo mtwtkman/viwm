@@ -49,13 +49,22 @@ jobs:
           fi
       - name: Build shared integration executable
         if: github.event_name == 'pull_request'
-        run: cargo +stable build --features test-privacy-shield
+        run: |
+          set -euo pipefail
+          cargo +stable build --features test-privacy-shield
+          mkdir -p target/ci-integration
+          cp target/debug/viwm target/ci-integration/
+          # The serialless client fixture builds protocol bindings from the
+          # same wlr-layer-shell XML used by the build's Cargo dependencies.
+          xml=$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -name wlr-layer-shell-unstable-v1.xml -print -quit)
+          test -n "$xml"
+          cp "$xml" target/ci-integration/
       - name: Upload shared integration executable
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: viwm-integration-${{ github.sha }}
-          path: target/debug/viwm
+          path: target/ci-integration/
           if-no-files-found: error
           retention-days: 1
       - run: VIWM_REQUIRE_EDID_TEST=1 cargo +stable test
@@ -209,6 +218,8 @@ jobs:
       - name: Verify remote single-instance app placement
         if: matrix.shard == 'browser-layout'
         timeout-minutes: 2
+        env:
+          VIWM_TEST_WLR_LAYER_SHELL_XML: ${{ github.workspace }}/target/debug/wlr-layer-shell-unstable-v1.xml
         run: |
           bash tests/nested-remote-launch.sh ./target/debug/viwm wofi
           bash tests/nested-remote-launch.sh ./target/debug/viwm fuzzel

@@ -36,8 +36,11 @@ done
 cc -Wall -Wextra -Werror -I"$d" "$2/remote-launch-client.c" "$d/xdg-shell-protocol.c" \
     "$d/xdg-activation-v1-protocol.c" $(pkg-config --cflags --libs wayland-client) -o "$d/remote"
 if [[ $3 == serialless ]]; then
-    xml=$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -name wlr-layer-shell-unstable-v1.xml -print -quit)
-    test -n "$xml"
+    xml=${VIWM_TEST_WLR_LAYER_SHELL_XML:-}
+    if [[ -z $xml ]]; then
+        xml=$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -name wlr-layer-shell-unstable-v1.xml -print -quit)
+    fi
+    test -f "$xml"
     wayland-scanner client-header <"$xml" >"$d/wlr-layer-shell-client-protocol.h"
     wayland-scanner private-code <"$xml" >"$d/wlr-layer-shell-protocol.c"
     cc -Wall -Wextra -Werror -I"$d" "$2/serialless-launcher.c" "$d/xdg-shell-protocol.c" \
