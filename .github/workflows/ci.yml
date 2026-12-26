@@ -72,6 +72,10 @@ jobs:
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
         run: bash tests/nested-startup.sh ./target/debug/viwm
+      - name: Verify real mako notifications alongside the launcher and lock
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 2
+        run: bash tests/nested-notifications.sh ./target/debug/viwm
       - name: Verify oversized tile buffer clipping
         if: github.event_name == 'pull_request'
         timeout-minutes: 2

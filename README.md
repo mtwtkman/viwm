@@ -15,7 +15,8 @@ Vim-style tabs, a built-in status bar and event-driven rendering.
   development libraries.
 
 Optional programs: foot (terminal), fuzzel (default launcher) or wofi,
-Fcitx 5 with an input engine such as Mozc, swaylock/swayidle, and Fontconfig.
+Fcitx 5 with an input engine such as Mozc, swaylock/swayidle, mako for notifications,
+and Fontconfig.
 Install a color emoji font such as Noto Color Emoji for emoji titles.
 Same-GPU multi-monitor sessions can optionally use kanshi and libdisplay-info.
 Native sessions advertise linux-dmabuf when the selected GPU has a usable render
@@ -105,6 +106,7 @@ dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSI
 # pipewire &
 # swayidle -w before-sleep 'swaylock -f' &
 # kanshi &
+# mako &
 ```
 
 ```sh
@@ -115,6 +117,9 @@ The init script runs asynchronously once per session. Set environment
 variables (including `GTK_THEME`, `XDG_CURRENT_DESKTOP=viwm`,
 `XDG_SESSION_TYPE=wayland` and XKB options) before starting viwm, not in init.
 Use `--ime` to start Fcitx 5 instead of duplicating it in init.
+Non-focusing top/overlay layer-shell clients such as mako can display notifications
+without taking keyboard focus or reserving desktop space; notifications are hidden
+when the session is locked. Use `notify-send 'Test notification'` to check.
 
 ## Controls
 

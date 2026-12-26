@@ -86,6 +86,39 @@ impl ViWm {
     /// Append desktop surfaces below the compositor's own overlays, in the
     /// same front-to-back order as Smithay's space renderer. No new worker,
     /// timer or scene-wide cache; only each window's assigned rectangle.
+    /// Top/overlay surfaces are drawn above the built-in toolbar; a live
+    /// exclusive launcher is always above passive notifications.
+    pub(crate) fn append_layer_overlays(
+        &self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        elements: &mut Vec<DesktopOverlay<GlesRenderer>>,
+    ) {
+        let scale = Scale::from(output.current_scale().fractional_scale());
+        let layers = layer_map_for_output(output);
+        for exclusive in [true, false] {
+            for class in [Layer::Overlay, Layer::Top] {
+                for layer in layers.layers_on(class).rev().filter(|layer| {
+                    (self.launcher_surface.as_ref() == Some(layer.wl_surface())) == exclusive
+                }) {
+                    if let Some(geo) = layers.layer_geometry(layer) {
+                        elements.extend(
+                            layer
+                                .render_elements::<WaylandSurfaceRenderElement<_>>(
+                                    renderer,
+                                    geo.loc.to_physical_precise_round(scale),
+                                    scale,
+                                    1.0,
+                                )
+                                .into_iter()
+                                .map(DesktopOverlay::Surface),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn append_desktop(
         &self,
         renderer: &mut GlesRenderer,
@@ -98,25 +131,6 @@ impl ViWm {
         let scale = Scale::from(output.current_scale().fractional_scale());
         let layers = layer_map_for_output(output);
         let is_lower = |layer: Layer| matches!(layer, Layer::Background | Layer::Bottom);
-        for layer in layers
-            .layers()
-            .rev()
-            .filter(|layer| !is_lower(layer.layer()))
-        {
-            if let Some(geo) = layers.layer_geometry(layer) {
-                elements.extend(
-                    layer
-                        .render_elements::<WaylandSurfaceRenderElement<_>>(
-                            renderer,
-                            geo.loc.to_physical_precise_round(scale),
-                            scale,
-                            1.0,
-                        )
-                        .into_iter()
-                        .map(DesktopOverlay::Surface),
-                );
-            }
-        }
 
         for window in self.space.elements().rev() {
             let assignment = assigned(window);
