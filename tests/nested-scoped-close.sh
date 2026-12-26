@@ -170,9 +170,11 @@ kill "$(cat "$d/a.pid")"
 rm "$d/a.pid"
 xdotool mousemove --window "$host" 30 80 click 1
 new_fixture local
-ex qa
+before_b=$(grep -Ec "$enter_pattern" "$d/b.log")
+xdotool key Ctrl_L+Shift_L+q
 wait_for poll_close local
 finish_fixture local
+wait_for more_enters b "$before_b"
 xdotool key 4
 wait_for key_received b 4
 
@@ -191,5 +193,5 @@ finish_fixture deferred
 xdotool key 6
 wait_for key_received b 6
 kill -0 "$pid"
-printf 'Scoped close retains an empty output, follows another populated monitor, and preserves an explicit focus change while closing.\n'
+printf 'Ctrl+Shift+q closes the local scope; scoped close retains an empty output, follows another populated monitor, and preserves an explicit focus change while closing.\n'
 INNER

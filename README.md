@@ -147,6 +147,7 @@ indicates the current mode.
 | `+` / `-`, `>` / `<` | Resize height or width (Normal) |
 | `Super+=` | Equalize splits |
 | `Super+q` | Close the focused window |
+| `Ctrl+Shift+q` | Close the current workspace's windows and tabs (same as `:qa`) |
 | `Super+x` / `Super+v` | Open the launcher for a top/bottom or side-by-side split |
 | `s` / `v` | Select the next top/bottom or side-by-side split (Normal) |
 | `Super+1..9`, `Super+0` | Select workspace 1–10 globally |

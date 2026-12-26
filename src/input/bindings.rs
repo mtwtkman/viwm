@@ -258,6 +258,7 @@ const DEFAULT: &[Binding] = &[
     Binding::new(keysyms::KEY_f, SUPER, KeyboardAction::ToggleFullscreen),
     Binding::new(keysyms::KEY_m, SUPER, KeyboardAction::ToggleMinimize),
     Binding::new(keysyms::KEY_q, SUPER, KeyboardAction::CloseFocusedWindow),
+    Binding::new(keysyms::KEY_q, CTRL | SHIFT, KeyboardAction::CloseWorkspace),
     Binding::new(
         keysyms::KEY_x,
         SUPER,
@@ -397,13 +398,31 @@ mod tests {
         let documented = parse(defaults);
         assert_eq!(documented, super::DEFAULT);
         let optional = parse(optional);
-        assert_eq!(optional.len(), 11);
+        assert_eq!(optional.len(), 10);
         assert!(super::Binding::resolve(optional).is_ok());
     }
 
     use super::*;
     fn binding(name: &str, value: &str) -> Binding {
         Binding::parse(name, value).unwrap().unwrap()
+    }
+
+    #[test]
+    fn workspace_close_has_configurable_ctrl_shift_q_default() {
+        let q = keysyms::KEY_q.into();
+        assert_eq!(
+            lookup(&[], q, false, true, false, true),
+            Some(KeyboardAction::CloseWorkspace)
+        );
+        assert_eq!(lookup(&[], q, false, true, false, false), None);
+        assert_eq!(lookup(&[], q, true, true, false, true), None);
+        let configured = Binding::resolve(vec![binding("close_workspace", "Alt+q")]).unwrap();
+        assert_eq!(lookup(&configured, q, false, true, false, true), None);
+        assert_eq!(
+            lookup(&configured, q, false, false, true, false),
+            Some(KeyboardAction::CloseWorkspace)
+        );
+        assert!(Binding::resolve(vec![binding("close_tab", "Ctrl+Shift+q")]).is_err());
     }
 
     #[test]

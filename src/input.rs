@@ -541,7 +541,10 @@ impl ViWm {
                         && state.modal_sequence.command().is_none()
                     {
                         let configured = crate::appearance::global_bindings();
-                        if modifiers.logo || !configured.is_empty() {
+                        if modifiers.logo
+                            || (modifiers.ctrl && modifiers.shift)
+                            || !configured.is_empty()
+                        {
                             let symbol = key
                                 .raw_latin_sym_or_raw_current_sym()
                                 .unwrap_or_else(|| key.modified_sym());
