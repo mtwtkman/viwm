@@ -133,7 +133,11 @@ mod tests {
     #[test]
     fn picker_command_uses_dmenu_without_app_launch_arguments() {
         assert_eq!(
-            command(None, &["/usr/bin/wofi".into(), "--show".into(), "drun".into()]).unwrap(),
+            command(
+                None,
+                &["/usr/bin/wofi".into(), "--show".into(), "drun".into()]
+            )
+            .unwrap(),
             ["/usr/bin/wofi", "--dmenu", "--cache-file=/dev/null"]
         );
         assert_eq!(

@@ -61,10 +61,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--native") => {
             args.next();
             let options = session_options("--native", args)?;
-            let multi_monitor = appearance::initialize(
-                options.config.as_deref(),
-                options.launcher.as_deref(),
-            )?;
+            let multi_monitor =
+                appearance::initialize(options.config.as_deref(), options.launcher.as_deref())?;
             let startup = startup::resolve(options.startup.as_deref(), options.no_startup);
             return native::run_native(
                 options.command.as_deref(),
@@ -303,7 +301,11 @@ mod tests {
             assert!(parse(&[]).unwrap().launcher.is_none());
             assert_eq!(
                 parse(&["--launcher", "wofi --show drun"]).unwrap().launcher,
-                Some(vec![String::from("wofi"), String::from("--show"), String::from("drun")])
+                Some(vec![
+                    String::from("wofi"),
+                    String::from("--show"),
+                    String::from("drun")
+                ])
             );
             for bad in [
                 &["--launcher"][..],

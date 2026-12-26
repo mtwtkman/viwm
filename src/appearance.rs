@@ -231,9 +231,8 @@ impl Appearance {
                     512
                 }
                 "terminal" => {
-                    session.terminal = Some(
-                        crate::startup::parse_program_command(field).map_err(|_| invalid())?,
-                    );
+                    session.terminal =
+                        Some(crate::startup::parse_program_command(field).map_err(|_| invalid())?);
                     1024
                 }
                 "launcher" => {
@@ -871,7 +870,11 @@ mod tests {
                 .unwrap(),
             ["custom", "foo # bar"]
         );
-        assert!(Appearance::parse("launcher=wofi").unwrap().3.launcher.is_none());
+        assert!(Appearance::parse("launcher=wofi")
+            .unwrap()
+            .3
+            .launcher
+            .is_none());
         for invalid in [
             "output.=0 0",
             "output.DP-1=0",
