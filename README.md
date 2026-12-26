@@ -36,7 +36,7 @@ install -Dm755 viwm-x86_64-linux-glibc ~/.local/bin/viwm
 Or build from source:
 
 ```sh
-cargo build --release
+cargo build --locked --release
 install -Dm755 target/release/viwm ~/.local/bin/viwm
 ```
 

@@ -35,7 +35,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo +stable fmt --check
       - if: github.ref != 'refs/heads/main' && github.ref != 'refs/heads/stabilize/v0.0.2'
-        run: cargo +stable build
+        run: cargo +stable build --locked
       - name: Check the version command without a display or seat
         if: github.event_name == 'pull_request'
         run: |
@@ -51,7 +51,7 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           set -euo pipefail
-          cargo +stable build --features test-privacy-shield
+          cargo +stable build --locked --features test-privacy-shield
           mkdir -p target/ci-integration
           cp target/debug/viwm target/ci-integration/
           # The serialless client fixture builds protocol bindings from the
@@ -67,20 +67,20 @@ jobs:
           path: target/ci-integration/
           if-no-files-found: error
           retention-days: 1
-      - run: VIWM_REQUIRE_EDID_TEST=1 cargo +stable test
+      - run: VIWM_REQUIRE_EDID_TEST=1 cargo +stable test --locked
       - if: github.event_name == 'pull_request'
-        run: VIWM_REQUIRE_EMOJI_TEST=1 cargo +stable test title_font::tests::color_emoji_rasterizes_when_installed
+        run: VIWM_REQUIRE_EMOJI_TEST=1 cargo +stable test --locked title_font::tests::color_emoji_rasterizes_when_installed
       - name: Verify event-driven volume against an isolated PulseAudio server
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
-        run: cargo +stable test volume::tests::monitor_tracks_default_sink_and_server_restart -- --ignored --nocapture
+        run: cargo +stable test --locked volume::tests::monitor_tracks_default_sink_and_server_restart -- --ignored --nocapture
       - name: Check the Linux idle sampler
         run: python3 tests/sample-idle.py -v
       - if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stabilize/v0.0.2')
         env:
           VIWM_BUILD_REVISION: ${{ github.sha }}
         run: |
-          cargo +stable build --release
+          cargo +stable build --locked --release
           ./target/release/viwm --version
       - name: Upload generic main binary for testing
         if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stabilize/v0.0.2')
