@@ -188,8 +188,10 @@ wait_for key_received e 9
 grep -Fq '[7:1]' "$d/rows"
 xdotool key Super_L+m
 wait_for blank
+before=$(grep -Ec "$enter_pattern" "$d/d.log")
 ex tabc
 wait_for dead e
+wait_for more_enters d "$before"
 xdotool key 0
 wait_for key_received d 0
 printf 'Minimized-only workspace is retained; :q cannot target its hidden client, but :tabc closes it and returns focus.\n'
@@ -202,9 +204,11 @@ new_client g
 xdotool key Super_L+Shift_L+t Super_L+m
 wait_for blank
 xdotool key Super_L+Shift_L+g
+before=$(grep -Ec "$enter_pattern" "$d/d.log")
 ex qa
 wait_for dead f
 wait_for dead g
+wait_for more_enters d "$before"
 xdotool key F7
 wait_for grep -Fq 'sym: F7' "$d/d.log"
 kill -0 "$(cat "$d/a.pid")" "$(cat "$d/b.pid")" "$(cat "$d/c.pid")" "$(cat "$d/d.pid")"

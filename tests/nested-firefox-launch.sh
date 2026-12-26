@@ -35,7 +35,15 @@ cleanup() {
     grep -F 'viwm-launch:' "$d/viwm.log" >&2 || :
     grep -F 'viwm-layout:' "$d/viwm.log" >&2 || :
     if (( rc )); then tail -n 80 "$d/viwm.log" >&2 || :; fi
+    # Firefox can still be flushing its isolated profile after TERM and
+    # after the compositor exits. Retry only cleanup, preserving the test
+    # result and failing if the directory cannot actually be removed.
+    for ((attempt=0; attempt<50; ++attempt)); do
+        if rm -rf -- "$d" 2>/dev/null; then exit "$rc"; fi
+        sleep .1
+    done
     rm -rf -- "$d"
+    exit "$rc"
 }
 trap cleanup EXIT
 cat >"$d/profile/user.js" <<'PREFS'
