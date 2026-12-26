@@ -1059,10 +1059,29 @@ fn run_session(
     let accepts_input = input_ready.clone();
     let pressed_buttons = Rc::new(RefCell::new(BTreeSet::new()));
     let input_buttons = pressed_buttons.clone();
+    let tap_to_click = crate::appearance::tap_to_click();
     handle
         .insert_source(
             LibinputInputBackend::new(input.clone()),
-            move |event, _, state| {
+            move |mut event, _, state| {
+                // Configure devices even before the first page flip and while
+                // client input is gated. libinput emits DeviceAdded again for
+                // devices reopened after a VT handoff or hotplug.
+                if let InputEvent::DeviceAdded { device } = &mut event {
+                    if device.config_tap_finger_count() > 0 {
+                        match device.config_tap_set_enabled(tap_to_click) {
+                            Ok(()) => eprintln!(
+                                "Tap-to-click configured for {}: {}",
+                                device.name(),
+                                tap_to_click
+                            ),
+                            Err(error) => eprintln!(
+                                "Could not configure tap-to-click for {}: {error:?}",
+                                device.name()
+                            ),
+                        }
+                    }
+                }
                 if accepts_input.get() && !input_paused.get() {
                     if let InputEvent::PointerButton { event, .. } = &event {
                         let mut buttons = input_buttons.borrow_mut();

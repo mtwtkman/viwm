@@ -145,7 +145,7 @@ xdotool type reload
 xdotool key Return
 wait_for pixel 0 31 225588
 wait_for tile_height "$((host_height - 32))"
-# Invalid config, conflicting bindings, or startup-only topology changes
+# Invalid config, conflicting bindings, or startup-only device changes
 # must leave the previous appearance and reload shortcut usable.
 printf 'toolbar_height=0\n' >"$config"
 xdotool key Alt_L+c
@@ -161,6 +161,11 @@ xdotool key Escape
 printf 'multi_monitor=true\n' >"$config"
 xdotool key Alt_L+c
 wait_for grep -Fq 'Output configuration requires a restart' "$XDG_RUNTIME_DIR/viwm.log"
+wait_for pixel 0 31 225588
+xdotool key Escape
+printf 'tap_to_click=false\n' >"$config"
+xdotool key Alt_L+c
+wait_for grep -Fq 'Input configuration requires a restart' "$XDG_RUNTIME_DIR/viwm.log"
 wait_for pixel 0 31 225588
 xdotool key Escape
 printf 'font=/nonexistent/viwm-test.ttf\n' >"$config"

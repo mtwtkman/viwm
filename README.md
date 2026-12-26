@@ -62,6 +62,9 @@ XKB_DEFAULT_OPTIONS=ctrl:nocaps dbus-run-session -- viwm --native --ime fcitx5 -
 
 Omit `dbus-run-session --` if a session bus already exists.
 Omit `--native` to run nested inside an existing graphical session.
+Native sessions enable tap-to-click on devices that support it; set
+`tap_to_click = false` in the configuration to opt out. Nested sessions use
+the host compositor's input settings.
 
 | Option | Purpose |
 | --- | --- |
@@ -91,7 +94,7 @@ cp -n example/default.config "$config_dir/config"
 All settings are optional. They are read at startup and only when explicitly
 requested by `:reload` or `Super+Shift+c` (rebind via `reload_config`).
 Invalid configuration leaves the previous settings active; no filesystem
-watcher or polling is used. Multi-monitor mode and output positions, CLI
+watcher or polling is used. Multi-monitor mode, output positions, tap-to-click, CLI
 options and the init script remain startup-only. Reloaded floating rules apply
 on subsequent application metadata events, not by rearranging existing windows.
 For example, `terminal = foot` enables the terminal shortcut and
