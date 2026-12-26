@@ -21,6 +21,7 @@ jobs:
           profile: full
           download-only: 'true'
   rust:
+    name: Build and unit tests
     # Main already builds a release binary. Use a generic glibc 2.39
     # runner for that build so maintainers can test it without compiling.
     runs-on: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stabilize/v0.0.2') && 'ubuntu-24.04' || 'ubuntu-latest' }}
@@ -46,11 +47,75 @@ jobs:
           if ./target/debug/viwm --version --native >/dev/null 2>&1; then
             exit 1
           fi
-      - name: Check nested Wayland input
+      - name: Build shared integration executable
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          cargo +stable build --features test-privacy-shield
+          mkdir -p target/ci-integration
+          cp target/debug/viwm target/ci-integration/
+          # The serialless client fixture builds protocol bindings from the
+          # same wlr-layer-shell XML used by the build's Cargo dependencies.
+          xml=$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -name wlr-layer-shell-unstable-v1.xml -print -quit)
+          test -n "$xml"
+          cp "$xml" target/ci-integration/
+      - name: Upload shared integration executable
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: viwm-integration-${{ github.sha }}
+          path: target/ci-integration/
+          if-no-files-found: error
+          retention-days: 1
+      - run: VIWM_REQUIRE_EDID_TEST=1 cargo +stable test
+      - if: github.event_name == 'pull_request'
+        run: VIWM_REQUIRE_EMOJI_TEST=1 cargo +stable test title_font::tests::color_emoji_rasterizes_when_installed
+      - name: Verify event-driven volume against an isolated PulseAudio server
         if: github.event_name == 'pull_request'
         timeout-minutes: 2
+        run: cargo +stable test volume::tests::monitor_tracks_default_sink_and_server_restart -- --ignored --nocapture
+      - name: Check the Linux idle sampler
+        run: python3 tests/sample-idle.py -v
+      - if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stabilize/v0.0.2')
+        env:
+          VIWM_BUILD_REVISION: ${{ github.sha }}
         run: |
-          cargo +stable build --features test-privacy-shield
+          cargo +stable build --release
+          ./target/release/viwm --version
+      - name: Upload generic main binary for testing
+        if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stabilize/v0.0.2')
+        uses: actions/upload-artifact@v4
+        with:
+          name: viwm-x86_64-linux-glibc-${{ github.sha }}
+          path: target/release/viwm
+          if-no-files-found: error
+          retention-days: 7
+
+  integration:
+    name: Integration (${{ matrix.shard }})
+    if: github.event_name == 'pull_request'
+    needs: rust
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [core, layout, browser-launch, browser-layout]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare integration dependencies
+        uses: ./.github/actions/apt-archives
+        with:
+          profile: full
+      - name: Download shared integration executable
+        uses: actions/download-artifact@v4
+        with:
+          name: viwm-integration-${{ github.sha }}
+          path: target/debug
+      - run: chmod +x target/debug/viwm
+      - name: Check nested Wayland input
+        if: matrix.shard == 'core'
+        timeout-minutes: 2
+        run: |
           VIWM_TEST_PRIVACY_SHIELD=1 bash tests/nested-input.sh ./target/debug/viwm
           bash tests/nested-focus-prefix.sh ./target/debug/viwm
           bash tests/nested-focus-prefix.sh ./target/debug/viwm configured
@@ -69,124 +134,125 @@ jobs:
           bash tests/nested-primary.sh ./target/debug/viwm default
           VIWM_TEST_PRIVACY_SHIELD=1 bash tests/nested-launcher.sh ./target/debug/viwm
       - name: Verify explicit startup applications and empty desktop
-        if: github.event_name == 'pull_request'
+        if: matrix.shard == 'core'
         timeout-minutes: 2
         run: bash tests/nested-startup.sh ./target/debug/viwm
       - name: Verify opt-in launcher and terminal programs
-        if: github.event_name == 'pull_request'
+        if: matrix.shard == 'core'
         timeout-minutes: 2
         run: bash tests/nested-explicit-programs.sh ./target/debug/viwm
       - name: Verify real mako notifications alongside the launcher and lock
-        if: github.event_name == 'pull_request'
+        if: matrix.shard == 'core'
         timeout-minutes: 2
         run: bash tests/nested-notifications.sh ./target/debug/viwm
       - name: Verify oversized tile buffer clipping
-        if: github.event_name == 'pull_request'
+        if: matrix.shard == 'core'
         timeout-minutes: 2
         run: bash tests/nested-tile-clip.sh ./target/debug/viwm
+      - name: Verify explicit configuration reload and toolbar appearance
+        if: matrix.shard == 'core'
+        timeout-minutes: 2
+        run: bash tests/nested-appearance.sh ./target/debug/viwm
+      - name: Verify real Fcitx5 and Mozc Japanese input
+        if: matrix.shard == 'core'
+        timeout-minutes: 3
+        run: |
+          bash tests/nested-ime.sh ./target/debug/viwm
       - name: Verify nested multi-output workspace and lock
-        if: github.event_name == 'pull_request'
+        if: matrix.shard == 'layout'
         timeout-minutes: 2
         run: bash tests/nested-multi-output.sh ./target/debug/viwm
       - name: Verify directional moves across adjacent outputs
-        if: github.event_name == 'pull_request'
+        if: matrix.shard == 'layout'
         timeout-minutes: 2
         run: bash tests/nested-monitor-move.sh ./target/debug/viwm
       - name: Verify outer-edge window moves
-        if: github.event_name == 'pull_request'
+        if: matrix.shard == 'layout'
         timeout-minutes: 2
         run: bash tests/nested-edge-move.sh ./target/debug/viwm
       - name: Verify global numbered workspaces
-        if: github.event_name == 'pull_request'
+        if: matrix.shard == 'layout'
         timeout-minutes: 2
         run: bash tests/nested-workspaces.sh ./target/debug/viwm
       - name: Verify floating windows and exact application rules
-        if: github.event_name == 'pull_request'
+        if: matrix.shard == 'layout'
         timeout-minutes: 2
         run: bash tests/nested-floating.sh ./target/debug/viwm
       - name: Verify nested output removal and reconnection
-        if: github.event_name == 'pull_request'
+        if: matrix.shard == 'layout'
         timeout-minutes: 2
         run: bash tests/nested-hotplug.sh ./target/debug/viwm
       - name: Verify output-management placement with real kanshi
-        if: github.event_name == 'pull_request'
+        if: matrix.shard == 'layout'
         timeout-minutes: 2
         run: bash tests/nested-output-control.sh ./target/debug/viwm
-      - name: Verify configured Wofi launcher
-        if: github.event_name == 'pull_request'
+      - name: Verify per-tab minimize and restore
+        if: matrix.shard == 'layout'
         timeout-minutes: 2
-        run: bash tests/nested-configured-launcher.sh ./target/debug/viwm
-      - name: Verify remote single-instance app placement
-        if: github.event_name == 'pull_request'
+        run: bash tests/nested-minimize.sh ./target/debug/viwm
+      - name: Verify scoped tab and workspace close
+        if: matrix.shard == 'layout'
+        timeout-minutes: 2
+        run: bash tests/nested-scoped-close.sh ./target/debug/viwm
+      - name: Verify dmenu window picker with fuzzel and wofi
+        if: matrix.shard == 'layout'
         timeout-minutes: 2
         run: |
-          bash tests/nested-remote-launch.sh ./target/debug/viwm wofi
-          bash tests/nested-remote-launch.sh ./target/debug/viwm fuzzel
-          bash tests/nested-remote-launch.sh ./target/debug/viwm serialless
+          bash tests/nested-window-picker.sh ./target/debug/viwm fuzzel
+          bash tests/nested-window-picker.sh ./target/debug/viwm wofi
       - name: Reproduce Firefox native Wayland placement
-        if: github.event_name == 'pull_request'
+        if: matrix.shard == 'browser-launch'
         timeout-minutes: 8
         run: |
           bash tests/nested-firefox-launch.sh ./target/debug/viwm fuzzel
           bash tests/nested-firefox-launch.sh ./target/debug/viwm wofi
           bash tests/nested-firefox-launch.sh ./target/debug/viwm fuzzel ime
       - name: Verify wl-clipboard without transient windows
-        if: github.event_name == 'pull_request'
+        if: matrix.shard == 'browser-launch'
         timeout-minutes: 2
         run: bash tests/nested-data-control.sh ./target/debug/viwm
+      - name: Verify configured Wofi launcher
+        if: matrix.shard == 'browser-layout'
+        timeout-minutes: 2
+        run: bash tests/nested-configured-launcher.sh ./target/debug/viwm
+      - name: Verify remote single-instance app placement
+        if: matrix.shard == 'browser-layout'
+        timeout-minutes: 2
+        env:
+          VIWM_TEST_WLR_LAYER_SHELL_XML: ${{ github.workspace }}/target/debug/wlr-layer-shell-unstable-v1.xml
+        run: |
+          bash tests/nested-remote-launch.sh ./target/debug/viwm wofi
+          bash tests/nested-remote-launch.sh ./target/debug/viwm fuzzel
+          bash tests/nested-remote-launch.sh ./target/debug/viwm serialless
       - name: Verify real Firefox split geometry and adjacent content
-        if: github.event_name == 'pull_request'
+        if: matrix.shard == 'browser-layout'
         timeout-minutes: 5
         run: |
           VIWM_LAYOUT_DIAGNOSTIC=1 bash tests/nested-firefox-launch.sh ./target/debug/viwm fuzzel resize
           VIWM_LAYOUT_DIAGNOSTIC=1 bash tests/nested-firefox-launch.sh ./target/debug/viwm fuzzel parallel
-      - name: Verify per-tab minimize and restore
-        if: github.event_name == 'pull_request'
-        timeout-minutes: 2
-        run: bash tests/nested-minimize.sh ./target/debug/viwm
-      - name: Verify scoped tab and workspace close
-        if: github.event_name == 'pull_request'
-        timeout-minutes: 2
-        run: bash tests/nested-scoped-close.sh ./target/debug/viwm
-      - name: Verify dmenu window picker with fuzzel and wofi
-        if: github.event_name == 'pull_request'
+      - name: Verify nested volume controls
+        if: matrix.shard == 'browser-layout'
         timeout-minutes: 2
         run: |
-          bash tests/nested-window-picker.sh ./target/debug/viwm fuzzel
-          bash tests/nested-window-picker.sh ./target/debug/viwm wofi
-      - name: Verify explicit configuration reload and toolbar appearance
-        if: github.event_name == 'pull_request'
-        timeout-minutes: 2
-        run: bash tests/nested-appearance.sh ./target/debug/viwm
-      - run: VIWM_REQUIRE_EDID_TEST=1 cargo +stable test
-      - if: github.event_name == 'pull_request'
-        run: VIWM_REQUIRE_EMOJI_TEST=1 cargo +stable test title_font::tests::color_emoji_rasterizes_when_installed
-      - name: Verify event-driven volume against an isolated PulseAudio server
-        if: github.event_name == 'pull_request'
-        timeout-minutes: 2
-        run: |
-          cargo +stable test volume::tests::monitor_tracks_default_sink_and_server_restart -- --ignored --nocapture
-          cargo +stable build --features test-privacy-shield
           bash tests/nested-volume.sh ./target/debug/viwm
-      - name: Verify real Fcitx5 and Mozc Japanese input
-        if: github.event_name == 'pull_request'
-        timeout-minutes: 3
-        run: |
-          cargo +stable build --features test-privacy-shield
-          bash tests/nested-ime.sh ./target/debug/viwm
-      - name: Check the Linux idle sampler
-        run: python3 tests/sample-idle.py -v
-      - if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stabilize/v0.0.2')
+
+  # Preserve the existing "rust" check name as a gate for every shard.
+  gate:
+    name: rust
+    if: always()
+    needs: [rust, integration]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every applicable CI job to pass
         env:
-          VIWM_BUILD_REVISION: ${{ github.sha }}
+          BUILD_RESULT: ${{ needs.rust.result }}
+          INTEGRATION_RESULT: ${{ needs.integration.result }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          cargo +stable build --release
-          ./target/release/viwm --version
-      - name: Upload generic main binary for testing
-        if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stabilize/v0.0.2')
-        uses: actions/upload-artifact@v4
-        with:
-          name: viwm-x86_64-linux-glibc-${{ github.sha }}
-          path: target/release/viwm
-          if-no-files-found: error
-          retention-days: 7
+          set -euo pipefail
+          test "$BUILD_RESULT" = success
+          if [[ "$EVENT_NAME" == pull_request ]]; then
+            test "$INTEGRATION_RESULT" = success
+          else
+            test "$INTEGRATION_RESULT" = skipped
+          fi
