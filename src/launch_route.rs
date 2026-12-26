@@ -3,7 +3,6 @@
 //! configuration alone, without guessing which newly appearing window it launched.
 use std::{
     collections::HashMap,
-    io,
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
@@ -23,7 +22,7 @@ use smithay::{
     wayland::socket::ListeningSocketSource,
 };
 
-use crate::{layout::Axis, state::ClientState, ViWm};
+use crate::{error::LaunchRouteError, layout::Axis, state::ClientState, ViWm};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LaunchPlacement {
@@ -134,16 +133,15 @@ impl ViWm {
     pub(crate) fn prepare_launch_route(
         &mut self,
         mode: LaunchPlacement,
-    ) -> io::Result<(String, String)> {
+    ) -> Result<(String, String), LaunchRouteError> {
         self.prune_launch_routes();
         if self.launch_routes.routes.len() >= MAX_ROUTES {
-            return Err(io::Error::other("too many active launch displays"));
+            return Err(LaunchRouteError::Capacity);
         }
         self.launch_routes.sequence = self.launch_routes.sequence.wrapping_add(1);
         let id = self.launch_routes.sequence;
         let name = format!("viwm-launch-{}-{id}", std::process::id());
-        let socket = ListeningSocketSource::with_name(&name)
-            .map_err(|error| io::Error::other(error.to_string()))?;
+        let socket = ListeningSocketSource::with_name(&name).map_err(LaunchRouteError::Socket)?;
         let intent = Arc::new(LaunchIntent {
             id,
             created: Instant::now(),
@@ -165,7 +163,7 @@ impl ViWm {
                     eprintln!("Could not accept placed app connection: {error}");
                 }
             })
-            .map_err(|error| io::Error::other(error.to_string()))?;
+            .map_err(|error| LaunchRouteError::Register(error.error))?;
         self.launch_routes.routes.insert(
             id,
             Route {

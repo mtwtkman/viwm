@@ -118,7 +118,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         std::process::Command::new(command)
             .env("VIWM_SESSION_DISPLAY", &state.socket_name)
             .spawn()
-            .ok();
+            .map_err(|source| error::InitError::StartClient {
+                program: command.to_os_string(),
+                source,
+            })?;
     }
     startup::run(&state, startup.as_deref());
 

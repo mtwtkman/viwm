@@ -214,7 +214,7 @@ pub(crate) fn launch_fuzzel(state: &mut ViWm, placement: Option<LaunchPlacement>
         }
         Err(error) => {
             state.command_error = Some("Could not prepare app launch");
-            eprintln!("Could not prepare app launch: {error}");
+            crate::error::report("Could not prepare app launch", &error);
             return;
         }
     }
@@ -296,8 +296,13 @@ fn spawn_window_picker(
         // order; finish the transient focus before selecting an existing app.
         state.close_launcher();
         if result.as_ref().is_ok_and(|status| status.success()) && !state.desktop_hidden {
-            if let Ok(Some(surface)) = crate::window_picker::selection(&mut output, &entries) {
-                state.select_picked_window(surface);
+            match crate::window_picker::selection(&mut output, &entries) {
+                Ok(Some(surface)) => state.select_picked_window(surface),
+                Ok(None) => {}
+                Err(error) => {
+                    state.command_error = Some("Could not read window selection");
+                    crate::error::report("Could not read window selection", &error);
+                }
             }
         } else if let Err(error) = result {
             eprintln!("Could not reap window picker: {error}");
@@ -380,7 +385,7 @@ fn watch(
                 Ok(PostAction::Remove)
             },
         )
-        .map_err(|error| io::Error::other(error.to_string()))
+        .map_err(|error| io::Error::from(error.error))
 }
 
 #[cfg(test)]

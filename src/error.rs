@@ -10,7 +10,14 @@ use smithay::{
 #[derive(Debug)]
 pub(crate) enum InitError {
     Keyboard(keyboard::Error),
-    ReadKeymap { path: OsString, source: io::Error },
+    StartClient {
+        program: OsString,
+        source: io::Error,
+    },
+    ReadKeymap {
+        path: OsString,
+        source: io::Error,
+    },
     Keymap(keyboard::Error),
     Socket(BindError),
     RegisterListener(calloop::Error),
@@ -21,6 +28,9 @@ impl fmt::Display for InitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Keyboard(_) => f.write_str("Could not initialize keyboard"),
+            Self::StartClient { program, .. } => {
+                write!(f, "Could not start initial client {program:?}")
+            }
             Self::ReadKeymap { path, .. } => write!(f, "Could not read XKB file {path:?}"),
             Self::Keymap(_) => f.write_str("Invalid XKB keymap"),
             Self::Socket(_) => f.write_str("Could not create Wayland listening socket"),
@@ -34,10 +44,38 @@ impl Error for InitError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         Some(match self {
             Self::Keyboard(source) | Self::Keymap(source) => source,
-            Self::ReadKeymap { source, .. } => source,
+            Self::ReadKeymap { source, .. } | Self::StartClient { source, .. } => source,
             Self::Socket(source) => source,
             Self::RegisterListener(source) | Self::RegisterDisplay(source) => source,
         })
+    }
+}
+
+/// Failure to allocate/register an isolated application launch route.
+#[derive(Debug)]
+pub(crate) enum LaunchRouteError {
+    Capacity,
+    Socket(BindError),
+    Register(calloop::Error),
+}
+
+impl fmt::Display for LaunchRouteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Capacity => f.write_str("Too many active launch displays"),
+            Self::Socket(_) => f.write_str("Could not create launch display"),
+            Self::Register(_) => f.write_str("Could not register launch display"),
+        }
+    }
+}
+
+impl Error for LaunchRouteError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Capacity => None,
+            Self::Socket(source) => Some(source),
+            Self::Register(source) => Some(source),
+        }
     }
 }
 

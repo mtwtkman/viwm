@@ -206,7 +206,7 @@ impl Sampler {
                     }
                 }
             })
-            .map_err(|error| io::Error::other(error.to_string()))?;
+            .map_err(|error| io::Error::from(error.error))?;
         Ok(Self { schedule, tx })
     }
 

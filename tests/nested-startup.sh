@@ -125,6 +125,16 @@ if [[ ${VIWM_TEST_RENDER_FAULTS:-0} == 1 ]]; then
     grep -Fq 'injected nested render failure' "$XDG_RUNTIME_DIR/render-failure.log"
     ! grep -Fq 'panicked at' "$XDG_RUNTIME_DIR/render-failure.log"
 fi
+# An explicit missing startup client reports its actual spawn failure.
+if timeout 10 "$1" --no-startup -c "$d/missing-client" >"$XDG_RUNTIME_DIR/missing-client.log" 2>&1; then
+    echo "Missing initial client unexpectedly succeeded" >&2
+    exit 1
+else
+    [[ $? == 1 ]]
+fi
+grep -Fq 'Could not start initial client' "$XDG_RUNTIME_DIR/missing-client.log"
+grep -Fq 'No such file or directory' "$XDG_RUNTIME_DIR/missing-client.log"
+! grep -Fq 'panicked at' "$XDG_RUNTIME_DIR/missing-client.log"
 mv "$XDG_CONFIG_HOME/viwm/init" "$XDG_CONFIG_HOME/viwm/init.saved"
 run_case bare "$1"
 mv "$XDG_CONFIG_HOME/viwm/init.saved" "$XDG_CONFIG_HOME/viwm/init"
