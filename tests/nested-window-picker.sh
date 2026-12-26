@@ -173,8 +173,21 @@ wait_for key_received a 6
 ! key_received c 6
 # Command completion is a separate dmenu invocation, not an app launch.
 rm -f "$d/invalid"
+# Isolate the completion scenario from the workspaces and modal state
+# used by the earlier window-picker checks. Verify which page is selected
+# before introducing the mover; issuing both tab shortcuts back-to-back
+# leaves the fixture's expected source focus ambiguous.
+xdotool key Super_L+8
+new_client completion_source
 new_client completion_target
-xdotool key Super_L+Shift_L+t Super_L+Shift_L+g
+xdotool key 7
+wait_for key_received completion_target 7
+xdotool key Super_L+Shift_L+t
+xdotool key 8
+wait_for key_received completion_target 8
+xdotool key Super_L+Shift_L+g
+xdotool key 7
+wait_for key_received completion_source 7
 new_client mover
 completion_picker() {
     rm -f "$d/picker.pid" "$d/picker.log" "$d/rows"
@@ -206,7 +219,9 @@ wait_for picker_reaped
 xdotool key Return 8
 wait_for key_received mover 8
 xdotool key Super_L+Shift_L+g 9
-wait_for key_received a 9
+wait_for key_received completion_source 9
+! key_received mover 9
+! key_received completion_target 9
 printf 'Real %s command completion preserved the command on Escape, filled dynamic tab arguments, and moved only on Return.\n' "$2"
 printf 'Real %s :ls selected hidden workspace/tab and duplicate titles, preserved cancel, and rejected vanished/invalid targets.\n' "$2"
 INNER
