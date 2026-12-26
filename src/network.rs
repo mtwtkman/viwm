@@ -201,7 +201,7 @@ pub(crate) fn watch(handle: &LoopHandle<'static, ViWm>, state: &mut ViWm) -> io:
                 }
             }
         })
-        .map_err(|error| io::Error::other(error.to_string()))?;
+        .map_err(|error| io::Error::from(error.error))?;
     if let Err(error) = handle.insert_source(
         Generic::new(socket, Interest::READ, Mode::Level),
         move |_, socket, state| {
@@ -219,7 +219,7 @@ pub(crate) fn watch(handle: &LoopHandle<'static, ViWm>, state: &mut ViWm) -> io:
         },
     ) {
         handle.remove(receiver);
-        return Err(io::Error::other(error.to_string()));
+        return Err(io::Error::from(error.error));
     }
     state.network = initial;
     Ok(())

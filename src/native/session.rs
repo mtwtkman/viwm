@@ -1085,7 +1085,12 @@ fn run_session(
     eprintln!("Native session: swaylock support enabled; no automatic lock or suspend is configured by viwm.");
     crate::startup::run_ime(&mut state, ime)?;
     let mut child = command
-        .map(|program| spawn_client(program, &state))
+        .map(|program| {
+            spawn_client(program, &state).map_err(|source| crate::error::InitError::StartClient {
+                program: program.to_os_string(),
+                source,
+            })
+        })
         .transpose()?;
     crate::startup::run(&state, startup);
     if let Err(error) = crate::volume::watch(&handle, &mut state) {

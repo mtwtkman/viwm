@@ -386,7 +386,7 @@ pub(crate) fn watch(handle: &LoopHandle<'static, ViWm>, state: &mut ViWm) -> io:
                 state.audio_control = None;
             }
         })
-        .map_err(|error| io::Error::other(error.to_string()))?;
+        .map_err(|error| io::Error::from(error.error))?;
     if let Err(error) = thread::Builder::new()
         .name("viwm-volume".into())
         .spawn(move || {

@@ -90,7 +90,7 @@ pub(crate) fn watch(handle: &LoopHandle<'static, ViWm>, state: &mut ViWm) -> io:
                 Ok(PostAction::Continue)
             },
         )
-        .map_err(|error| io::Error::other(error.to_string()))?;
+        .map_err(|error| io::Error::from(error.error))?;
     state.bluetooth = initial;
     Ok(())
 }
