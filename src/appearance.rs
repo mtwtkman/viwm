@@ -1,13 +1,13 @@
-//! Startup-only session and appearance configuration. No watcher or reload path.
+//! Session and appearance configuration, reloaded only on an explicit command.
 use crate::{float_rules::FloatRule, input::bindings::Binding};
 
 use std::{
+    cell::{Cell, RefCell},
     ffi::OsStr,
     fs::OpenOptions,
     io::{self, Read},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    sync::OnceLock,
 };
 
 type Color = [u8; 4];
@@ -51,6 +51,7 @@ impl ThresholdColors {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Appearance {
+    pub(crate) revision: u64,
     pub(crate) font_size: i32,
     pub(crate) cell_width: i32,
     pub(crate) height: i32,
@@ -86,6 +87,7 @@ type ParsedConfig = (Appearance, Option<String>, bool, SessionOptions);
 
 impl Appearance {
     pub(crate) const DEFAULT: Self = Self {
+        revision: 0,
         font_size: 8,
         cell_width: 8,
         height: 24,
@@ -492,91 +494,162 @@ fn read(path: &Path, required: bool) -> io::Result<ParsedConfig> {
     })
 }
 
-static APPEARANCE: OnceLock<Appearance> = OnceLock::new();
-static SESSION: OnceLock<SessionOptions> = OnceLock::new();
-
-pub(crate) fn global_bindings() -> &'static [Binding] {
-    SESSION
-        .get()
-        .map_or(&[], |session| session.bindings.as_slice())
+// Only the compositor event-loop thread accesses these values. Cell/RefCell
+// keep the ordinary rendering and input paths allocation- and lock-free.
+thread_local! {
+    static APPEARANCE: Cell<Appearance> = const { Cell::new(Appearance::DEFAULT) };
+    static SESSION: RefCell<SessionOptions> = RefCell::new(SessionOptions::default());
+    static SOURCE: RefCell<Option<ConfigSource>> = const { RefCell::new(None) };
 }
 
-pub(crate) fn floating_rules() -> &'static [FloatRule] {
-    SESSION
-        .get()
-        .map_or(&[], |session| session.float_rules.as_slice())
+struct ConfigSource {
+    path: Option<PathBuf>,
+    font: Option<String>,
+    multi_monitor: bool,
 }
 
-pub(crate) fn launcher_command() -> Option<&'static [String]> {
-    SESSION
-        .get()
-        .and_then(|session| session.launcher.as_deref())
+pub(crate) fn with_bindings<T>(f: impl FnOnce(&[Binding]) -> T) -> T {
+    SESSION.with(|session| f(&session.borrow().bindings))
 }
 
-pub(crate) fn terminal_command() -> Option<&'static [String]> {
-    SESSION
-        .get()
-        .and_then(|session| session.terminal.as_deref())
+pub(crate) fn with_float_rules<T>(f: impl FnOnce(&[FloatRule]) -> T) -> T {
+    SESSION.with(|session| f(&session.borrow().float_rules))
 }
 
-pub(crate) fn window_picker_command() -> Option<&'static str> {
-    SESSION
-        .get()
-        .and_then(|session| session.window_picker.as_deref())
+pub(crate) fn launcher_command() -> Option<Vec<String>> {
+    SESSION.with(|session| session.borrow().launcher.clone())
+}
+
+pub(crate) fn terminal_command() -> Option<Vec<String>> {
+    SESSION.with(|session| session.borrow().terminal.clone())
+}
+
+pub(crate) fn window_picker_command() -> Option<String> {
+    SESSION.with(|session| session.borrow().window_picker.clone())
 }
 
 pub(crate) fn output_position(name: &str) -> Option<(i32, i32)> {
-    SESSION
-        .get()?
-        .positions
-        .iter()
-        .find(|(connector, _)| connector == name)
-        .map(|(_, position)| *position)
+    SESSION.with(|session| {
+        session
+            .borrow()
+            .positions
+            .iter()
+            .find(|(connector, _)| connector == name)
+            .map(|(_, position)| *position)
+    })
+}
+
+/// Prepare all fallible font work before replacing any live configuration.
+fn prepare_font(
+    value: &mut Appearance,
+    font: Option<&str>,
+) -> io::Result<Option<(crate::toolbar_font::Atlas, PathBuf, u32)>> {
+    if let Some(font) = font {
+        let (atlas, path, index) =
+            crate::toolbar_font::prepare(font, value.font_size, value.height)?;
+        value.cell_width = atlas.cell_width;
+        Ok(Some((atlas, path, index)))
+    } else {
+        Ok(None)
+    }
+}
+
+fn install_font(prepared: Option<(crate::toolbar_font::Atlas, PathBuf, u32)>, size: i32) {
+    let (atlas, primary) = match prepared {
+        Some((atlas, path, index)) => (Some(atlas), Some((path, index))),
+        None => (None, None),
+    };
+    crate::title_font::initialize(primary, size);
+    crate::toolbar_font::replace(atlas);
 }
 
 pub(crate) fn initialize(
     explicit: Option<&OsStr>,
     launcher: Option<&[String]>,
 ) -> io::Result<bool> {
-    let (mut value, font, multi_monitor, mut session) = if let Some(path) = explicit {
-        read(Path::new(path), true)?
-    } else if let Some(path) = default_path(
-        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-    ) {
-        read(&path, false)?
+    let path = if let Some(path) = explicit {
+        Some(std::path::absolute(Path::new(path))?)
+    } else {
+        default_path(
+            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        )
+    };
+    let (mut value, font, multi_monitor, mut session) = if let Some(path) = &path {
+        read(path, explicit.is_some())?
     } else {
         (Appearance::DEFAULT, None, false, SessionOptions::default())
     };
-    let primary = if let Some(font) = font {
-        let (width, path, index) =
-            crate::toolbar_font::initialize(&font, value.font_size, value.height)?;
-        value.cell_width = width;
-        Some((path, index))
-    } else {
-        None
-    };
-    // Linux's load average is system-wide, not constrained to our affinity.
-    // Avoid querying CPU topology on every repaint.
+    let prepared = prepare_font(&mut value, font.as_deref())?;
+    // Linux's load average is system-wide, not constrained by our affinity.
     value.cpu_count = u32::try_from(unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) })
         .unwrap_or(1)
         .max(1);
-    crate::title_font::initialize(primary, value.font_size);
-    APPEARANCE
-        .set(value)
-        .map_err(|_| io::Error::other("Appearance already initialized"))?;
     if !multi_monitor {
-        session.positions = Vec::new();
+        session.positions.clear();
     }
     session.launcher = launcher.map(<[String]>::to_vec);
-    SESSION
-        .set(session)
-        .map_err(|_| io::Error::other("Session configuration already initialized"))?;
+    install_font(prepared, value.font_size);
+    APPEARANCE.set(value);
+    SESSION.replace(session);
+    SOURCE.replace(Some(ConfigSource {
+        path,
+        font,
+        multi_monitor,
+    }));
     Ok(multi_monitor)
 }
 
+/// Returns whether the toolbar height changed. No watcher or extra thread.
+/// A rejected read, parse, binding conflict, or font load leaves the live
+/// configuration unchanged. Hardware topology and CLI arguments are fixed.
+pub(crate) fn reload() -> io::Result<bool> {
+    SOURCE.with(|source| {
+        let mut source = source.borrow_mut();
+        let source = source
+            .as_mut()
+            .ok_or_else(|| io::Error::other("Configuration is not initialized"))?;
+        let path = source
+            .path
+            .as_ref()
+            .ok_or_else(|| io::Error::other("No configuration path"))?;
+        let (mut value, font, multi_monitor, mut session) = read(path, true)?;
+        if !multi_monitor {
+            session.positions.clear();
+        }
+        SESSION.with(|old| {
+            let old = old.borrow();
+            if multi_monitor != source.multi_monitor || session.positions != old.positions {
+                return Err(io::Error::other("Output configuration requires a restart"));
+            }
+            session.launcher = old.launcher.clone();
+            Ok(())
+        })?;
+        let previous = current();
+        let font_changed = source.font != font
+            || previous.font_size != value.font_size
+            || previous.height != value.height;
+        // Only rebuild font caches when their inputs change.
+        let prepared = if font_changed {
+            prepare_font(&mut value, font.as_deref())?
+        } else {
+            value.cell_width = previous.cell_width;
+            None
+        };
+        value.cpu_count = previous.cpu_count;
+        value.revision = previous.revision.wrapping_add(1);
+        if font_changed {
+            install_font(prepared, value.font_size);
+        }
+        APPEARANCE.set(value);
+        SESSION.replace(session);
+        source.font = font;
+        Ok(previous.height != value.height)
+    })
+}
+
 pub(crate) fn current() -> Appearance {
-    APPEARANCE.get().copied().unwrap_or(Appearance::DEFAULT)
+    APPEARANCE.get()
 }
 
 #[cfg(test)]

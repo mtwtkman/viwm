@@ -272,8 +272,9 @@ fn spawn_window_picker(
     entries: Vec<crate::window_picker::Entry>,
 ) -> io::Result<RegistrationToken> {
     let words = crate::window_picker::command(
-        crate::appearance::window_picker_command(),
+        crate::appearance::window_picker_command().as_deref(),
         crate::appearance::launcher_command()
+            .as_deref()
             .ok_or_else(|| io::Error::other("Launcher not configured"))?,
     )?;
     let (program, args) = words.split_first().expect("validated picker");

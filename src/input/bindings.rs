@@ -1,4 +1,4 @@
-//! Startup-only direct key bindings. The event path uses typed actions,
+//! Direct key bindings, parsed only at startup or explicit reload. The event path uses typed actions,
 //! a small precomputed table and exact modifier matching.
 use smithay::input::keyboard::{keysyms, xkb, Keysym};
 
@@ -118,6 +118,7 @@ pub(super) fn named_action(name: &str) -> Option<KeyboardAction> {
     use KeyboardAction::*;
     Some(match name {
         "launch_terminal" => LaunchTerminal,
+        "reload_config" => ReloadConfig,
         "focus_left" => Focus(Left),
         "focus_down" => Focus(Down),
         "focus_up" => Focus(Up),
@@ -219,6 +220,7 @@ impl Binding {
 
 const DEFAULT: &[Binding] = &[
     Binding::new(keysyms::KEY_Return, SUPER, KeyboardAction::LaunchTerminal),
+    Binding::new(keysyms::KEY_c, SUPER | SHIFT, KeyboardAction::ReloadConfig),
     Binding::new(
         keysyms::KEY_h,
         SUPER,

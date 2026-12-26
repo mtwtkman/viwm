@@ -638,8 +638,14 @@ impl Status {
             }
             return;
         }
-        if let Some(font) = crate::toolbar_font::current() {
-            font.paint(pixels, width, start, text, color);
+        if crate::toolbar_font::with_current(|font| {
+            if let Some(font) = font {
+                font.paint(pixels, width, start, text, color);
+                true
+            } else {
+                false
+            }
+        }) {
             return;
         }
         let size = self.style.font_size as usize;
@@ -668,6 +674,7 @@ struct HoverPopup {
     detail: HoverDetail,
     width: i32,
     output_width: i32,
+    revision: u64,
     buffer: MemoryRenderBuffer,
 }
 
@@ -826,7 +833,10 @@ impl Toolbar {
             || self.command_error != command_error;
         if full_repaint || clock_changed || widgets_changed {
             let mut context = buffer.render();
-            if self.status.is_some_and(|old| old.width != width) {
+            if self
+                .status
+                .is_some_and(|old| old.width != width || old.style.height != style.height)
+            {
                 context.resize(area.size);
                 context.update_opaque_regions(Some(vec![area]));
             }
@@ -882,11 +892,11 @@ impl Toolbar {
             // Only allocate/repaint a tiny overlay while the pointer is over a
             // widget. Its position is anchored to the widget, not the pointer.
             // It never changes client geometry or steals pointer/keyboard focus.
-            if !self
-                .popup
-                .as_ref()
-                .is_some_and(|popup| popup.detail == detail && popup.output_width == width)
-            {
+            if !self.popup.as_ref().is_some_and(|popup| {
+                popup.detail == detail
+                    && popup.output_width == width
+                    && popup.revision == style.revision
+            }) {
                 let label = detail.label();
                 let popup_width = (2 * PAD + label.len() as i32 * style.cell_width).min(width);
                 let area = Rectangle::from_size((popup_width, style.height).into());
@@ -915,6 +925,7 @@ impl Toolbar {
                     detail,
                     width: popup_width,
                     output_width: width,
+                    revision: style.revision,
                     buffer,
                 });
             }

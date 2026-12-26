@@ -121,6 +121,60 @@ wait_for pixel 0 31 112233
 wait_for python3 tests/toolbar-pixels.py "$host" foreground 32 112233 DDCCAA
 wait_for grep -Fq "utf8: 'b'" "$XDG_RUNTIME_DIR/client.log"
 wait_for python3 tests/toolbar-pixels.py "$host" clock "$width" 12 32 DDCCAA
+# Explicit reload changes the bar and reconfigures the existing tile without
+# restarting the compositor or init. A saved file alone did not do either.
+host_height=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^HEIGHT=//p')
+tile_height() {
+    [[ $(sed -nE 's/.*xdg_toplevel[^]]*\] configure: width: [0-9]+; height: ([0-9]+)$/\1/p' "$XDG_RUNTIME_DIR/client.log" | tail -n1) == "$1" ]]
+}
+wait_for tile_height "$((host_height - 32))"
+xdotool key Super_L+Shift_L+c
+wait_for grep -Fq 'Configuration reloaded.' "$XDG_RUNTIME_DIR/viwm.log"
+wait_for pixel 0 23 669900
+wait_for pixel 0 24 '!669900'
+wait_for tile_height "$((host_height - 24))"
+# :reload also replaces the binding table; use a new key to reload again.
+cat >"$config" <<'RELOAD'
+font_size=12
+toolbar_height=32
+insert_background=#225588
+reload_config=Alt+c
+RELOAD
+xdotool key Super_L+Shift_L+semicolon
+xdotool type reload
+xdotool key Return
+wait_for pixel 0 31 225588
+wait_for tile_height "$((host_height - 32))"
+# Invalid config, conflicting bindings, or startup-only topology changes
+# must leave the previous appearance and reload shortcut usable.
+printf 'toolbar_height=0\n' >"$config"
+xdotool key Alt_L+c
+wait_for grep -Fq 'Configuration reload failed:' "$XDG_RUNTIME_DIR/viwm.log"
+wait_for pixel 0 31 225588
+wait_for tile_height "$((host_height - 32))"
+xdotool key Escape
+printf 'reload_config=Super+h\n' >"$config"
+xdotool key Alt_L+c
+wait_for grep -Fq 'conflicting key bindings' "$XDG_RUNTIME_DIR/viwm.log"
+wait_for pixel 0 31 225588
+xdotool key Escape
+printf 'multi_monitor=true\n' >"$config"
+xdotool key Alt_L+c
+wait_for grep -Fq 'Output configuration requires a restart' "$XDG_RUNTIME_DIR/viwm.log"
+wait_for pixel 0 31 225588
+xdotool key Escape
+printf 'font=/nonexistent/viwm-test.ttf\n' >"$config"
+xdotool key Alt_L+c
+wait_for grep -Fq 'Could not load toolbar font' "$XDG_RUNTIME_DIR/viwm.log"
+wait_for pixel 0 31 225588
+xdotool key Escape
+printf 'font_size=8\ntoolbar_height=24\ninsert_background=#669900\nnormal_background=#aa4400\n' > "$config"
+xdotool key Alt_L+c
+wait_for pixel 0 23 669900
+wait_for tile_height "$((host_height - 24))"
+xdotool key z
+wait_for grep -Fq "utf8: 'z'" "$XDG_RUNTIME_DIR/client.log"
+[[ $(wc -l <"$XDG_RUNTIME_DIR/init.log") -eq 1 ]]
 xdotool key Super_L+Shift_L+e
 wait "$pid"
 pid=
@@ -165,6 +219,14 @@ for selector in file family; do
         wait_for python3 tests/toolbar-pixels.py "$host" antialiased 28 4A3753
         xdotool key Escape
         wait_for pixel 0 27 314533
+    else
+        printf 'font=builtin\nfont_size=12\ntoolbar_height=32\ninsert_background=#223344\n' >"$XDG_RUNTIME_DIR/explicit"
+        xdotool key Super_L+Shift_L+c
+        wait_for pixel 0 31 223344
+        printf 'font=DejaVu Sans Mono\nfont_size=16\ntoolbar_height=28\n' >"$XDG_RUNTIME_DIR/explicit"
+        xdotool key Super_L+Shift_L+c
+        wait_for pixel 0 27 202B43
+        wait_for python3 tests/toolbar-pixels.py "$host" antialiased 28 202B43
     fi
     xdotool key Super_L+Shift_L+e
     wait "$pid"
@@ -177,5 +239,5 @@ if timeout 5 "$1" --config "$XDG_RUNTIME_DIR/explicit" -c false >"$XDG_RUNTIME_D
 fi
 grep -Fq 'Could not load toolbar font' "$XDG_RUNTIME_DIR/font-error.log"
 [[ $(wc -l <"$XDG_RUNTIME_DIR/init.log") -eq 1 ]]
-printf 'Startup appearance, per-mode foregrounds, optional font and one-shot default init passed; file changes remained inactive until restart.\n'
+printf 'Startup appearance, per-mode foregrounds, optional font and one-shot default init passed; file changes remained inactive until explicit reload; rejected reloads retained the old configuration.\n'
 INNER

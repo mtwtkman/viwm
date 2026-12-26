@@ -1733,9 +1733,9 @@ impl ViWm {
     }
 
     fn apply_float_rule(&mut self, root: &WlSurface) {
-        let Some(rule) = matching_float_rule(root) else {
+        if crate::appearance::with_float_rules(|rules| rules.is_empty()) {
             return;
-        };
+        }
         let Some((output, index, window)) = self.workspaces.locate_window(root) else {
             // Pending windows are evaluated when initially configured/mapped.
             return;
@@ -1746,7 +1746,9 @@ impl ViWm {
         let Some(bounds) = self.tile_bounds_for_output(output) else {
             return;
         };
-        let geometry = rule.geometry(bounds);
+        let Some(geometry) = matching_float_rule(root, bounds) else {
+            return;
+        };
         let output = output.clone();
         let window = window.clone();
         mark_float_rule_handled(root);
@@ -2406,28 +2408,30 @@ fn close_batch_neighbor(owner: &OutputWorkspace, index: usize, pages: &[u64]) ->
 struct FloatRuleHandled;
 
 fn mark_float_rule_handled(root: &WlSurface) {
-    if !crate::appearance::floating_rules().is_empty() {
-        with_states(root, |states| {
-            states.data_map.insert_if_missing(|| FloatRuleHandled);
-        });
-    }
+    // An explicit/manual placement remains authoritative even if rules are
+    // added later by a reload.
+    with_states(root, |states| {
+        states.data_map.insert_if_missing(|| FloatRuleHandled);
+    });
 }
 
-fn matching_float_rule(root: &WlSurface) -> Option<&'static crate::float_rules::FloatRule> {
-    let rules = crate::appearance::floating_rules();
-    if rules.is_empty() {
-        return None;
-    }
-    with_states(root, |states| {
-        if states.data_map.get::<FloatRuleHandled>().is_some() {
+fn matching_float_rule(root: &WlSurface, bounds: TileRect) -> Option<FloatGeometry> {
+    crate::appearance::with_float_rules(|rules| {
+        if rules.is_empty() {
             return None;
         }
-        let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
-        let state = data.lock().unwrap();
-        let app_id = state.app_id.as_deref()?;
-        rules
-            .iter()
-            .find(|rule| rule.matches(app_id, state.title.as_deref()))
+        with_states(root, |states| {
+            if states.data_map.get::<FloatRuleHandled>().is_some() {
+                return None;
+            }
+            let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
+            let state = data.lock().unwrap();
+            let app_id = state.app_id.as_deref()?;
+            rules
+                .iter()
+                .find(|rule| rule.matches(app_id, state.title.as_deref()))
+                .map(|rule| rule.geometry(bounds))
+        })
     })
 }
 
@@ -2443,7 +2447,7 @@ fn pending_float(
         return pending.previous_floating;
     }
     let root = pending.window.toplevel()?.wl_surface();
-    matching_float_rule(root).map(|rule| rule.geometry(bounds))
+    matching_float_rule(root, bounds)
 }
 
 fn surface_title(root: &WlSurface) -> String {
