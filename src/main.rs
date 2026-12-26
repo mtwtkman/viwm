@@ -4,6 +4,7 @@ mod appearance;
 mod bluetooth;
 mod clipboard;
 mod cursor;
+mod error;
 mod float_rules;
 mod floating;
 mod handlers;
@@ -28,12 +29,22 @@ mod volume;
 mod window_picker;
 mod winit;
 
-use std::{ffi::OsString, io};
+use std::{ffi::OsString, io, process::ExitCode};
 
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 pub use state::ViWm;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            crate::error::report("Error", error.as_ref());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1).peekable();
     if args.peek().is_some_and(|arg| arg == "--version") {
         args.next();
@@ -82,7 +93,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let startup = startup::resolve(options.startup.as_deref(), options.no_startup);
     let mut event_loop: EventLoop<ViWm> = EventLoop::try_new()?;
     let display = Display::new()?;
-    let mut state = ViWm::new(&mut event_loop, display, "winit");
+    let mut state = ViWm::new(&mut event_loop, display, "winit")?;
     state.apply_keymap(keymap)?;
     state.clipboard = options.retain_clipboard.then(Box::default);
 
@@ -132,15 +143,13 @@ struct SessionOptions {
 }
 
 impl SessionOptions {
-    fn load_keymap(&self) -> io::Result<Option<String>> {
+    fn load_keymap(&self) -> Result<Option<String>, error::InitError> {
         self.xkb_file
             .as_ref()
             .map(|path| {
-                std::fs::read_to_string(path).map_err(|error| {
-                    io::Error::new(
-                        error.kind(),
-                        format!("Could not read XKB file {path:?}: {error}"),
-                    )
+                std::fs::read_to_string(path).map_err(|source| error::InitError::ReadKeymap {
+                    path: path.clone(),
+                    source,
                 })
             })
             .transpose()

@@ -40,6 +40,7 @@ use smithay::{
 };
 
 use crate::{
+    error::{InitError, WaylandDispatchError},
     input::{InputMode, ModalSequence, NativeKeyAction},
     layout::Direction,
     output::{OutputWorkspace, OutputWorkspaces, TabPage},
@@ -136,21 +137,21 @@ impl PendingToplevel {
 impl ViWm {
     /// Set the seat's XKB map before any startup or Wayland client runs. The
     /// same keyboard drives modal shortcuts and the keymap sent to clients.
-    pub(crate) fn apply_keymap(&mut self, keymap: Option<String>) -> std::io::Result<()> {
+    pub(crate) fn apply_keymap(&mut self, keymap: Option<String>) -> Result<(), InitError> {
         if let Some(keymap) = keymap {
             let keyboard = self.seat.get_keyboard().expect("keyboard is initialized");
             keyboard
                 .set_keymap_from_string(self, keymap)
-                .map_err(|error| std::io::Error::other(format!("Invalid XKB keymap: {error}")))?;
+                .map_err(InitError::Keymap)?;
         }
         Ok(())
     }
 
-    pub fn new(
+    pub(crate) fn new(
         event_loop: &mut EventLoop<'static, ViWm>,
         display: Display<Self>,
         seat_name: &str,
-    ) -> Self {
+    ) -> Result<Self, InitError> {
         let start_time = std::time::Instant::now();
 
         let dh = display.handle();
@@ -194,7 +195,7 @@ impl ViWm {
             repeat_delay
         };
         seat.add_keyboard(Default::default(), repeat_delay, 25)
-            .unwrap();
+            .map_err(InitError::Keyboard)?;
 
         // Notify clients that we have a pointer (mouse)
         // Here we assume that there is always pointer plugged in
@@ -206,12 +207,12 @@ impl ViWm {
         // Outputs become views of a part of the Space and can be rendered via Space::render_output.
         let space = Space::default();
 
-        let socket_name = Self::init_wayland_listener(display, event_loop);
+        let socket_name = Self::init_wayland_listener(display, event_loop)?;
 
         // Get the loop signal, used to stop the event loop
         let loop_signal = event_loop.get_signal();
 
-        Self {
+        Ok(Self {
             start_time,
             display_handle: dh,
 
@@ -270,7 +271,7 @@ impl ViWm {
             popup_grab: None,
             popup_input: VecDeque::new(),
             seat,
-        }
+        })
     }
 
     // The first output owns the initial workspace; additional outputs are
@@ -417,46 +418,50 @@ impl ViWm {
         self.workspaces.active.window_on_tab(root)
     }
 
-    fn init_wayland_listener(display: Display<ViWm>, event_loop: &mut EventLoop<ViWm>) -> OsString {
-        // Creates a new listening socket, automatically choosing the next available `wayland` socket name.
-        let listening_socket = ListeningSocketSource::new_auto().unwrap();
-
-        // Get the name of the listening socket.
-        // Clients will connect to this socket.
+    fn init_wayland_listener(
+        display: Display<ViWm>,
+        event_loop: &mut EventLoop<ViWm>,
+    ) -> Result<OsString, InitError> {
+        let listening_socket = ListeningSocketSource::new_auto().map_err(InitError::Socket)?;
         let socket_name = listening_socket.socket_name().to_os_string();
-
         let loop_handle = event_loop.handle();
 
-        loop_handle
+        let listener = loop_handle
             .insert_source(listening_socket, move |client_stream, _, state| {
-                // Inside the callback, you should insert the client into the display.
-                //
-                // You may also associate some data with the client when inserting the client.
-                state
+                // A failed client registration must not take down other clients.
+                if let Err(error) = state
                     .display_handle
                     .insert_client(client_stream, Arc::new(ClientState::default()))
-                    .unwrap();
+                {
+                    crate::error::report("Could not register Wayland client", &error);
+                }
             })
-            .expect("Failed to init the wayland event source.");
+            .map_err(|error| InitError::RegisterListener(error.error))?;
 
-        // You also need to add the display itself to the event loop, so that client events will be processed by wayland-server.
-        loop_handle
-            .insert_source(
-                Generic::new(display, Interest::READ, Mode::Level),
-                |_, display, state| {
-                    // Safety: we don't drop the display
-                    unsafe {
-                        display.get_mut().dispatch_clients(state).unwrap();
-                    }
-                    state.prune_launch_routes();
-                    state.advance_clipboard();
-                    state.refresh_idle_inhibition();
-                    Ok(PostAction::Continue)
-                },
-            )
-            .unwrap();
+        // A display-wide transport failure is fatal to this event loop. Return
+        // the error, allowing normal teardown (including DRM/seat cleanup).
+        let registration = loop_handle.insert_source(
+            Generic::new_with_error::<WaylandDispatchError>(display, Interest::READ, Mode::Level),
+            |_, display, state| {
+                // Safety: we don't drop the display.
+                unsafe {
+                    display
+                        .get_mut()
+                        .dispatch_clients(state)
+                        .map_err(WaylandDispatchError)?;
+                }
+                state.prune_launch_routes();
+                state.advance_clipboard();
+                state.refresh_idle_inhibition();
+                Ok(PostAction::Continue)
+            },
+        );
+        if let Err(error) = registration {
+            loop_handle.remove(listener);
+            return Err(InitError::RegisterDisplay(error.error));
+        }
 
-        socket_name
+        Ok(socket_name)
     }
 
     pub fn surface_under(

@@ -707,7 +707,7 @@ impl ViWm {
                 }
                 Err(error) => {
                     self.command_error = Some("Config reload failed");
-                    eprintln!("Configuration reload failed: {error}");
+                    crate::error::report("Configuration reload failed", &error);
                 }
             },
             KeyboardAction::ToggleFullscreen => self.toggle_fullscreen(time),
