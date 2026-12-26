@@ -183,6 +183,7 @@ indicates the current mode.
 | `:new` | Launch an app with automatic placement |
 | `:sp` / `:vsp` | Launch in a top/bottom or side-by-side split |
 | `:sp t N` / `:vsp t N` | Move the focused window to tab N of the current workspace, split there and follow focus |
+| `:move_to_next_tab` / `:move_to_prev_tab` | Move the focused window to the next/previous tab (wrap; stay on the source tab unless it becomes empty) |
 | `:ws` | Launch in a new workspace |
 | `:ws N` | Select workspace number N (create if absent) |
 | `:tab` | Launch an application in a new tab of the current workspace |
@@ -227,6 +228,11 @@ The former Super+w prefix remains compatible.
 - `:ls` opens a dmenu-compatible picker for existing windows across all
   workspaces/outputs. Fuzzel or Wofi is inferred from the explicitly supplied launcher.
   With another launcher, configure `window_picker` explicitly; there is no fallback.
+- In Command mode, press Tab for contextual dmenu completion (command names,
+  `sp t` / `vsp t` arguments, existing tab and workspace numbers). Selecting a
+  row fills the command; Return executes it. Escape cancels only the picker.
+- `move_to_next_tab` and `move_to_prev_tab` can be bound in config, with no
+  default bindings; the destination uses normal automatic tiling.
   `:q`, `:tabc` and `:qa` request normal client closure, respecting dialogs.
   Hidden empty workspaces and empty redundant tabs are reclaimed; each enabled
   output retains a visible workspace.

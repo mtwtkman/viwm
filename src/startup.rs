@@ -271,22 +271,7 @@ fn spawn_window_picker(
     state: &ViWm,
     entries: Vec<crate::window_picker::Entry>,
 ) -> io::Result<RegistrationToken> {
-    let words = crate::window_picker::command(
-        crate::appearance::window_picker_command().as_deref(),
-        crate::appearance::launcher_command()
-            .as_deref()
-            .ok_or_else(|| io::Error::other("Launcher not configured"))?,
-    )?;
-    let (program, args) = words.split_first().expect("validated picker");
-    let mut command = wayland_command(state, program);
-    command.args(args);
-    if state.space.outputs().count() > 1 {
-        if let Some(output) = state.active_output() {
-            if let Some(arg) = launcher_output_arg(program, args, &output.name()) {
-                command.arg(arg);
-            }
-        }
-    }
+    let mut command = picker_command(state)?;
     let (input, mut output) = crate::window_picker::streams(&entries)?;
     command.stdin(Stdio::from(input));
     command.stdout(Stdio::from(output.try_clone()?));
@@ -306,6 +291,72 @@ fn spawn_window_picker(
             }
         } else if let Err(error) = result {
             eprintln!("Could not reap window picker: {error}");
+        }
+    })
+}
+
+fn picker_command(state: &ViWm) -> io::Result<Command> {
+    let words = crate::window_picker::command(
+        crate::appearance::window_picker_command().as_deref(),
+        crate::appearance::launcher_command()
+            .as_deref()
+            .ok_or_else(|| io::Error::other("Launcher not configured"))?,
+    )?;
+    let (program, args) = words.split_first().expect("validated picker");
+    let mut command = wayland_command(state, program);
+    command.args(args);
+    if state.space.outputs().count() > 1 {
+        if let Some(output) = state.active_output() {
+            if let Some(arg) = launcher_output_arg(program, args, &output.name()) {
+                command.arg(arg);
+            }
+        }
+    }
+    Ok(command)
+}
+
+pub(crate) fn launch_command_completion(state: &mut ViWm) {
+    if state.desktop_hidden
+        || state.fuzzel_watch.is_some()
+        || state.launcher_focus.is_some()
+        || state.seat.get_pointer().unwrap().is_grabbed()
+        || (state.seat.get_keyboard().unwrap().is_grabbed() && !state.ime_has_grab())
+    {
+        return;
+    }
+    let Some(snapshot) = state.command_completion() else {
+        return;
+    };
+    let result = spawn_command_completion(state, snapshot);
+    match result {
+        Ok(token) => state.fuzzel_watch = Some(token),
+        Err(error) => {
+            state.command_error = Some("Could not start command completion");
+            crate::error::report("Could not start command completion", &error);
+        }
+    }
+}
+
+fn spawn_command_completion(
+    state: &ViWm,
+    snapshot: crate::input::CommandCompletion,
+) -> io::Result<RegistrationToken> {
+    let mut command = picker_command(state)?;
+    let (input, mut output) =
+        crate::window_picker::streams_for_rows(snapshot.rows.iter().map(String::as_str))?;
+    command.stdin(Stdio::from(input));
+    command.stdout(Stdio::from(output.try_clone()?));
+    watch(&state.loop_handle, command, move |state, result| {
+        state.fuzzel_watch = None;
+        state.close_launcher();
+        if result.as_ref().is_ok_and(|status| status.success()) && !state.desktop_hidden {
+            match crate::window_picker::completion(&mut output, &snapshot.rows) {
+                Ok(Some(row)) => state.apply_command_completion(snapshot, &row),
+                Ok(None) => {}
+                Err(error) => crate::error::report("Could not read command completion", &error),
+            }
+        } else if let Err(error) = result {
+            crate::error::report("Could not reap command completion", &error);
         }
     })
 }

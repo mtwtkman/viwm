@@ -171,5 +171,42 @@ xdotool key 6
 wait_for key_received a 6
 ! key_received b 6
 ! key_received c 6
+# Command completion is a separate dmenu invocation, not an app launch.
+rm -f "$d/invalid"
+new_client completion_target
+xdotool key Super_L+Shift_L+t Super_L+Shift_L+g
+new_client mover
+completion_picker() {
+    rm -f "$d/picker.pid" "$d/picker.log" "$d/rows"
+    xdotool key Tab
+    wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$d/picker.log"
+    wait_for test -s "$d/rows"
+}
+xdotool key Super_L+Shift_L+semicolon
+completion_picker
+grep -Fxq sp "$d/rows"
+grep -Fxq move_to_next_tab "$d/rows"
+xdotool key Escape
+wait_for picker_reaped
+xdotool type 'sp '
+completion_picker
+[[ $(cat "$d/rows") == t ]]
+xdotool key Return
+wait_for picker_reaped
+completion_picker
+[[ $(cat "$d/rows") == 2 ]]
+xdotool key Return
+wait_for picker_reaped
+# Selection only fills input. The same contextual row is still valid until
+# the explicit Return executes the pending command.
+completion_picker
+[[ $(cat "$d/rows") == 2 ]]
+xdotool key Escape
+wait_for picker_reaped
+xdotool key Return 8
+wait_for key_received mover 8
+xdotool key Super_L+Shift_L+g 9
+wait_for key_received a 9
+printf 'Real %s command completion preserved the command on Escape, filled dynamic tab arguments, and moved only on Return.\n' "$2"
 printf 'Real %s :ls selected hidden workspace/tab and duplicate titles, preserved cancel, and rejected vanished/invalid targets.\n' "$2"
 INNER

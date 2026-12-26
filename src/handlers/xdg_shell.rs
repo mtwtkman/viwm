@@ -1114,6 +1114,23 @@ impl ViWm {
             self.command_error = Some("Invalid tab number");
             return;
         };
+        self.move_focused_to_inner(index, Some(axis), true, time);
+    }
+
+    /// Relative moves stay on the source tab unless normal empty-tab
+    /// reclamation selects a surviving sibling.
+    pub(crate) fn move_to_adjacent_inner(&mut self, backwards: bool, time: u32) {
+        let index = self.workspaces.active.adjacent_inner(backwards);
+        self.move_focused_to_inner(index, None, false, time);
+    }
+
+    fn move_focused_to_inner(
+        &mut self,
+        index: usize,
+        axis: Option<Axis>,
+        follow: bool,
+        time: u32,
+    ) {
         if index == self.workspaces.active.active_tab
             || self.desktop_hidden
             || self.launcher_focus.is_some()
@@ -1148,12 +1165,32 @@ impl ViWm {
         let destination = &mut self.workspaces.active.tabs[index];
         let anchor = remembered_window(destination).cloned();
         destination.fullscreen = None;
-        // An explicit split, like :sp/:vsp launch, places a tiled window.
-        destination.insert_window(window, anchor.as_ref(), bounds, Some(axis), None);
+        // Explicit split wins; otherwise use the same pending split and
+        // automatic tile direction as :new.
+        let axis = axis.or_else(|| {
+            if destination.layout.last().is_some() {
+                destination.next_split.take()
+            } else {
+                None
+            }
+        });
+        destination.insert_window(window.clone(), anchor.as_ref(), bounds, axis, None);
         destination.focus = Some(surface);
         self.last_directional_focus = None;
-        self.select_tab(index, time);
+        if follow {
+            self.select_tab(index, time);
+        } else {
+            window.set_activated(false);
+            if let Some(top) = window.toplevel().filter(|top| top.is_initial_configure_sent()) {
+                top.send_pending_configure();
+            }
+            self.space.unmap_elem(&window);
+        }
         self.remove_empty_inner(source_id, time);
+        if !follow {
+            self.retile();
+            self.focus_selected_workspace(time);
+        }
     }
 
     /// Detach the existing toplevel into a new page of its current numbered

@@ -19,7 +19,7 @@ stdbuf -oL wev >"$XDG_RUNTIME_DIR/$name.log" 2>&1 &
 echo "$!" >"$XDG_RUNTIME_DIR/$name.pid"
 LAUNCHER
 chmod +x "$d/launcher"
-printf '%s\n' 'workspace_7 = Alt+7' > "$XDG_CONFIG_HOME/viwm/config"
+printf '%s\n' 'workspace_7 = Alt+7' 'move_to_next_tab = Alt+g' 'move_to_prev_tab = Alt+Shift+g' > "$XDG_CONFIG_HOME/viwm/config"
 pid=
 children=()
 cleanup() {
@@ -401,6 +401,19 @@ wait_for geometry inner2 "$((bw - bw / 2))" "$hb"
 move_ex 'vsp t 3'
 xdotool key F5
 wait_for grep -Fq 'sym: F5' "$d/inner2.log"
+[[ $(wc -l <"$d/launch.calls") == "$launch_calls" ]]
+# Optional adjacent actions stay on the source when it still owns windows,
+# and wrap at the edge. The relocated client is focused on destination
+# only when that tab is explicitly selected.
+xdotool key Alt_L+g F6
+wait_for grep -Fq 'sym: F6' "$d/movehelper.log"
+xdotool key Super_L+g F6
+wait_for grep -Fq 'sym: F6' "$d/inner2.log"
+new_client relative
+xdotool key Alt_L+Shift_L+g F5
+wait_for grep -Fq 'sym: F5' "$d/inner2.log"
+xdotool key Super_L+Shift_L+g F6
+wait_for grep -Fq 'sym: F6' "$d/relative.log"
 [[ $(wc -l <"$d/launch.calls") == "$launch_calls" ]]
 printf 'Numbered tab split moves preserved the workspace and existing clients; invalid/current tabs were no-ops.\n'
 printf 'Super+g/G cycles inner pages; detach moves the existing tiled/fullscreen or floating client without a new launcher or workspace.\n'
