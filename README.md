@@ -182,6 +182,7 @@ indicates the current mode.
 | `:reload` | Reload configuration explicitly |
 | `:new` | Launch an app with automatic placement |
 | `:sp` / `:vsp` | Launch in a top/bottom or side-by-side split |
+| `:sp t N` / `:vsp t N` | Move the focused window to tab N of the current workspace, split there and follow focus |
 | `:ws` | Launch in a new workspace |
 | `:ws N` | Select workspace number N (create if absent) |
 | `:tab` | Launch an application in a new tab of the current workspace |

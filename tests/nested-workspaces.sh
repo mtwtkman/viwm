@@ -368,6 +368,41 @@ xdotool key Super_L+g F10
 wait_for grep -Fq 'sym: F10' "$d/inner1.log"
 wait_for geometry a "$half" "$h"
 [[ $(wc -l <"$d/launch.calls") == "$launch_calls" ]]
+# Move a focused existing tile to another tab of workspace 9.
+new_client movehelper
+move_ex() {
+    xdotool key Super_L+Shift_L+semicolon
+    xdotool type "$1"
+    xdotool key Return
+}
+move_ex 'sp t 3'
+wait_for geometry inner2 "$bw" "$((ht - 1))"
+wait_for geometry movehelper "$bw" "$hb"
+xdotool key F11
+wait_for grep -Fq 'sym: F11' "$d/movehelper.log"
+move_ex 'vsp t 1'
+wait_for geometry inner1 "$((bw / 2 - 1))" "$h"
+wait_for geometry movehelper "$((bw - bw / 2))" "$h"
+xdotool key 2
+wait_for key_received movehelper 2
+# Current and invalid tab numbers must leave placement and focus intact.
+move_ex 'sp t 1'
+move_ex 'vsp t 99'
+xdotool key 3
+wait_for key_received movehelper 3
+wait_for geometry inner1 "$((bw / 2 - 1))" "$h"
+wait_for geometry movehelper "$((bw - bw / 2))" "$h"
+[[ $(wc -l <"$d/launch.calls") == "$launch_calls" ]]
+xdotool key Super_L+Shift_L+g F12
+wait_for grep -Fq 'sym: F12' "$d/inner2.log"
+move_ex 'sp t 1'
+wait_for geometry inner2 "$((bw - bw / 2))" "$hb"
+# The emptied third page is reclaimed; tab 3 no longer exists.
+move_ex 'vsp t 3'
+xdotool key F5
+wait_for grep -Fq 'sym: F5' "$d/inner2.log"
+[[ $(wc -l <"$d/launch.calls") == "$launch_calls" ]]
+printf 'Numbered tab split moves preserved the workspace and existing clients; invalid/current tabs were no-ops.\n'
 printf 'Super+g/G cycles inner pages; detach moves the existing tiled/fullscreen or floating client without a new launcher or workspace.\n'
 printf 'Independent tab pages preserve split trees, global workspace selection, fullscreen and launcher placement; toolbar shows only the current page index/count.\n'
 printf 'Global workspace numbers select existing visible/hidden workspaces on the owning monitor, create explicit IDs and preserve both monitors and client focus.\n'

@@ -59,6 +59,10 @@ enum KeyboardAction {
         backwards: bool,
     },
     MoveWindowToNewTab,
+    SplitToTab {
+        axis: SplitAxis,
+        number: usize,
+    },
     ListWindows,
     CloseEmptyTab,
     CloseFocusedWindow,
@@ -164,6 +168,7 @@ impl ModalSequence {
                                             .filter(|number| *number > 0)
                                             .map(KeyboardAction::MoveToWorkspace)
                                     })
+                                    .or_else(|| parse_tab_split(text))
                                     .or_else(|| bindings::named_action(text))
                                     .unwrap_or(KeyboardAction::UnknownCommand),
                             };
@@ -195,6 +200,23 @@ impl ModalSequence {
         };
         Some(action)
     }
+}
+
+fn parse_tab_split(text: &str) -> Option<KeyboardAction> {
+    let mut words = text.split_ascii_whitespace();
+    let axis = match words.next()? {
+        "sp" => SplitAxis::Y,
+        "vsp" => SplitAxis::X,
+        _ => return None,
+    };
+    if words.next()? != "t" {
+        return None;
+    }
+    let number = words.next()?.parse().ok()?;
+    words
+        .next()
+        .is_none()
+        .then_some(KeyboardAction::SplitToTab { axis, number })
 }
 
 fn window_direction(symbol: Keysym) -> Option<Direction> {
@@ -680,6 +702,9 @@ impl ViWm {
             KeyboardAction::CycleWorkspace { backwards } => self.cycle_workspace(backwards, time),
             KeyboardAction::MoveToTab { backwards } => self.move_focused_to_tab(backwards, time),
             KeyboardAction::MoveWindowToNewTab => self.move_focused_to_new_tab(time),
+            KeyboardAction::SplitToTab { axis, number } => {
+                self.move_focused_to_numbered_tab(axis, number, time)
+            }
             KeyboardAction::ListWindows => crate::startup::launch_window_picker(self),
             KeyboardAction::CloseEmptyTab => self.close_empty_tab(time),
             KeyboardAction::CloseFocusedWindow => {
@@ -1181,6 +1206,28 @@ mod tests {
             Some(KeyboardAction::Swallow)
         );
         assert_eq!(key(t, t, false), None);
+    }
+
+    #[test]
+    fn tab_split_commands_require_the_t_argument_and_one_number() {
+        use super::{parse_tab_split, KeyboardAction, SplitAxis};
+        assert_eq!(
+            parse_tab_split("sp t 3"),
+            Some(KeyboardAction::SplitToTab {
+                axis: SplitAxis::Y,
+                number: 3,
+            })
+        );
+        assert_eq!(
+            parse_tab_split("vsp t 2"),
+            Some(KeyboardAction::SplitToTab {
+                axis: SplitAxis::X,
+                number: 2,
+            })
+        );
+        for invalid in ["sp", "sp 2", "sp t", "sp t -1", "vsp t 1 extra", "tab t 2"] {
+            assert_eq!(parse_tab_split(invalid), None);
+        }
     }
 
     #[test]

@@ -1107,6 +1107,55 @@ impl ViWm {
         self.remove_empty_inner(source_id, time);
     }
 
+    /// Move the focused toplevel into an existing tab of the same workspace,
+    /// using the explicit split direction rather than a new application launch.
+    pub(crate) fn move_focused_to_numbered_tab(&mut self, axis: Axis, number: usize, time: u32) {
+        let Some(index) = self.workspaces.active.inner_tab_index(number) else {
+            self.command_error = Some("Invalid tab number");
+            return;
+        };
+        if index == self.workspaces.active.active_tab
+            || self.desktop_hidden
+            || self.launcher_focus.is_some()
+            || self.seat.get_pointer().unwrap().is_grabbed()
+            || (self.seat.get_keyboard().unwrap().is_grabbed() && !self.ime_has_grab())
+        {
+            return;
+        }
+        let Some(bounds) = self.tile_bounds() else {
+            return;
+        };
+        let Some(window) = self.focused_window().cloned() else {
+            return;
+        };
+        let Some(top) = window.toplevel() else {
+            return;
+        };
+        let surface = top.wl_surface().clone();
+        let source_id = self.tab().id;
+        let replacement = self.tab().layout.close_neighbor(&window).cloned();
+        let page = self.tab_mut();
+        let _ = page.remove_window_for_move(&window);
+        if page.fullscreen.as_ref() == Some(&surface) {
+            page.fullscreen = None;
+        }
+        page.focus = replacement
+            .as_ref()
+            .or_else(|| page.last_window())
+            .and_then(Window::toplevel)
+            .map(|top| top.wl_surface().clone());
+
+        let destination = &mut self.workspaces.active.tabs[index];
+        let anchor = remembered_window(destination).cloned();
+        destination.fullscreen = None;
+        // An explicit split, like :sp/:vsp launch, places a tiled window.
+        destination.insert_window(window, anchor.as_ref(), bounds, Some(axis), None);
+        destination.focus = Some(surface);
+        self.last_directional_focus = None;
+        self.select_tab(index, time);
+        self.remove_empty_inner(source_id, time);
+    }
+
     /// Detach the existing toplevel into a new page of its current numbered
     /// workspace. No launcher, client process or new Wayland role is involved.
     pub(crate) fn move_focused_to_new_tab(&mut self, time: u32) {
