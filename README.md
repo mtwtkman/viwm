@@ -14,7 +14,7 @@ Vim-style tabs, a built-in status bar and event-driven rendering.
 - Build from source: Rust/Cargo, a C toolchain, pkg-config and the corresponding
   development libraries.
 
-Optional programs: foot (terminal), fuzzel (default launcher) or wofi,
+Optional programs: foot (terminal), fuzzel or wofi (application launcher),
 Fcitx 5 with an input engine such as Mozc, swaylock/swayidle, mako for notifications,
 and Fontconfig.
 Install a color emoji font such as Noto Color Emoji for emoji titles.
@@ -52,6 +52,8 @@ dbus-run-session -- viwm --native
 
 The session starts without an application by default. Specify `-c PROGRAM` to
 launch one startup client, or launch applications explicitly from your init script.
+The `terminal` config command is independent of `-c`. Configure a launcher only
+if you need it, for example: `viwm --native --launcher 'wofi --show drun'`.
 For Fcitx 5, an explicit foot startup client and an optional Caps Lock-to-Ctrl mapping:
 
 ```sh
@@ -65,6 +67,7 @@ Omit `--native` to run nested inside an existing graphical session.
 | --- | --- |
 | `--native` | Run directly on a Linux TTY (must be first) |
 | `-c PROGRAM` / `--command PROGRAM` | Optional startup client (none by default) |
+| `--launcher COMMAND` | Optional launcher command including arguments (none by default) |
 | `--config PATH` | Override the configuration file |
 | `--startup PATH` | Override the session init executable |
 | `--no-startup` | Skip session init |
@@ -86,6 +89,11 @@ cp -n example/default.config "$config_dir/config"
 ```
 
 All settings are optional and read only at startup; restart viwm after editing.
+For example, `terminal = foot` enables the terminal shortcut and
+`launch_terminal = Super+Enter` is its default binding. Move the former
+`launcher = ...` config value to `--launcher '...'`; the old key is ignored
+with a startup warning. Without `--launcher`, launcher-based commands and
+shortcuts are disabled.
 The default path is `~/.config/viwm/config` (or
 `$XDG_CONFIG_HOME/viwm/config`). Default direct bindings are shown commented
 because they are already active; uncomment an action only to override it.
@@ -117,6 +125,11 @@ The init script runs asynchronously once per session. Set environment
 variables (including `GTK_THEME`, `XDG_CURRENT_DESKTOP=viwm`,
 `XDG_SESSION_TYPE=wayland` and XKB options) before starting viwm, not in init.
 Use `--ime` to start Fcitx 5 instead of duplicating it in init.
+Applications inherit `VIWM_SESSION_DISPLAY` naming the ordinary session socket.
+Use this for long-lived external integrations that need a stable mount source;
+launcher children may have a short-lived routed `WAYLAND_DISPLAY` for placement.
+Do not override a launched application's `WAYLAND_DISPLAY` for normal use.
+
 Non-focusing top/overlay layer-shell clients such as mako can display notifications
 without taking keyboard focus or reserving desktop space; notifications are hidden
 when the session is locked. Use `notify-send 'Test notification'` to check.
@@ -139,6 +152,7 @@ indicates the current mode.
 | `+` / `-`, `>` / `<` | Resize height or width (Normal) |
 | `Super+=` | Equalize splits |
 | `Super+q` | Close the focused window |
+| `Ctrl+Shift+q` | Close the current workspace's windows and tabs (same as `:qa`) |
 | `Super+x` / `Super+v` | Open the launcher for a top/bottom or side-by-side split |
 | `s` / `v` | Select the next top/bottom or side-by-side split (Normal) |
 | `Super+1..9`, `Super+0` | Select workspace 1–10 globally |
@@ -153,7 +167,7 @@ indicates the current mode.
 | `Super+Space` | Switch focus between floating and tiled layers |
 | `Super+m` | Minimize the focused tile, or restore the current tab's single minimized window |
 | `Alt+Space` | Launch an app with the configured launcher (same as `:new`) |
-| `Super+Enter` | Reopen the explicit `-c` startup client (native; no-op without `-c`) |
+| `Super+Enter` | Launch the configured `terminal` command (no-op if unset; rebind via `launch_terminal`) |
 | `Ctrl+Alt+F1–F12` | Switch TTY (native) |
 | `Super+Shift+e` | Exit viwm |
 
@@ -203,7 +217,8 @@ The former Super+w prefix remains compatible.
   includes it, and its workspace badge gains a `*` prefix. Floating windows
   cannot be minimized.
 - `:ls` opens a dmenu-compatible picker for existing windows across all
-  workspaces/outputs. Fuzzel or Wofi is inferred from the launcher by default.
+  workspaces/outputs. Fuzzel or Wofi is inferred from the explicitly supplied launcher.
+  With another launcher, configure `window_picker` explicitly; there is no fallback.
   `:q`, `:tabc` and `:qa` request normal client closure, respecting dialogs.
   Hidden empty workspaces and empty redundant tabs are reclaimed; each enabled
   output retains a visible workspace.

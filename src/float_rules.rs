@@ -57,7 +57,7 @@ pub(crate) struct FloatRule {
 impl FloatRule {
     pub(crate) fn parse(text: &str) -> Result<Self, String> {
         let args =
-            crate::startup::parse_launcher_command(text).map_err(|error| error.to_string())?;
+            crate::startup::parse_program_command(text).map_err(|error| error.to_string())?;
         let (first, rest) = args.split_first().ok_or("missing app_id")?;
         let id = first.strip_prefix("app_id=").unwrap_or(first);
         if id.is_empty()

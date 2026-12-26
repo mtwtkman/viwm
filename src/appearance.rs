@@ -74,7 +74,8 @@ pub(crate) struct Appearance {
 
 #[derive(Debug, Default, Eq, PartialEq)]
 struct SessionOptions {
-    launcher: Option<String>,
+    launcher: Option<Vec<String>>,
+    terminal: Option<Vec<String>>,
     window_picker: Option<String>,
     positions: Vec<(String, (i32, i32))>,
     bindings: Vec<Binding>,
@@ -229,13 +230,19 @@ impl Appearance {
                     };
                     512
                 }
-                "launcher" => {
-                    crate::startup::parse_launcher_command(field).map_err(|_| invalid())?;
-                    session.launcher = (field != "fuzzel").then(|| field.to_owned());
+                "terminal" => {
+                    session.terminal =
+                        Some(crate::startup::parse_program_command(field).map_err(|_| invalid())?);
                     1024
                 }
+                "launcher" => {
+                    // Old configurations must not prevent login, but cannot
+                    // implicitly enable an application launcher any more.
+                    eprintln!("Ignoring obsolete launcher config; use --launcher COMMAND.");
+                    1 << 35
+                }
                 "window_picker" => {
-                    crate::startup::parse_launcher_command(field).map_err(|_| invalid())?;
+                    crate::startup::parse_program_command(field).map_err(|_| invalid())?;
                     session.window_picker = Some(field.to_owned());
                     32768
                 }
@@ -375,7 +382,7 @@ impl Appearance {
 // paths keep embedded hashes unless separated by whitespace.
 fn before_comment<'a>(key: &str, field: &'a str) -> &'a str {
     let field = field.trim();
-    if matches!(key, "launcher" | "window_picker" | "float") {
+    if matches!(key, "terminal" | "launcher" | "window_picker" | "float") {
         // Inline comments outside quoted/escaped argv only.
         let mut quote = None;
         let mut escaped = false;
@@ -500,11 +507,16 @@ pub(crate) fn floating_rules() -> &'static [FloatRule] {
         .map_or(&[], |session| session.float_rules.as_slice())
 }
 
-pub(crate) fn launcher_command() -> &'static str {
+pub(crate) fn launcher_command() -> Option<&'static [String]> {
     SESSION
         .get()
         .and_then(|session| session.launcher.as_deref())
-        .unwrap_or("fuzzel")
+}
+
+pub(crate) fn terminal_command() -> Option<&'static [String]> {
+    SESSION
+        .get()
+        .and_then(|session| session.terminal.as_deref())
 }
 
 pub(crate) fn window_picker_command() -> Option<&'static str> {
@@ -522,7 +534,10 @@ pub(crate) fn output_position(name: &str) -> Option<(i32, i32)> {
         .map(|(_, position)| *position)
 }
 
-pub(crate) fn initialize(explicit: Option<&OsStr>) -> io::Result<bool> {
+pub(crate) fn initialize(
+    explicit: Option<&OsStr>,
+    launcher: Option<&[String]>,
+) -> io::Result<bool> {
     let (mut value, font, multi_monitor, mut session) = if let Some(path) = explicit {
         read(Path::new(path), true)?
     } else if let Some(path) = default_path(
@@ -553,6 +568,7 @@ pub(crate) fn initialize(explicit: Option<&OsStr>) -> io::Result<bool> {
     if !multi_monitor {
         session.positions = Vec::new();
     }
+    session.launcher = launcher.map(<[String]>::to_vec);
     SESSION
         .set(session)
         .map_err(|_| io::Error::other("Session configuration already initialized"))?;
@@ -583,6 +599,7 @@ mod tests {
                 line.starts_with("float = ")
                     || line.starts_with("output.")
                     || line.starts_with("window_picker = ")
+                    || line.starts_with("terminal = ")
             })
             .collect::<Vec<_>>()
             .join("\n");
@@ -590,6 +607,7 @@ mod tests {
         assert_eq!(session.float_rules.len(), 3);
         assert_eq!(session.positions.len(), 2);
         assert_eq!(session.window_picker.as_deref(), Some("fuzzel --dmenu"));
+        assert_eq!(session.terminal.unwrap(), ["foot"]);
     }
 
     #[test]
@@ -819,16 +837,20 @@ mod tests {
     }
 
     #[test]
-    fn output_positions_launcher_and_workspace_palette_parse_once() {
+    fn output_positions_terminal_and_workspace_palette_parse_once() {
         let (style, _, multi, session) = Appearance::parse(
-            "multi_monitor=true\noutput.HDMI-A-1=0 0 # external\noutput.eDP-1=-1366 200\nlauncher=wofi --show drun # command\nworkspace_foreground=#112233\nactive_workspace_background=#445566"
+            "multi_monitor=true\noutput.HDMI-A-1=0 0 # external\noutput.eDP-1=-1366 200\nterminal=foot --app-id 'my terminal' # command\nworkspace_foreground=#112233\nactive_workspace_background=#445566"
         ).unwrap();
         assert!(multi);
         assert_eq!(
             session.positions,
             vec![("HDMI-A-1".into(), (0, 0)), ("eDP-1".into(), (-1366, 200))]
         );
-        assert_eq!(session.launcher.as_deref(), Some("wofi --show drun"));
+        assert!(session.launcher.is_none());
+        assert_eq!(
+            session.terminal.unwrap(),
+            ["foot", "--app-id", "my terminal"]
+        );
         let (_, _, _, picker) =
             Appearance::parse("window_picker = wofi --dmenu --prompt 'Window # picker' # comment")
                 .unwrap();
@@ -841,20 +863,26 @@ mod tests {
         assert_eq!(style.workspace_foreground, [0x11, 0x22, 0x33, 255]);
         assert_eq!(style.active_workspace_background, [0x44, 0x55, 0x66, 255]);
         assert_eq!(
-            Appearance::parse("launcher=custom 'foo # bar' # comment")
+            Appearance::parse("terminal=custom 'foo # bar' # comment")
                 .unwrap()
                 .3
-                .launcher
-                .as_deref(),
-            Some("custom 'foo # bar'")
+                .terminal
+                .unwrap(),
+            ["custom", "foo # bar"]
         );
+        assert!(Appearance::parse("launcher=wofi")
+            .unwrap()
+            .3
+            .launcher
+            .is_none());
         for invalid in [
             "output.=0 0",
             "output.DP-1=0",
             "output.DP-1=0 0 0",
             "output.DP-1=9999999 0",
             "output.DP-1=0 0\noutput.DP-1=1 1",
-            "launcher=",
+            "terminal=",
+            "terminal=foot\nterminal=wezterm",
             "launcher=wofi\nlauncher=fuzzel",
         ] {
             assert!(Appearance::parse(invalid).is_err(), "{invalid}");

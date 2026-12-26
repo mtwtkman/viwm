@@ -23,7 +23,6 @@ use crate::{
 pub(crate) enum NativeKeyAction {
     Quit,
     SwitchVt(i32),
-    LaunchClient,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -67,6 +66,7 @@ enum KeyboardAction {
     CloseWorkspace,
     UnknownCommand,
     LaunchFuzzel(Option<LaunchPlacement>),
+    LaunchTerminal,
     ToggleFullscreen,
     ToggleFloating,
     ToggleMinimize,
@@ -376,8 +376,6 @@ fn session_key_action(
     }
     if shift && (raw.contains(&keysyms::KEY_e.into()) || raw.contains(&keysyms::KEY_E.into())) {
         Some(NativeKeyAction::Quit)
-    } else if !shift && raw.contains(&keysyms::KEY_Return.into()) {
-        Some(NativeKeyAction::LaunchClient)
     } else {
         None
     }
@@ -543,7 +541,10 @@ impl ViWm {
                         && state.modal_sequence.command().is_none()
                     {
                         let configured = crate::appearance::global_bindings();
-                        if modifiers.logo || !configured.is_empty() {
+                        if modifiers.logo
+                            || (modifiers.ctrl && modifiers.shift)
+                            || !configured.is_empty()
+                        {
                             let symbol = key
                                 .raw_latin_sym_or_raw_current_sym()
                                 .unwrap_or_else(|| key.modified_sym());
@@ -686,6 +687,7 @@ impl ViWm {
             KeyboardAction::LaunchFuzzel(placement) => {
                 crate::startup::launch_fuzzel(self, placement)
             }
+            KeyboardAction::LaunchTerminal => crate::startup::launch_terminal(self),
             KeyboardAction::ToggleFullscreen => self.toggle_fullscreen(time),
             KeyboardAction::ToggleFloating => self.toggle_floating(time),
             KeyboardAction::ToggleMinimize => self.toggle_minimize(time),
@@ -1657,9 +1659,6 @@ mod tests {
             None
         );
         assert_eq!(session_key_action(&enter, false, false, false, false), None);
-        assert_eq!(
-            session_key_action(&enter, true, false, false, false),
-            Some(NativeKeyAction::LaunchClient)
-        );
+        assert_eq!(session_key_action(&enter, true, false, false, false), None);
     }
 }

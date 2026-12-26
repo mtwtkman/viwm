@@ -15,9 +15,6 @@ export XDG_DATA_HOME="$d/data" XDG_DATA_DIRS="$d/system:/usr/local/share:/usr/sh
 export REAL_WOFI
 REAL_WOFI=$(command -v wofi)
 mkdir -p "$d/bin" "$XDG_DATA_HOME/applications" "$d/system"
-cat >"$d/config-file" <<'CONFIG'
-launcher = wofi --show drun --prompt "Open application"
-CONFIG
 cat >"$d/bin/wofi" <<'WOFI'
 #!/bin/sh
 printf '%s\n' "$$" >"$XDG_RUNTIME_DIR/wofi.pid"
@@ -75,7 +72,7 @@ cleanup() {
     rm -rf -- "$d"
 }
 trap cleanup EXIT
-"$1" --config "$d/config-file" --no-startup -c "$d/client" >"$d/viwm.log" 2>&1 &
+"$1" --launcher 'wofi --show drun --prompt "Open application"' --no-startup -c "$d/client" >"$d/viwm.log" 2>&1 &
 pid=$!
 wait_for() {
     local attempt

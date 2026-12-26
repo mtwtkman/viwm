@@ -91,11 +91,11 @@ Exec=$d/remote
 DBusActivatable=false
 DESKTOP
 export PATH="$d/bin:$PATH"
-if [[ $2 == wofi ]]; then printf "launcher = wofi --show drun\n" >"$d/config-file"; else printf "launcher = fuzzel\n" >"$d/config-file"; fi
-args=(--config "$d/config-file" --no-startup -c "$d/client")
+if [[ $2 == wofi ]]; then launcher_command='wofi --show drun'; else launcher_command=fuzzel; fi
+args=(--launcher "$launcher_command" --no-startup -c "$d/client")
 if [[ $3 == ime ]]; then
     # Reproduce the user launching the first browser through Fuzzel, too.
-    args=(--config "$d/config-file" --no-startup --ime "$(command -v fcitx5)")
+    args=(--launcher "$launcher_command" --no-startup --ime "$(command -v fcitx5)")
 fi
 VIWM_LAUNCH_DIAGNOSTIC=1 "$1" "${args[@]}" >"$d/viwm.log" 2>&1 &
 pid=$!

@@ -20,12 +20,13 @@ exec "$REAL_FUZZEL" "$@" 2>>"$XDG_RUNTIME_DIR/command.log"
 FUZZEL
 cat >"$XDG_RUNTIME_DIR/selected" <<'SELECTED'
 #!/bin/sh
-printf '%s %s %s\n' "$WAYLAND_DISPLAY" "$XDG_SESSION_TYPE" "$XDG_CURRENT_DESKTOP" > "$XDG_RUNTIME_DIR/selected-app"
+printf '%s %s %s %s\n' "$WAYLAND_DISPLAY" "$XDG_SESSION_TYPE" "$XDG_CURRENT_DESKTOP" "$VIWM_SESSION_DISPLAY" > "$XDG_RUNTIME_DIR/selected-app"
 SELECTED
 cat >"$XDG_RUNTIME_DIR/place" <<'PLACE'
 #!/bin/sh
 printf '%s\n' "$$" >"$XDG_RUNTIME_DIR/placed.pid"
 printf '%s\n' "$WAYLAND_DISPLAY" >"$XDG_RUNTIME_DIR/placed.socket"
+printf '%s\n' "$VIWM_SESSION_DISPLAY" >"$XDG_RUNTIME_DIR/placed.session"
 export WAYLAND_DEBUG=client
 exec stdbuf -oL wev >"$XDG_RUNTIME_DIR/placed.log" 2>&1
 PLACE
@@ -71,7 +72,7 @@ printf '%s\n' "$WAYLAND_DISPLAY" > "$XDG_RUNTIME_DIR/socket"
 exec stdbuf -oL wev > "$XDG_RUNTIME_DIR/client.log" 2>&1
 CLIENT
 chmod +x "$XDG_RUNTIME_DIR/client"
-"$1" -c "$XDG_RUNTIME_DIR/client" >"$XDG_RUNTIME_DIR/viwm.log" 2>&1 &
+"$1" --launcher fuzzel -c "$XDG_RUNTIME_DIR/client" >"$XDG_RUNTIME_DIR/viwm.log" 2>&1 &
 pid=$!
 wait_for() {
     local attempt
@@ -169,7 +170,8 @@ wait_for enters 4
 start_command
 xdotool type violet
 xdotool key Return
-wait_for grep -Eq '^viwm-launch-[^ ]+ wayland viwm$' "$XDG_RUNTIME_DIR/selected-app"
+wait_for grep -Eq '^viwm-launch-[^ ]+ wayland viwm [^ ]+$' "$XDG_RUNTIME_DIR/selected-app"
+[[ $(awk '{print $4}' "$XDG_RUNTIME_DIR/selected-app") == "$(cat "$XDG_RUNTIME_DIR/socket")" ]]
 wait_for command_reaped
 [[ $(wc -l <"$command_calls") -eq 2 ]]
 wait_for enters 5
@@ -244,7 +246,7 @@ place_size() {
 }
 run_placement() {
     local command=$1 w=$2 h=$3
-    rm -f -- "$XDG_RUNTIME_DIR/placed.pid" "$XDG_RUNTIME_DIR/placed.log" "$XDG_RUNTIME_DIR/placed.socket"
+    rm -f -- "$XDG_RUNTIME_DIR/placed.pid" "$XDG_RUNTIME_DIR/placed.log" "$XDG_RUNTIME_DIR/placed.socket" "$XDG_RUNTIME_DIR/placed.session"
     if [[ ${4:-normal} == direct ]]; then
         start_command "$command" Super_L+Shift_L+semicolon
     elif [[ ${4:-normal} == alt-space ]]; then
@@ -261,6 +263,8 @@ run_placement() {
     xdotool key Return
     wait_for test -s "$XDG_RUNTIME_DIR/placed.socket"
     grep -Eq '^viwm-launch-' "$XDG_RUNTIME_DIR/placed.socket"
+    wait_for test -s "$XDG_RUNTIME_DIR/placed.session"
+    [[ $(cat "$XDG_RUNTIME_DIR/placed.session") == "$(cat "$XDG_RUNTIME_DIR/socket")" ]]
     wait_for place_size "$w" "$h"
     wait_for grep -Eq 'wl_keyboard[^]]*\][[:space:]]+enter:' "$XDG_RUNTIME_DIR/placed.log"
     wait_for command_reaped

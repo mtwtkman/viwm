@@ -82,7 +82,7 @@ DEFAULT_INIT
 chmod +x "$test_dir/client" "$test_dir/startup" "$XDG_CONFIG_HOME/viwm/init"
 mkdir "$test_dir/wm-bin"
 for tool in stdbuf wev; do ln -s "$(command -v "$tool")" "$test_dir/wm-bin/$tool"; done
-PATH="$test_dir/wm-bin" "$1" -c "$test_dir/client" --startup "$test_dir/startup" >"$test_dir/viwm.log" 2>&1 &
+PATH="$test_dir/wm-bin" "$1" --launcher fuzzel -c "$test_dir/client" --startup "$test_dir/startup" >"$test_dir/viwm.log" 2>&1 &
 viwm_pid=$!
 
 wait_for() {
@@ -534,7 +534,7 @@ for letter in n e w; do
     partial_command=$bar_hash
 done
 xdotool key Return
-wait_for grep -Fq 'Could not start fuzzel from PATH' "$test_dir/viwm.log"
+wait_for grep -Fq 'Could not start launcher "fuzzel"' "$test_dir/viwm.log"
 wait_for python3 "$pixel_helper" "$window" notice
 xdotool key Escape
 wait_for toolbar_restored 314533 "$foot_bar"

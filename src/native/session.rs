@@ -1029,9 +1029,6 @@ fn run_session(
         .map_err(|err| io::Error::other(err.to_string()))?;
 
     eprintln!("Native session: tty{current_vt}; Super+Shift+e or :exit exits.");
-    if command.is_some() {
-        eprintln!("Native session: Super+Enter reopens the explicit startup client.");
-    }
     eprintln!("Native session: swaylock support enabled; no automatic lock or suspend is configured by viwm.");
     crate::startup::run_ime(&mut state, ime)?;
     let mut child = command
@@ -1087,7 +1084,7 @@ fn run_session(
         if let Some(client) = child.as_mut() {
             if let Some(status) = client.0.try_wait()? {
                 child = None;
-                eprintln!("Native client exited ({status}); Super+Enter reopens it.");
+                eprintln!("Native startup client exited ({status}).");
             }
         }
 
@@ -1272,15 +1269,6 @@ fn run_session(
                 eprintln!("Native session: no seat deactivation after VT request.");
                 vt_handoff = None;
             }
-            if state.native_action == Some(NativeKeyAction::LaunchClient) {
-                state.native_action = None;
-                if let Some(command) = command.filter(|_| child.is_none()) {
-                    match spawn_client(command, &state) {
-                        Ok(client) => child = Some(client),
-                        Err(error) => eprintln!("Could not reopen native client: {error}"),
-                    }
-                }
-            }
             // Stop queueing new buffers once handoff is requested; retire
             // every CRTC's outstanding frame before releasing DRM ownership.
             if !current.has_pending() {
@@ -1367,6 +1355,7 @@ fn run_session(
 fn spawn_client(command: &OsStr, state: &ViWm) -> io::Result<crate::startup::SessionChild> {
     Command::new(command)
         .env("WAYLAND_DISPLAY", &state.socket_name)
+        .env("VIWM_SESSION_DISPLAY", &state.socket_name)
         .env_remove("WAYLAND_SOCKET")
         .env_remove("DISPLAY")
         .spawn()

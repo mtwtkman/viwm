@@ -119,7 +119,7 @@ pub(crate) fn run_ime(state: &mut ViWm, program: Option<&OsStr>) -> io::Result<(
 /// Parse an executable and argv without invoking a shell. Quotes and backslash
 /// protect argument boundaries; shell expansion, redirection and pipelines are
 /// intentionally not interpreted. This is also used to validate the config.
-pub(crate) fn parse_launcher_command(text: &str) -> io::Result<Vec<String>> {
+pub(crate) fn parse_program_command(text: &str) -> io::Result<Vec<String>> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut quote = None;
@@ -128,7 +128,7 @@ pub(crate) fn parse_launcher_command(text: &str) -> io::Result<Vec<String>> {
     let invalid = |message| io::Error::new(io::ErrorKind::InvalidInput, message);
     for ch in text.chars() {
         if ch == '\0' {
-            return Err(invalid("launcher contains a NUL character"));
+            return Err(invalid("command contains a NUL character"));
         }
         if escaped {
             word.push(ch);
@@ -156,13 +156,13 @@ pub(crate) fn parse_launcher_command(text: &str) -> io::Result<Vec<String>> {
         }
     }
     if escaped || quote.is_some() {
-        return Err(invalid("unterminated launcher quote or escape"));
+        return Err(invalid("unterminated command quote or escape"));
     }
     if started {
         words.push(word);
     }
     if words.first().is_none_or(|program| program.is_empty()) {
-        return Err(invalid("launcher executable is empty"));
+        return Err(invalid("command executable is empty"));
     }
     Ok(words)
 }
@@ -193,16 +193,11 @@ pub(crate) fn launch_fuzzel(state: &mut ViWm, placement: Option<LaunchPlacement>
     if state.desktop_hidden || state.fuzzel_watch.is_some() || state.launcher_focus.is_some() {
         return;
     }
-    let words = match parse_launcher_command(crate::appearance::launcher_command()) {
-        Ok(words) => words,
-        Err(error) => {
-            state.command_error = Some("Invalid launcher command");
-            eprintln!("Invalid launcher command: {error}");
-            return;
-        }
+    let Some(words) = crate::appearance::launcher_command() else {
+        state.command_error = Some("Launcher not configured");
+        return;
     };
     let (program, args) = words.split_first().expect("validated launcher command");
-    let default = program == "fuzzel" && args.is_empty();
     let mut command = wayland_command(state, program);
     command.args(args);
     if state.space.outputs().count() > 1 {
@@ -234,17 +229,11 @@ pub(crate) fn launch_fuzzel(state: &mut ViWm, placement: Option<LaunchPlacement>
         Ok(token) => state.fuzzel_watch = Some(token),
         Err(error) => {
             state.finish_launch_route(false);
-            state.command_error = Some(match (default, error.kind()) {
-                (true, io::ErrorKind::NotFound) => "fuzzel not found",
-                (true, _) => "Could not start fuzzel",
-                (false, io::ErrorKind::NotFound) => "Launcher not found",
-                (false, _) => "Could not start launcher",
+            state.command_error = Some(match error.kind() {
+                io::ErrorKind::NotFound => "Launcher not found",
+                _ => "Could not start launcher",
             });
-            if default {
-                eprintln!("Could not start fuzzel from PATH: {error}");
-            } else {
-                eprintln!("Could not start launcher {program:?}: {error}");
-            }
+            eprintln!("Could not start launcher {program:?}: {error}");
         }
     }
 }
@@ -257,6 +246,10 @@ pub(crate) fn launch_window_picker(state: &mut ViWm) {
         || state.seat.get_pointer().unwrap().is_grabbed()
         || (state.seat.get_keyboard().unwrap().is_grabbed() && !state.ime_has_grab())
     {
+        return;
+    }
+    if crate::appearance::launcher_command().is_none() {
+        state.command_error = Some("Launcher not configured");
         return;
     }
     let entries = state.window_picker_entries();
@@ -280,7 +273,8 @@ fn spawn_window_picker(
 ) -> io::Result<RegistrationToken> {
     let words = crate::window_picker::command(
         crate::appearance::window_picker_command(),
-        crate::appearance::launcher_command(),
+        crate::appearance::launcher_command()
+            .ok_or_else(|| io::Error::other("Launcher not configured"))?,
     )?;
     let (program, args) = words.split_first().expect("validated picker");
     let mut command = wayland_command(state, program);
@@ -308,6 +302,24 @@ fn spawn_window_picker(
             eprintln!("Could not reap window picker: {error}");
         }
     })
+}
+
+/// Independent, optional terminal shortcut; never reuse the -c startup client.
+pub(crate) fn launch_terminal(state: &mut ViWm) {
+    let Some(words) = crate::appearance::terminal_command() else {
+        return;
+    };
+    let (program, args) = words.split_first().expect("validated terminal command");
+    let mut command = wayland_command(state, program);
+    command.args(args);
+    if let Err(error) = watch(&state.loop_handle, command, |_, result| {
+        if let Err(error) = result {
+            eprintln!("Could not reap terminal: {error}");
+        }
+    }) {
+        state.command_error = Some("Could not start terminal");
+        eprintln!("Could not start terminal {program:?}: {error}");
+    }
 }
 
 pub(crate) fn stop_fuzzel(state: &mut ViWm) {
@@ -338,6 +350,7 @@ fn wayland_command(state: &ViWm, program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     command
         .env("WAYLAND_DISPLAY", &state.socket_name)
+        .env("VIWM_SESSION_DISPLAY", &state.socket_name)
         .env("XDG_SESSION_TYPE", "wayland")
         .env("XDG_CURRENT_DESKTOP", "viwm")
         .env_remove("WAYLAND_SOCKET")
@@ -375,7 +388,7 @@ mod tests {
 
     #[test]
     fn launcher_command_preserves_arguments_without_shell_expansion() {
-        let parse = |text| parse_launcher_command(text).unwrap();
+        let parse = |text| parse_program_command(text).unwrap();
         assert_eq!(parse("fuzzel"), ["fuzzel"]);
         assert_eq!(parse("wofi --show drun"), ["wofi", "--show", "drun"]);
         assert_eq!(
@@ -394,7 +407,7 @@ mod tests {
             ]
         );
         for invalid in ["", "   ", "'' a", "'unclosed", "abc\\", "\0"] {
-            assert!(parse_launcher_command(invalid).is_err(), "{invalid:?}");
+            assert!(parse_program_command(invalid).is_err(), "{invalid:?}");
         }
     }
 

@@ -61,7 +61,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--native") => {
             args.next();
             let options = session_options("--native", args)?;
-            let multi_monitor = appearance::initialize(options.config.as_deref())?;
+            let multi_monitor =
+                appearance::initialize(options.config.as_deref(), options.launcher.as_deref())?;
             let startup = startup::resolve(options.startup.as_deref(), options.no_startup);
             return native::run_native(
                 options.command.as_deref(),
@@ -76,7 +77,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let options = session_options("", args)?;
-    appearance::initialize(options.config.as_deref())?;
+    appearance::initialize(options.config.as_deref(), options.launcher.as_deref())?;
     let keymap = options.load_keymap()?;
     let startup = startup::resolve(options.startup.as_deref(), options.no_startup);
     let mut event_loop: EventLoop<ViWm> = EventLoop::try_new()?;
@@ -103,7 +104,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     startup::run_ime(&mut state, options.ime.as_deref())?;
     if let Some(command) = options.command.as_deref() {
-        std::process::Command::new(command).spawn().ok();
+        std::process::Command::new(command)
+            .env("VIWM_SESSION_DISPLAY", &state.socket_name)
+            .spawn()
+            .ok();
     }
     startup::run(&state, startup.as_deref());
 
@@ -118,6 +122,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[derive(Debug)]
 struct SessionOptions {
     command: Option<OsString>,
+    launcher: Option<Vec<String>>,
     startup: Option<OsString>,
     no_startup: bool,
     retain_clipboard: bool,
@@ -150,11 +155,12 @@ fn session_options(
     let usage = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("Usage: viwm{prefix}{mode} [-c PROGRAM] [--xkb-file PATH] [--config PATH] [--startup PATH | --no-startup] [--retain-clipboard] [--ime PROGRAM]"),
+            format!("Usage: viwm{prefix}{mode} [-c PROGRAM] [--launcher COMMAND] [--xkb-file PATH] [--config PATH] [--startup PATH | --no-startup] [--retain-clipboard] [--ime PROGRAM]"),
         )
     };
     let (mut command, mut startup, mut xkb_file, mut ime) = (None, None, None, None);
     let mut config = None;
+    let mut launcher = None;
     let mut no_startup = false;
     let mut legacy_lock_flag = false;
     let mut retain_clipboard = false;
@@ -183,6 +189,7 @@ fn session_options(
         }
         let option = match flag.to_str() {
             Some("-c" | "--command") if command.is_none() => &mut command,
+            Some("--launcher") if launcher.is_none() => &mut launcher,
             Some("--startup") if !no_startup && startup.is_none() => &mut startup,
             Some("--xkb-file") if xkb_file.is_none() => &mut xkb_file,
             Some("--config") if config.is_none() => &mut config,
@@ -195,8 +202,13 @@ fn session_options(
                 .ok_or_else(usage)?,
         );
     }
+    let launcher = launcher
+        .as_deref()
+        .map(|value| startup::parse_program_command(value.to_str().ok_or_else(usage)?))
+        .transpose()?;
     Ok(SessionOptions {
         command,
+        launcher,
         startup,
         no_startup,
         retain_clipboard,
@@ -279,6 +291,30 @@ mod tests {
                 &["-c", "foot", "-L"],
                 &["--native-smoke"],
                 &["--native-probe"],
+            ] {
+                assert!(parse(bad).is_err(), "{bad:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn launcher_is_optional_and_explicit_in_both_modes() {
+        for mode in ["", "--native"] {
+            let parse = |args: &[&str]| session_options(mode, args.iter().map(OsString::from));
+            assert!(parse(&[]).unwrap().launcher.is_none());
+            assert_eq!(
+                parse(&["--launcher", "wofi --show drun"]).unwrap().launcher,
+                Some(vec![
+                    String::from("wofi"),
+                    String::from("--show"),
+                    String::from("drun")
+                ])
+            );
+            for bad in [
+                &["--launcher"][..],
+                &["--launcher", ""],
+                &["--launcher", "'"],
+                &["--launcher", "fuzzel", "--launcher", "wofi"],
             ] {
                 assert!(parse(bad).is_err(), "{bad:?}");
             }

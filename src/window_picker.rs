@@ -41,15 +41,16 @@ pub(crate) fn row(
     format!("#{id} [{workspace}:{tab}]{marker} {title} ({app})")
 }
 
-pub(crate) fn command(explicit: Option<&str>, launcher: &str) -> io::Result<Vec<String>> {
+pub(crate) fn command(explicit: Option<&str>, launcher: &[String]) -> io::Result<Vec<String>> {
     let mut words = if let Some(text) = explicit {
-        crate::startup::parse_launcher_command(text)?
+        crate::startup::parse_program_command(text)?
     } else {
-        let launcher = crate::startup::parse_launcher_command(launcher)?;
-        let program = &launcher[0];
+        let program = launcher
+            .first()
+            .ok_or_else(|| io::Error::other("Launcher not configured"))?;
         let program = match Path::new(program).file_name().and_then(|s| s.to_str()) {
             Some("fuzzel" | "wofi") => program.clone(),
-            _ => "fuzzel".to_owned(),
+            _ => return Err(io::Error::other("Set window_picker for a custom launcher")),
         };
         vec![program, "--dmenu".into()]
     };
@@ -132,17 +133,23 @@ mod tests {
     #[test]
     fn picker_command_uses_dmenu_without_app_launch_arguments() {
         assert_eq!(
-            command(None, "/usr/bin/wofi --show drun --prompt App").unwrap(),
+            command(
+                None,
+                &["/usr/bin/wofi".into(), "--show".into(), "drun".into()]
+            )
+            .unwrap(),
             ["/usr/bin/wofi", "--dmenu", "--cache-file=/dev/null"]
         );
         assert_eq!(
-            command(None, "fuzzel").unwrap(),
+            command(None, &["fuzzel".into()]).unwrap(),
             ["fuzzel", "--dmenu", "--cache=/dev/null"]
         );
         assert_eq!(
-            command(Some("custom-picker 'one two'"), "wofi").unwrap(),
+            command(Some("custom-picker 'one two'"), &["wofi".into()]).unwrap(),
             ["custom-picker", "one two"]
         );
+        assert!(command(None, &["custom".into()]).is_err());
+        assert!(command(None, &[]).is_err());
     }
 
     #[test]
