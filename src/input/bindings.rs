@@ -113,6 +113,42 @@ pub(crate) struct Binding {
     action: KeyboardAction,
 }
 
+pub(super) const NAMED_COMMANDS: &[&str] = &[
+    "launch_terminal",
+    "reload_config",
+    "focus_left",
+    "focus_down",
+    "focus_up",
+    "focus_right",
+    "move_window_left",
+    "move_window_down",
+    "move_window_up",
+    "move_window_right",
+    "resize_height_grow",
+    "resize_height_shrink",
+    "resize_width_grow",
+    "resize_width_shrink",
+    "equalize",
+    "toggle_fullscreen",
+    "toggle_floating",
+    "toggle_minimize",
+    "focus_layer",
+    "new_tab",
+    "move_window_to_new_tab",
+    "list_windows",
+    "move_to_next_tab",
+    "move_to_prev_tab",
+    "tab_next",
+    "tab_previous",
+    "close_window",
+    "close_tab",
+    "close_workspace",
+    "split_horizontal",
+    "split_vertical",
+    "launch_split_horizontal",
+    "launch_split_vertical",
+];
+
 pub(super) fn named_action(name: &str) -> Option<KeyboardAction> {
     use Direction::*;
     use KeyboardAction::*;
@@ -151,6 +187,8 @@ pub(super) fn named_action(name: &str) -> Option<KeyboardAction> {
         "new_tab" => LaunchFuzzel(Some(LaunchPlacement::Tab)),
         "move_window_to_new_tab" => MoveWindowToNewTab,
         "list_windows" => ListWindows,
+        "move_to_next_tab" => MoveToAdjacentInner { backwards: false },
+        "move_to_prev_tab" => MoveToAdjacentInner { backwards: true },
         "tab_next" => CycleTab { backwards: false },
         "tab_previous" => CycleTab { backwards: true },
         "close_window" => CloseFocusedWindow,
@@ -400,7 +438,7 @@ mod tests {
         let documented = parse(defaults);
         assert_eq!(documented, super::DEFAULT);
         let optional = parse(optional);
-        assert_eq!(optional.len(), 10);
+        assert_eq!(optional.len(), 12);
         assert!(super::Binding::resolve(optional).is_ok());
     }
 

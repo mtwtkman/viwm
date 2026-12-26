@@ -117,11 +117,11 @@ wait_for geometry a "$((left - 1))" "$h"
 wait_for geometry b "$right" "$h"
 
 # Moving a floating window to another numbered workspace keeps its state
-# while the source tile remains visible and receives keyboard input.
+# and follows it; the original workspace restores its remembered tile.
 xdotool key Super_L+Shift_L+space
 wait_for geometry b "$fw" "$fh"
 xdotool key Super_L+Shift_L+2 h
-wait_for key_received a h
+wait_for key_received b h
 wait_for geometry a "$width" "$h"
 xdotool key Super_L+2 i
 wait_for key_received b i

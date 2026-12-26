@@ -226,6 +226,13 @@ impl OutputWorkspace {
         start..end
     }
 
+    /// Convert a one-based tab number within the active numbered workspace.
+    pub(crate) fn inner_tab_index(&self, number: usize) -> Option<usize> {
+        let range = self.workspace_range(self.active_tab);
+        let offset = number.checked_sub(1)?;
+        (offset < range.len()).then(|| range.start + offset)
+    }
+
     pub(crate) fn tab_position(&self) -> Option<(usize, usize)> {
         let range = self.workspace_range(self.active_tab);
         (range.len() > 1).then(|| (self.active_tab - range.start + 1, range.len()))
@@ -661,6 +668,10 @@ mod tests {
         set.active.select_page(second);
         let second_id = set.active.tab().id;
         assert_eq!(set.active.tab_position(), Some((2, 2)));
+        assert_eq!(set.active.inner_tab_index(1), Some(0));
+        assert_eq!(set.active.inner_tab_index(2), Some(1));
+        assert_eq!(set.active.inner_tab_index(0), None);
+        assert_eq!(set.active.inner_tab_index(3), None);
         assert_eq!(set.active.adjacent_inner(false), 0);
         assert_eq!(set.active.adjacent_inner(true), 0);
         set.active.tab_mut().next_split = Some(Axis::Y);
@@ -669,6 +680,8 @@ mod tests {
         assert_eq!(workspace, 2);
         set.active.select_page(workspace);
         assert_eq!(set.active.tab_position(), None);
+        assert_eq!(set.active.inner_tab_index(1), Some(workspace));
+        assert_eq!(set.active.inner_tab_index(2), None);
         assert_eq!(set.active.adjacent_inner(false), workspace);
         assert_eq!(set.active.adjacent_workspace(true), second);
         assert_eq!(set.locate_number(1), Some((&a, second)));

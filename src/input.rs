@@ -59,7 +59,15 @@ enum KeyboardAction {
         backwards: bool,
     },
     MoveWindowToNewTab,
+    SplitToTab {
+        axis: SplitAxis,
+        number: usize,
+    },
     ListWindows,
+    CompleteCommand,
+    MoveToAdjacentInner {
+        backwards: bool,
+    },
     CloseEmptyTab,
     CloseFocusedWindow,
     CloseTab,
@@ -164,11 +172,15 @@ impl ModalSequence {
                                             .filter(|number| *number > 0)
                                             .map(KeyboardAction::MoveToWorkspace)
                                     })
+                                    .or_else(|| parse_tab_split(text))
                                     .or_else(|| bindings::named_action(text))
                                     .unwrap_or(KeyboardAction::UnknownCommand),
                             };
                             *self = Self::Idle;
                             return Some(action);
+                        }
+                        keysyms::KEY_Tab | keysyms::KEY_KP_Tab => {
+                            return Some(KeyboardAction::CompleteCommand);
                         }
                         keysyms::KEY_BackSpace => {
                             if text.pop().is_none() {
@@ -194,6 +206,180 @@ impl ModalSequence {
             }
         };
         Some(action)
+    }
+}
+
+fn parse_tab_split(text: &str) -> Option<KeyboardAction> {
+    let mut words = text.split_ascii_whitespace();
+    let axis = match words.next()? {
+        "sp" => SplitAxis::Y,
+        "vsp" => SplitAxis::X,
+        _ => return None,
+    };
+    if words.next()? != "t" {
+        return None;
+    }
+    let number = words.next()?.parse().ok()?;
+    words
+        .next()
+        .is_none()
+        .then_some(KeyboardAction::SplitToTab { axis, number })
+}
+
+/// A completion snapshot is allocated only on Tab, and its result is never
+/// interpreted as an action until the user explicitly presses Return.
+pub(crate) struct CommandCompletion {
+    pub(crate) rows: Vec<String>,
+    original: String,
+    tabs: Vec<u64>,
+    active: u64,
+    output: Option<smithay::output::Output>,
+    prefix: String,
+    suffix: &'static str,
+}
+
+fn completion_rows(
+    original: &str,
+    current: usize,
+    count: usize,
+    workspaces: &[u32],
+) -> (Vec<String>, String, &'static str) {
+    let (prefix, suffix, mut rows): (String, &'static str, Vec<String>) =
+        if let Some((command, rest)) = original.split_once(' ') {
+            match command {
+                "sp" | "vsp" => {
+                    let rest = rest.trim_start();
+                    if let Some(("t", partial)) = rest.split_once(' ') {
+                        let partial = partial.trim_start();
+                        (
+                            format!("{command} t "),
+                            "",
+                            (1..=count)
+                                .filter(|number| *number != current)
+                                .map(|number| number.to_string())
+                                .filter(|number| number.starts_with(partial))
+                                .collect(),
+                        )
+                    } else {
+                        (
+                            format!("{command} "),
+                            " ",
+                            if "t".starts_with(rest) && count > 1 {
+                                vec!["t".into()]
+                            } else {
+                                Vec::new()
+                            },
+                        )
+                    }
+                }
+                "ws" | "move" => (
+                    format!("{command} "),
+                    "",
+                    workspaces
+                        .iter()
+                        .map(|number| number.to_string())
+                        .filter(|number| number.starts_with(rest.trim_start()))
+                        .collect(),
+                ),
+                _ => (String::new(), "", Vec::new()),
+            }
+        } else {
+            let names = [
+                "exit",
+                "float",
+                "ls",
+                "move",
+                "new",
+                "q",
+                "qa",
+                "reload",
+                "sp",
+                "tab",
+                "tabc",
+                "tabdetach",
+                "vsp",
+                "ws",
+            ];
+            (
+                String::new(),
+                "",
+                names
+                    .into_iter()
+                    .chain(bindings::NAMED_COMMANDS.iter().copied())
+                    .filter(|name| name.starts_with(original))
+                    .map(str::to_owned)
+                    .chain(
+                        workspaces
+                            .iter()
+                            .flat_map(|number| {
+                                [
+                                    format!("workspace_{number}"),
+                                    format!("move_to_workspace_{number}"),
+                                ]
+                            })
+                            .filter(|name| name.starts_with(original)),
+                    )
+                    .collect(),
+            )
+        };
+    rows.sort_unstable();
+    rows.dedup();
+    (rows, prefix, suffix)
+}
+
+impl ViWm {
+    pub(crate) fn command_completion(&self) -> Option<CommandCompletion> {
+        let original = self.modal_sequence.command()?;
+        let owner = &self.workspaces.active;
+        let range = owner.workspace_range(owner.active_tab);
+        let mut workspaces: Vec<_> = self
+            .workspaces
+            .iter()
+            .flat_map(|owner| owner.tabs.iter().map(|page| page.number))
+            .collect();
+        workspaces.sort_unstable();
+        workspaces.dedup();
+        let (rows, prefix, suffix) = completion_rows(
+            original,
+            owner.active_tab - range.start + 1,
+            range.len(),
+            &workspaces,
+        );
+        if rows.is_empty() {
+            return None;
+        }
+        Some(CommandCompletion {
+            rows,
+            original: original.to_owned(),
+            tabs: owner.tabs[range].iter().map(|page| page.id).collect(),
+            active: owner.tab().id,
+            output: owner.output().cloned(),
+            prefix,
+            suffix,
+        })
+    }
+
+    pub(crate) fn apply_command_completion(&mut self, snapshot: CommandCompletion, row: &str) {
+        let Some(current) = self.command_completion() else {
+            return;
+        };
+        if snapshot.original != current.original
+            || snapshot.active != current.active
+            || snapshot.output != current.output
+            || snapshot.tabs != current.tabs
+            || !current.rows.iter().any(|candidate| candidate == row)
+        {
+            return;
+        }
+        let suffix = if snapshot.prefix.is_empty() && row == "move" {
+            " "
+        } else {
+            snapshot.suffix
+        };
+        let text = format!("{}{row}{suffix}", snapshot.prefix);
+        if text.len() <= 48 {
+            self.modal_sequence = ModalSequence::Command(text);
+        }
     }
 }
 
@@ -680,7 +866,14 @@ impl ViWm {
             KeyboardAction::CycleWorkspace { backwards } => self.cycle_workspace(backwards, time),
             KeyboardAction::MoveToTab { backwards } => self.move_focused_to_tab(backwards, time),
             KeyboardAction::MoveWindowToNewTab => self.move_focused_to_new_tab(time),
+            KeyboardAction::SplitToTab { axis, number } => {
+                self.move_focused_to_numbered_tab(axis, number, time)
+            }
             KeyboardAction::ListWindows => crate::startup::launch_window_picker(self),
+            KeyboardAction::CompleteCommand => crate::startup::launch_command_completion(self),
+            KeyboardAction::MoveToAdjacentInner { backwards } => {
+                self.move_to_adjacent_inner(backwards, time)
+            }
             KeyboardAction::CloseEmptyTab => self.close_empty_tab(time),
             KeyboardAction::CloseFocusedWindow => {
                 if !self.close_focused_window() {
@@ -1072,6 +1265,24 @@ mod tests {
     }
 
     #[test]
+    fn command_completion_filters_context_and_excludes_current_tab() {
+        let rows = |text| super::completion_rows(text, 2, 3, &[1, 7, 9]).0;
+        assert!(rows("").contains(&"sp".into()));
+        assert!(rows("").contains(&"move_to_next_tab".into()));
+        assert_eq!(rows("sp "), ["t"]);
+        assert_eq!(rows("vsp t "), ["1", "3"]);
+        assert_eq!(rows("vsp t 3"), ["3"]);
+        assert!(rows("sp t 2").is_empty());
+        assert!(rows("sp t 99").is_empty());
+        assert_eq!(rows("ws "), ["1", "7", "9"]);
+        assert_eq!(rows("move 7"), ["7"]);
+        assert_eq!(rows("relo"), ["reload", "reload_config"]);
+        for name in super::bindings::NAMED_COMMANDS {
+            assert!(super::bindings::named_action(name).is_some());
+        }
+    }
+
+    #[test]
     fn audio_keysyms_and_native_evdev_fallback_only_match_audio_keys() {
         use super::{volume_key_action, Control};
         let no_symbol = Keysym::from(keysyms::KEY_NoSymbol);
@@ -1181,6 +1392,28 @@ mod tests {
             Some(KeyboardAction::Swallow)
         );
         assert_eq!(key(t, t, false), None);
+    }
+
+    #[test]
+    fn tab_split_commands_require_the_t_argument_and_one_number() {
+        use super::{parse_tab_split, KeyboardAction, SplitAxis};
+        assert_eq!(
+            parse_tab_split("sp t 3"),
+            Some(KeyboardAction::SplitToTab {
+                axis: SplitAxis::Y,
+                number: 3,
+            })
+        );
+        assert_eq!(
+            parse_tab_split("vsp t 2"),
+            Some(KeyboardAction::SplitToTab {
+                axis: SplitAxis::X,
+                number: 2,
+            })
+        );
+        for invalid in ["sp", "sp 2", "sp t", "sp t -1", "vsp t 1 extra", "tab t 2"] {
+            assert_eq!(parse_tab_split(invalid), None);
+        }
     }
 
     #[test]

@@ -77,9 +77,15 @@ fn anonymous_file() -> io::Result<File> {
 }
 
 pub(crate) fn streams(entries: &[Entry]) -> io::Result<(File, File)> {
+    streams_for_rows(entries.iter().map(|entry| entry.row.as_str()))
+}
+
+pub(crate) fn streams_for_rows<'a>(
+    rows: impl IntoIterator<Item = &'a str>,
+) -> io::Result<(File, File)> {
     let mut input = anonymous_file()?;
-    for entry in entries {
-        writeln!(input, "{}", entry.row)?;
+    for row in rows {
+        writeln!(input, "{row}")?;
     }
     input.seek(SeekFrom::Start(0))?;
     let output = anonymous_file()?;
@@ -107,7 +113,7 @@ fn selected_row(response: &str) -> Option<&str> {
     Some(row)
 }
 
-pub(crate) fn selection(output: &mut File, entries: &[Entry]) -> io::Result<Option<WlSurface>> {
+fn read_row(output: &mut File) -> io::Result<Option<String>> {
     let length = output.stream_position()?;
     if length == 0 || length > MAX_RESPONSE {
         return Ok(None);
@@ -117,7 +123,15 @@ pub(crate) fn selection(output: &mut File, entries: &[Entry]) -> io::Result<Opti
     if output.take(length).read_to_string(&mut response).is_err() {
         return Ok(None);
     }
-    let Some(row) = selected_row(&response) else {
+    Ok(selected_row(&response).map(str::to_owned))
+}
+
+pub(crate) fn completion(output: &mut File, rows: &[String]) -> io::Result<Option<String>> {
+    Ok(read_row(output)?.filter(|row| rows.contains(row)))
+}
+
+pub(crate) fn selection(output: &mut File, entries: &[Entry]) -> io::Result<Option<WlSurface>> {
+    let Some(row) = read_row(output)? else {
         return Ok(None);
     };
     Ok(entries

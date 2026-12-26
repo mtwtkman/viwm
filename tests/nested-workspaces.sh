@@ -19,7 +19,7 @@ stdbuf -oL wev >"$XDG_RUNTIME_DIR/$name.log" 2>&1 &
 echo "$!" >"$XDG_RUNTIME_DIR/$name.pid"
 LAUNCHER
 chmod +x "$d/launcher"
-printf '%s\n' 'workspace_7 = Alt+7' > "$XDG_CONFIG_HOME/viwm/config"
+printf '%s\n' 'workspace_7 = Alt+7' 'move_to_next_tab = Alt+g' 'move_to_prev_tab = Alt+Shift+g' > "$XDG_CONFIG_HOME/viwm/config"
 pid=
 children=()
 cleanup() {
@@ -162,12 +162,15 @@ click_key 30 80 l a
 click_key "$((half + 30))" 80 m twelve
 wait_for geometry a "$half" "$h"
 wait_for geometry twelve "$bw" "$h"
-# Move the only window from B's visible workspace 12 to A's visible
-# workspace 1. The seat must stay on B, despite A receiving the window.
-before=$(grep -Ec "$enter_pattern" "$d/twelve.log")
-leaves=$(grep -Ec 'wl_keyboard[^]]*\][[:space:]]+leave:' "$d/twelve.log" || :)
-xdotool key Super_L+Shift_L+1
-wait_for more_leaves twelve "$leaves"
+# Move a window from B's visible workspace 12 to A's visible
+# workspace 1, retaining its focus on the destination output.
+xdotool key Super_L+Escape v i
+new_client workspace_guard
+guard_pid=${children[-1]}
+# Focus twelve again, preserving a live target workspace on B.
+xdotool key Super_L+h
+xdotool key Super_L+Shift_L+1 n
+wait_for key_received twelve n
 split_tile() {
     local latest w hh
     latest=$(sed -nE 's/.*xdg_toplevel[^]]*\] configure: width: ([0-9]+); height: ([0-9]+)$/\1 \2/p' "$d/$1.log" | tail -n1)
@@ -176,29 +179,24 @@ split_tile() {
 }
 wait_for split_tile twelve
 wait_for split_tile a
-[[ $(grep -Ec "$enter_pattern" "$d/twelve.log") == "$before" ]]
-xdotool key Super_L+1 n
-wait_for key_received twelve n
 
-# Move back to the existing visible empty workspace using Ex; A regains
-# its remaining focused window and the moved client cannot steal focus.
+# Move back to a new or existing workspace on B; the relocated client
+# retains focus, while the source's surviving client expands.
 xdotool key Super_L+Shift_L+semicolon
 xdotool type 'move 12'
 xdotool key Return o
-wait_for key_received a o
+wait_for key_received twelve o
 wait_for geometry a "$half" "$h"
+kill "$guard_pid"
 wait_for geometry twelve "$bw" "$h"
+xdotool key Super_L+1
 xdotool key Super_L+Shift_L+semicolon
 xdotool type 'ws 12'
 xdotool key Return p
 wait_for key_received twelve p
 
-# Moving to a new hidden workspace creates it on the current monitor,
-# does not follow, and the client becomes visible only when selected.
-leaves=$(grep -Ec 'wl_keyboard[^]]*\][[:space:]]+leave:' "$d/twelve.log" || :)
-xdotool key Super_L+Shift_L+9
-wait_for more_leaves twelve "$leaves"
-xdotool key Super_L+9 q
+# Moving to a new workspace on the current monitor follows the client.
+xdotool key Super_L+Shift_L+9 q
 wait_for key_received twelve q
 wait_for geometry twelve "$bw" "$h"
 click_key "$((half + 30))" 80 r twelve
@@ -368,6 +366,51 @@ xdotool key Super_L+g F10
 wait_for grep -Fq 'sym: F10' "$d/inner1.log"
 wait_for geometry a "$half" "$h"
 [[ $(wc -l <"$d/launch.calls") == "$launch_calls" ]]
+# Move a focused existing tile to another tab of workspace 9.
+new_client movehelper
+move_ex() {
+    xdotool key Super_L+Shift_L+semicolon
+    xdotool type "$1"
+    xdotool key Return
+}
+move_ex 'sp t 3'
+wait_for geometry inner2 "$bw" "$((ht - 1))"
+wait_for geometry movehelper "$bw" "$hb"
+xdotool key F11
+wait_for grep -Fq 'sym: F11' "$d/movehelper.log"
+move_ex 'vsp t 1'
+wait_for geometry inner1 "$((bw / 2 - 1))" "$h"
+wait_for geometry movehelper "$((bw - bw / 2))" "$h"
+xdotool key 2
+wait_for key_received movehelper 2
+# Current and invalid tab numbers must leave placement and focus intact.
+move_ex 'sp t 1'
+move_ex 'vsp t 99'
+xdotool key 3
+wait_for key_received movehelper 3
+wait_for geometry inner1 "$((bw / 2 - 1))" "$h"
+wait_for geometry movehelper "$((bw - bw / 2))" "$h"
+[[ $(wc -l <"$d/launch.calls") == "$launch_calls" ]]
+xdotool key Super_L+Shift_L+g F12
+wait_for grep -Fq 'sym: F12' "$d/inner2.log"
+move_ex 'sp t 1'
+wait_for geometry inner2 "$((bw - bw / 2))" "$hb"
+# The emptied third page is reclaimed; tab 3 no longer exists.
+move_ex 'vsp t 3'
+xdotool key F5
+wait_for grep -Fq 'sym: F5' "$d/inner2.log"
+[[ $(wc -l <"$d/launch.calls") == "$launch_calls" ]]
+# Optional adjacent actions follow the same root, and wrap at the edge.
+xdotool key Alt_L+g F6
+wait_for grep -Fq 'sym: F6' "$d/inner2.log"
+new_client relative
+xdotool key Alt_L+Shift_L+g F6
+wait_for grep -Fq 'sym: F6' "$d/relative.log"
+# The other page and its former remembered focus survive.
+xdotool key Super_L+g F7
+wait_for grep -Fq 'sym: F7' "$d/inner2.log"
+[[ $(wc -l <"$d/launch.calls") == "$launch_calls" ]]
+printf 'Numbered tab split moves preserved the workspace and existing clients; invalid/current tabs were no-ops.\n'
 printf 'Super+g/G cycles inner pages; detach moves the existing tiled/fullscreen or floating client without a new launcher or workspace.\n'
 printf 'Independent tab pages preserve split trees, global workspace selection, fullscreen and launcher placement; toolbar shows only the current page index/count.\n'
 printf 'Global workspace numbers select existing visible/hidden workspaces on the owning monitor, create explicit IDs and preserve both monitors and client focus.\n'

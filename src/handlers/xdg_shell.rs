@@ -936,24 +936,21 @@ impl ViWm {
         };
         if let Some((output, index)) = self.workspaces.locate_number(number) {
             let output = output.clone();
-            if output != current {
-                if !self.activate_workspace(&output) {
-                    return;
-                }
-                if index == self.workspaces.active.active_tab {
-                    self.focus_selected_workspace(time);
-                    return;
-                }
+            if output != current && !self.activate_workspace(&output) {
+                return;
             }
-            self.select_tab(index, time);
+            if index == self.workspaces.active.active_tab {
+                self.focus_selected_workspace(time);
+            } else {
+                self.select_tab(index, time);
+            }
         } else if let Some(index) = self.workspaces.create_page(&current, Some(number)) {
             self.select_tab(index, time);
         }
     }
 
-    /// Move a focused window to a numbered workspace without following it.
-    /// A hidden workspace stays hidden; a visible destination on another
-    /// output is retiled without stealing the seat's focus.
+    /// Move a focused window to a numbered workspace and follow it, including
+    /// an existing workspace on another output.
     pub(crate) fn move_focused_to_workspace(&mut self, number: u32, time: u32) {
         if number == 0
             || self.desktop_hidden
@@ -1005,7 +1002,7 @@ impl ViWm {
             .as_ref()
             .and_then(Window::toplevel)
             .map(|top| top.wl_surface().clone());
-        page.focus = focus.clone();
+        page.focus = focus;
         self.space.unmap_elem(&window);
         window.set_activated(false);
         if let Some(top) = window
@@ -1016,29 +1013,26 @@ impl ViWm {
         }
 
         let owner = self.workspaces.get_mut(&destination).unwrap();
-        let visible = owner.active_tab == index;
         let target = &mut owner.tabs[index];
         let anchor = remembered_window(target).cloned();
         target.fullscreen = None;
         target.insert_window(window, anchor.as_ref(), bounds, None, floating);
         target.focus = Some(surface.clone());
-        if visible {
-            owner.focused_title = surface_title(&surface);
-            self.retile_output(&destination);
-        }
+
+        // Retile the old monitor before activating the destination. The
+        // moved root remains the keyboard focus throughout the transition.
         self.retile_output(&source);
-        if let Some(next) = next {
-            self.raise_window(&next);
+        if !self.activate_workspace(&destination) {
+            return;
         }
-        self.set_window_focus(focus, SERIAL_COUNTER.next_serial());
+        if index == self.workspaces.active.active_tab {
+            self.retile();
+            self.focus_selected_workspace(time);
+        } else {
+            self.select_tab(index, time);
+        }
         self.remove_empty_inner(source_id, time);
         self.last_directional_focus = None;
-        for top in self.space.elements().filter_map(Window::toplevel) {
-            if top.is_initial_configure_sent() {
-                top.send_pending_configure();
-            }
-        }
-        self.follow_window_focus(time);
     }
 
     /// Vim-like gt/gT select an independent tiled page inside the current
@@ -1103,6 +1097,73 @@ impl ViWm {
         };
         destination.insert_window(window, anchor.as_ref(), bounds, axis, floating);
         destination.focus = Some(surface);
+        self.select_tab(index, time);
+        self.remove_empty_inner(source_id, time);
+    }
+
+    /// Move the focused toplevel into an existing tab of the same workspace,
+    /// using the explicit split direction rather than a new application launch.
+    pub(crate) fn move_focused_to_numbered_tab(&mut self, axis: Axis, number: usize, time: u32) {
+        let Some(index) = self.workspaces.active.inner_tab_index(number) else {
+            self.command_error = Some("Invalid tab number");
+            return;
+        };
+        self.move_focused_to_inner(index, Some(axis), time);
+    }
+
+    /// Relative moves follow the moved window to the adjacent inner tab.
+    pub(crate) fn move_to_adjacent_inner(&mut self, backwards: bool, time: u32) {
+        let index = self.workspaces.active.adjacent_inner(backwards);
+        self.move_focused_to_inner(index, None, time);
+    }
+
+    fn move_focused_to_inner(&mut self, index: usize, axis: Option<Axis>, time: u32) {
+        if index == self.workspaces.active.active_tab
+            || self.desktop_hidden
+            || self.launcher_focus.is_some()
+            || self.seat.get_pointer().unwrap().is_grabbed()
+            || (self.seat.get_keyboard().unwrap().is_grabbed() && !self.ime_has_grab())
+        {
+            return;
+        }
+        let Some(bounds) = self.tile_bounds() else {
+            return;
+        };
+        let Some(window) = self.focused_window().cloned() else {
+            return;
+        };
+        let Some(top) = window.toplevel() else {
+            return;
+        };
+        let surface = top.wl_surface().clone();
+        let source_id = self.tab().id;
+        let replacement = self.tab().layout.close_neighbor(&window).cloned();
+        let page = self.tab_mut();
+        let _ = page.remove_window_for_move(&window);
+        if page.fullscreen.as_ref() == Some(&surface) {
+            page.fullscreen = None;
+        }
+        page.focus = replacement
+            .as_ref()
+            .or_else(|| page.last_window())
+            .and_then(Window::toplevel)
+            .map(|top| top.wl_surface().clone());
+
+        let destination = &mut self.workspaces.active.tabs[index];
+        let anchor = remembered_window(destination).cloned();
+        destination.fullscreen = None;
+        // Explicit split wins; otherwise use the same pending split and
+        // automatic tile direction as :new.
+        let axis = axis.or_else(|| {
+            if destination.layout.last().is_some() {
+                destination.next_split.take()
+            } else {
+                None
+            }
+        });
+        destination.insert_window(window, anchor.as_ref(), bounds, axis, None);
+        destination.focus = Some(surface);
+        self.last_directional_focus = None;
         self.select_tab(index, time);
         self.remove_empty_inner(source_id, time);
     }
@@ -1340,7 +1401,8 @@ impl ViWm {
         if self.desktop_hidden {
             self.session_lock.replace_return_focus(surface);
         } else {
-            self.set_window_focus(surface, SERIAL_COUNTER.next_serial());
+            self.set_window_focus(surface.clone(), SERIAL_COUNTER.next_serial());
+            self.refresh_focused_title(surface.as_ref());
         }
         for top in self.space.elements().filter_map(Window::toplevel) {
             if top.is_initial_configure_sent() {
