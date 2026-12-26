@@ -65,7 +65,9 @@ enum KeyboardAction {
     },
     ListWindows,
     CompleteCommand,
-    MoveToAdjacentInner { backwards: bool },
+    MoveToAdjacentInner {
+        backwards: bool,
+    },
     CloseEmptyTab,
     CloseFocusedWindow,
     CloseTab,
@@ -282,7 +284,22 @@ fn completion_rows(
                 _ => (String::new(), "", Vec::new()),
             }
         } else {
-            let names = ["exit", "float", "ls", "move", "new", "q", "qa", "reload", "sp", "tab", "tabc", "tabdetach", "vsp", "ws"];
+            let names = [
+                "exit",
+                "float",
+                "ls",
+                "move",
+                "new",
+                "q",
+                "qa",
+                "reload",
+                "sp",
+                "tab",
+                "tabc",
+                "tabdetach",
+                "vsp",
+                "ws",
+            ];
             (
                 String::new(),
                 "",
@@ -291,9 +308,17 @@ fn completion_rows(
                     .chain(bindings::NAMED_COMMANDS.iter().copied())
                     .filter(|name| name.starts_with(original))
                     .map(str::to_owned)
-                    .chain(workspaces.iter().flat_map(|number| {
-                        [format!("workspace_{number}"), format!("move_to_workspace_{number}")]
-                    }).filter(|name| name.starts_with(original)))
+                    .chain(
+                        workspaces
+                            .iter()
+                            .flat_map(|number| {
+                                [
+                                    format!("workspace_{number}"),
+                                    format!("move_to_workspace_{number}"),
+                                ]
+                            })
+                            .filter(|name| name.starts_with(original)),
+                    )
                     .collect(),
             )
         };
@@ -307,7 +332,9 @@ impl ViWm {
         let original = self.modal_sequence.command()?;
         let owner = &self.workspaces.active;
         let range = owner.workspace_range(owner.active_tab);
-        let mut workspaces: Vec<_> = self.workspaces.iter()
+        let mut workspaces: Vec<_> = self
+            .workspaces
+            .iter()
             .flat_map(|owner| owner.tabs.iter().map(|page| page.number))
             .collect();
         workspaces.sort_unstable();

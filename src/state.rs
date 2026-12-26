@@ -398,7 +398,11 @@ impl ViWm {
             self.window_on_tab(surface)
                 .is_some_and(|(index, _)| index == self.workspaces.active.active_tab)
         });
-        self.tab_mut().focus = previous;
+        // A moved root can already belong to the destination. Keep the
+        // source's explicitly chosen replacement instead of erasing it.
+        if previous.is_some() {
+            self.tab_mut().focus = previous;
+        }
         self.last_directional_focus = None;
         self.focus_prefix_started = None;
         self.modal_sequence = Default::default();

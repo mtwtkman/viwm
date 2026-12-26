@@ -139,7 +139,14 @@ impl ViWm {
                 .unwrap()
                 .current_focus()
                 .map(|s| self.popup_window_root(&s));
+            // An on-demand command picker temporarily owns keyboard focus,
+            // not the command being edited.
+            let command = (self.fuzzel_watch.is_some() && self.modal_sequence.command().is_some())
+                .then(|| std::mem::take(&mut self.modal_sequence));
             self.set_window_focus(Some(surface.clone()), SERIAL_COUNTER.next_serial());
+            if let Some(command) = command {
+                self.modal_sequence = command;
+            }
             self.launcher_focus = Some(LauncherFocus {
                 previous,
                 insert_target: None,
@@ -199,7 +206,12 @@ impl ViWm {
                 self.window_on_tab(s)
                     .is_some_and(|(tab, _)| tab == self.workspaces.active.active_tab)
             });
+            let command = (insert_target.is_none() && self.modal_sequence.command().is_some())
+                .then(|| std::mem::take(&mut self.modal_sequence));
             self.set_window_focus(focus, SERIAL_COUNTER.next_serial());
+            if let Some(command) = command {
+                self.modal_sequence = command;
+            }
             let time = Clock::<Monotonic>::new().now().as_millis();
             self.refresh_launcher_pointer(time);
             if let Some(target) = insert_target {

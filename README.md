@@ -161,7 +161,7 @@ indicates the current mode.
 | `Super+x` / `Super+v` | Open the launcher for a top/bottom or side-by-side split |
 | `s` / `v` | Select the next top/bottom or side-by-side split (Normal) |
 | `Super+1..9`, `Super+0` | Select workspace 1–10 globally |
-| `Super+Shift+1..9`, `Super+Shift+0` | Move the focused window to workspace 1–10 without following |
+| `Super+Shift+1..9`, `Super+Shift+0` | Move the focused window to workspace 1–10 and follow focus |
 | `Super+t` | Launch an application in a new tab of the current workspace |
 | `Super+g` / `Super+Shift+g` or `gt` / `gT` (Normal) | Cycle tab pages inside the current workspace |
 | `Super+Shift+t` | Move the focused window into a new tab of the current workspace |
@@ -183,13 +183,13 @@ indicates the current mode.
 | `:new` | Launch an app with automatic placement |
 | `:sp` / `:vsp` | Launch in a top/bottom or side-by-side split |
 | `:sp t N` / `:vsp t N` | Move the focused window to tab N of the current workspace, split there and follow focus |
-| `:move_to_next_tab` / `:move_to_prev_tab` | Move the focused window to the next/previous tab (wrap; stay on the source tab unless it becomes empty) |
+| `:move_to_next_tab` / `:move_to_prev_tab` | Move the focused window to the next/previous tab, wrap and follow focus |
 | `:ws` | Launch in a new workspace |
 | `:ws N` | Select workspace number N (create if absent) |
 | `:tab` | Launch an application in a new tab of the current workspace |
 | `:tabdetach` | Move the focused window into a new tab of the current workspace |
 | `:ls` | Search all existing window titles and focus the selected window |
-| `:move N` | Move the focused window to workspace N (create if absent) |
+| `:move N` | Move the focused window to workspace N and follow focus (create if absent) |
 | `:float` | Toggle floating / tiled |
 | `:q` | Close the focused window |
 | `:tabc` | Close all windows in the current tab, then close the tab |
