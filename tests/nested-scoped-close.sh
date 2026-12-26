@@ -171,7 +171,7 @@ rm "$d/a.pid"
 xdotool mousemove --window "$host" 30 80 click 1
 new_fixture local
 before_b=$(grep -Ec "$enter_pattern" "$d/b.log")
-xdotool key Ctrl_L+Shift_L+q
+xdotool key Control_L+Shift_L+q
 wait_for poll_close local
 finish_fixture local
 wait_for more_enters b "$before_b"
