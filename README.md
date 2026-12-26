@@ -125,6 +125,11 @@ The init script runs asynchronously once per session. Set environment
 variables (including `GTK_THEME`, `XDG_CURRENT_DESKTOP=viwm`,
 `XDG_SESSION_TYPE=wayland` and XKB options) before starting viwm, not in init.
 Use `--ime` to start Fcitx 5 instead of duplicating it in init.
+Applications inherit `VIWM_SESSION_DISPLAY` naming the ordinary session socket.
+Use this for long-lived external integrations that need a stable mount source;
+launcher children may have a short-lived routed `WAYLAND_DISPLAY` for placement.
+Do not override a launched application's `WAYLAND_DISPLAY` for normal use.
+
 Non-focusing top/overlay layer-shell clients such as mako can display notifications
 without taking keyboard focus or reserving desktop space; notifications are hidden
 when the session is locked. Use `notify-send 'Test notification'` to check.

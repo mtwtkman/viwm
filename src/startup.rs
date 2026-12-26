@@ -350,6 +350,7 @@ fn wayland_command(state: &ViWm, program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     command
         .env("WAYLAND_DISPLAY", &state.socket_name)
+        .env("VIWM_SESSION_DISPLAY", &state.socket_name)
         .env("XDG_SESSION_TYPE", "wayland")
         .env("XDG_CURRENT_DESKTOP", "viwm")
         .env_remove("WAYLAND_SOCKET")

@@ -104,7 +104,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     startup::run_ime(&mut state, options.ime.as_deref())?;
     if let Some(command) = options.command.as_deref() {
-        std::process::Command::new(command).spawn().ok();
+        std::process::Command::new(command)
+            .env("VIWM_SESSION_DISPLAY", &state.socket_name)
+            .spawn()
+            .ok();
     }
     startup::run(&state, startup.as_deref());
 

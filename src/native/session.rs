@@ -1355,6 +1355,7 @@ fn run_session(
 fn spawn_client(command: &OsStr, state: &ViWm) -> io::Result<crate::startup::SessionChild> {
     Command::new(command)
         .env("WAYLAND_DISPLAY", &state.socket_name)
+        .env("VIWM_SESSION_DISPLAY", &state.socket_name)
         .env_remove("WAYLAND_SOCKET")
         .env_remove("DISPLAY")
         .spawn()
