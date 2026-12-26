@@ -1,10 +1,12 @@
 use super::{
     confirm_presented, flip_timeout,
     topology::{output_positions, FlipEvents, InlineList},
-    FrameId, LibSeatSessionNotifier, NativeDevice, NativeOutput, RunResult, SeatFd,
+    FrameId, LibSeatSessionNotifier, NativeDevice, NativeDeviceError, NativeOutput, RunResult,
+    SeatFd,
 };
 use crate::{
     cursor::CursorRenderer,
+    error::WaylandFlushError,
     handlers::{
         output_control::{ApplyResult, OutputPolicy, PendingApply},
         session_lock::LockFrame,
@@ -15,7 +17,7 @@ use crate::{
 };
 use smithay::{
     backend::{
-        drm::DrmEvent,
+        drm::{DrmError, DrmEvent},
         input::{ButtonState, InputEvent, PointerButtonEvent},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{damage::OutputDamageTracker, element::Element, gles::GlesRenderer, Bind},
@@ -51,7 +53,7 @@ const VT_HANDOFF_TIMEOUT: Duration = Duration::from_secs(2);
 #[derive(Default)]
 struct ScanoutEvents {
     flipped: FlipEvents<crtc::Handle>,
-    drm_error: Option<String>,
+    drm_error: Option<Box<DrmError>>,
 }
 
 struct PendingFrame {
@@ -391,7 +393,11 @@ impl OutputScanout {
         let mut lock_frame = None;
         let rendered = {
             let mut target = renderer.bind(&mut buffer)?;
-            let size = self.output.current_mode().unwrap().size;
+            let size = self
+                .output
+                .current_mode()
+                .ok_or(NativeDeviceError::MissingCurrentMode)?
+                .size;
             if state.desktop_hidden {
                 let (frame, elements) =
                     state.lock_elements(renderer, &self.output, size.to_logical(1));
@@ -528,7 +534,7 @@ impl Scanout {
             DrmEvent::VBlank(handle) if tracked.iter().any(|crtc| *crtc == handle) => {
                 drm_events.borrow_mut().flipped.record(handle)
             }
-            DrmEvent::Error(err) => drm_events.borrow_mut().drm_error = Some(err.to_string()),
+            DrmEvent::Error(err) => drm_events.borrow_mut().drm_error = Some(Box::new(err)),
             _ => {}
         }) {
             Ok(source) => source,
@@ -536,7 +542,7 @@ impl Scanout {
                 if multi_monitor {
                     device.drm.pause();
                 }
-                return Err(io::Error::other(error.to_string()).into());
+                return Err(error.error.into());
             }
         };
 
@@ -668,7 +674,7 @@ impl Scanout {
     fn complete(&mut self, state: &mut ViWm, now: Instant) -> RunResult {
         let mut events = self.events.borrow_mut();
         if let Some(err) = events.drm_error.take() {
-            return Err(io::Error::other(err).into());
+            return Err(err);
         }
         for output in self.outputs.iter_mut() {
             output.complete(&mut events, state)?;
@@ -728,8 +734,11 @@ impl Scanout {
 
     fn sample_visible(&self, state: &ViWm) -> bool {
         self.outputs.iter().any(|output| {
-            let size = output.output.current_mode().unwrap().size;
-            state.show_toolbar_on(&output.output) && crate::toolbar::resource_fits(size.w, size.h)
+            let Some(mode) = output.output.current_mode() else {
+                return false;
+            };
+            state.show_toolbar_on(&output.output)
+                && crate::toolbar::resource_fits(mode.size.w, mode.size.h)
         })
     }
 }
@@ -818,10 +827,54 @@ fn disable_scanout(scanout: &mut Option<Scanout>) {
     }
 }
 
+/// Errors from one active native iteration. Only display/device and input
+/// resume failures can benefit from the existing scanout reacquisition path.
+#[derive(Debug)]
+enum NativeFrameError {
+    Complete(Box<dyn std::error::Error>),
+    Render(Box<dyn std::error::Error>),
+    ResumeInput,
+    Flush(WaylandFlushError),
+    MissingScanout,
+}
+
+impl NativeFrameError {
+    fn can_reacquire(&self, multi_monitor: bool) -> bool {
+        multi_monitor
+            && matches!(
+                self,
+                Self::Complete(_) | Self::Render(_) | Self::ResumeInput
+            )
+    }
+}
+
+impl std::fmt::Display for NativeFrameError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Complete(_) => "Native page-flip completion failed",
+            Self::Render(_) => "Native frame rendering failed",
+            Self::ResumeInput => "libinput could not resume the seat",
+            Self::Flush(_) => "Native Wayland transport failed",
+            Self::MissingScanout => "Active native iteration had no scanout",
+        })
+    }
+}
+
+impl std::error::Error for NativeFrameError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Complete(source) | Self::Render(source) => Some(source.as_ref()),
+            Self::Flush(source) => Some(source),
+            Self::ResumeInput | Self::MissingScanout => None,
+        }
+    }
+}
+
 fn no_connected_output(error: &(dyn std::error::Error + 'static)) -> bool {
-    error
-        .downcast_ref::<io::Error>()
-        .is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
+    matches!(
+        error.downcast_ref::<NativeDeviceError>(),
+        Some(NativeDeviceError::NoDrmDevices | NativeDeviceError::NoConnectedOutput)
+    )
 }
 
 fn abort_output_apply(
@@ -990,7 +1043,7 @@ fn run_session(
                 let notice = target.notice(event);
                 notices.set(notices.get().merge(notice));
             })
-            .map_err(|error| io::Error::other(error.to_string()))?;
+            .map_err(|error| error.error)?;
         Some(pending)
     } else {
         None
@@ -1026,7 +1079,7 @@ fn run_session(
                 }
             },
         )
-        .map_err(|err| io::Error::other(err.to_string()))?;
+        .map_err(|error| error.error)?;
 
     eprintln!("Native session: tty{current_vt}; Super+Shift+e or :exit exits.");
     eprintln!("Native session: swaylock support enabled; no automatic lock or suspend is configured by viwm.");
@@ -1060,7 +1113,9 @@ fn run_session(
         let transition = scanout_change(scanout.is_some(), active, paused.get());
         if matches!(transition, ScanoutChange::Close | ScanoutChange::Replace) {
             abort_output_apply(&mut state, &mut applying, ApplyResult::Cancelled);
-            let mut previous = scanout.take().unwrap();
+            let mut previous = scanout
+                .take()
+                .expect("close/replace requires an existing scanout");
             previous.device.drm.pause();
             cursor = CursorRenderer::default();
             drop(previous);
@@ -1092,7 +1147,10 @@ fn run_session(
             if let Some(sampler) = sampler.as_mut() {
                 sampler.tick(now, false, &mut state);
             }
-            state.display_handle.flush_clients()?;
+            state
+                .display_handle
+                .flush_clients()
+                .map_err(WaylandFlushError)?;
             event_loop.dispatch(None, &mut state)?;
             continue;
         }
@@ -1184,12 +1242,18 @@ fn run_session(
                 retry_at = None;
             }
             if waiting_for_connector {
-                state.display_handle.flush_clients()?;
+                state
+                    .display_handle
+                    .flush_clients()
+                    .map_err(WaylandFlushError)?;
                 event_loop.dispatch(None, &mut state)?;
                 continue;
             }
             if retry_at.is_some_and(|deadline| now < deadline) {
-                state.display_handle.flush_clients()?;
+                state
+                    .display_handle
+                    .flush_clients()
+                    .map_err(WaylandFlushError)?;
                 event_loop.dispatch(
                     retry_at.map(|deadline| deadline.saturating_duration_since(now)),
                     &mut state,
@@ -1214,7 +1278,10 @@ fn run_session(
                     eprintln!("Native session scanout acquired.");
                 }
                 Err(error) if applying.is_some() => {
-                    eprintln!("Output configuration failed; restoring previous policy: {error}");
+                    crate::error::report(
+                        "Output configuration failed; restoring previous policy",
+                        error.as_ref(),
+                    );
                     abort_output_apply(&mut state, &mut applying, ApplyResult::Failed);
                     retry_at = None;
                     waiting_for_connector = false;
@@ -1224,7 +1291,10 @@ fn run_session(
                     // Retain the last workspaces and lock until a connector
                     // returns. The udev source wakes this idle state; no
                     // periodic scan is needed while every display is absent.
-                    eprintln!("Native scanout unavailable; waiting for connector: {error}");
+                    crate::error::report(
+                        "Native scanout unavailable; waiting for connector",
+                        error.as_ref(),
+                    );
                     waiting_for_connector = true;
                     state.clear_output_control_heads();
                     continue;
@@ -1232,7 +1302,7 @@ fn run_session(
                 Err(error) if multi_monitor => {
                     // Keep the session and lock alive even if no usable
                     // connector is available. Do not restore desktop input.
-                    eprintln!("Native scanout unavailable; will retry: {error}");
+                    crate::error::report("Native scanout unavailable; will retry", error.as_ref());
                     retry_at = Some(now + Duration::from_secs(2));
                     continue;
                 }
@@ -1240,14 +1310,14 @@ fn run_session(
             }
         }
 
-        let result = (|| -> RunResult<Option<Instant>> {
-            let current = scanout.as_mut().unwrap();
-            current.complete(&mut state, now)?;
+        let result = (|| -> Result<Option<Instant>, NativeFrameError> {
+            let current = scanout.as_mut().ok_or(NativeFrameError::MissingScanout)?;
+            current
+                .complete(&mut state, now)
+                .map_err(NativeFrameError::Complete)?;
             if !input_ready.get() && current.all_presented() {
                 if awaiting_resume_flip {
-                    input
-                        .resume()
-                        .map_err(|_| io::Error::other("libinput could not resume the seat"))?;
+                    input.resume().map_err(|_| NativeFrameError::ResumeInput)?;
                     eprintln!("Native session: first page flip after resume.");
                     awaiting_resume_flip = false;
                 } else {
@@ -1298,9 +1368,14 @@ fn run_session(
             state.space.refresh();
             state.popups.cleanup();
             if can_render {
-                current.render(&mut cursor, &state, &mut next_frame)?;
+                current
+                    .render(&mut cursor, &state, &mut next_frame)
+                    .map_err(NativeFrameError::Render)?;
             }
-            state.display_handle.flush_clients()?;
+            state
+                .display_handle
+                .flush_clients()
+                .map_err(|error| NativeFrameError::Flush(WaylandFlushError(error)))?;
             Ok([
                 current.deadline(!state.desktop_hidden && can_render),
                 vt_handoff,
@@ -1320,11 +1395,11 @@ fn run_session(
 
         let deadline = match result {
             Ok(deadline) => deadline,
-            Err(error) if multi_monitor => {
-                // An unplugged/failed CRTC can invalidate the device. Blank
+            Err(error) if error.can_reacquire(multi_monitor) => {
+                // An unplugged/failed CRTC or failed input resume may require reacquisition. Blank
                 // and retire old scanouts before recreating them. If reset
                 // fails, pause avoids restoring a previous DRM state on drop.
-                eprintln!("Native scanout failed; recovery pending: {error}");
+                crate::error::report("Native device recovery pending", &error);
                 abort_output_apply(&mut state, &mut applying, ApplyResult::Failed);
                 state.invalidate_lock_scanout();
                 cursor = CursorRenderer::default();
@@ -1342,12 +1417,28 @@ fn run_session(
                 awaiting_resume_flip = true;
                 retry_at
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                // If a protected desktop is active, do not restore a prior
+                // framebuffer when a fatal transport/internal error exits.
+                if state.desktop_hidden {
+                    input_ready.set(false);
+                    input.suspend();
+                    disable_scanout(&mut scanout);
+                }
+                return Err(error.into());
+            }
         };
-        event_loop.dispatch(
+        if let Err(error) = event_loop.dispatch(
             deadline.map(|deadline| deadline.saturating_duration_since(Instant::now())),
             &mut state,
-        )?;
+        ) {
+            if state.desktop_hidden {
+                input_ready.set(false);
+                input.suspend();
+                disable_scanout(&mut scanout);
+            }
+            return Err(error.into());
+        }
     }
     Ok(())
 }
@@ -1370,6 +1461,41 @@ mod tests {
     };
     use smithay::backend::udev::UdevEvent;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn only_known_device_absence_waits_for_hotplug() {
+        use super::{no_connected_output, NativeDeviceError};
+        assert!(no_connected_output(&NativeDeviceError::NoDrmDevices));
+        assert!(no_connected_output(&NativeDeviceError::NoConnectedOutput));
+        assert!(!no_connected_output(&NativeDeviceError::NoScanoutBuffers));
+        assert!(!no_connected_output(&std::io::Error::from(
+            std::io::ErrorKind::NotFound
+        )));
+    }
+
+    #[test]
+    fn only_device_errors_use_scanout_reacquisition() {
+        use super::{NativeFrameError, WaylandFlushError};
+        use std::{error::Error, io};
+        let flush =
+            NativeFrameError::Flush(WaylandFlushError(io::Error::from_raw_os_error(libc::EIO)));
+        assert!(!flush.can_reacquire(true));
+        assert!(!NativeFrameError::MissingScanout.can_reacquire(true));
+        assert!(NativeFrameError::ResumeInput.can_reacquire(true));
+        assert!(!NativeFrameError::ResumeInput.can_reacquire(false));
+        let render = NativeFrameError::Render(Box::new(io::Error::from_raw_os_error(libc::EIO)));
+        assert!(render.can_reacquire(true));
+        assert!(!render.can_reacquire(false));
+        assert_eq!(
+            render
+                .source()
+                .unwrap()
+                .downcast_ref::<io::Error>()
+                .unwrap()
+                .raw_os_error(),
+            Some(libc::EIO)
+        );
+    }
 
     #[test]
     fn frame_requests_are_paced_without_idle_deadlines() {

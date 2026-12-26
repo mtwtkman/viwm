@@ -57,6 +57,22 @@ impl Error for WaylandDispatchError {
     }
 }
 
+/// A failed display flush is unrelated to KMS and cannot be fixed by rebuilding it.
+#[derive(Debug)]
+pub(crate) struct WaylandFlushError(pub io::Error);
+
+impl fmt::Display for WaylandFlushError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Could not flush Wayland clients")
+    }
+}
+
+impl Error for WaylandFlushError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
 pub(crate) fn report(prefix: &str, error: &dyn Error) {
     eprintln!("{prefix}: {error}");
     let mut source = error.source();

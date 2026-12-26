@@ -112,6 +112,19 @@ fi
 grep -Fq 'Could not create Wayland listening socket' "$XDG_RUNTIME_DIR/missing-runtime.log"
 grep -Fq 'XDG_RUNTIME_DIR' "$XDG_RUNTIME_DIR/missing-runtime.log"
 ! grep -Fq 'panicked at' "$XDG_RUNTIME_DIR/missing-runtime.log"
+if [[ ${VIWM_TEST_RENDER_FAULTS:-0} == 1 ]]; then
+    # The feature-enabled nested CI binary injects a render failure through the
+    # normal callback error path; the process must report the cause and exit 1.
+    if timeout 10 env VIWM_TEST_NESTED_RENDER_FAILURE=1 "$1" --no-startup >"$XDG_RUNTIME_DIR/render-failure.log" 2>&1; then
+        echo "Injected render failure unexpectedly succeeded" >&2
+        exit 1
+    else
+        [[ $? == 1 ]]
+    fi
+    grep -Fq 'Could not bind nested framebuffer' "$XDG_RUNTIME_DIR/render-failure.log"
+    grep -Fq 'injected nested render failure' "$XDG_RUNTIME_DIR/render-failure.log"
+    ! grep -Fq 'panicked at' "$XDG_RUNTIME_DIR/render-failure.log"
+fi
 mv "$XDG_CONFIG_HOME/viwm/init" "$XDG_CONFIG_HOME/viwm/init.saved"
 run_case bare "$1"
 mv "$XDG_CONFIG_HOME/viwm/init.saved" "$XDG_CONFIG_HOME/viwm/init"
