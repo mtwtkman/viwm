@@ -68,6 +68,10 @@ jobs:
           bash tests/nested-primary.sh ./target/debug/viwm retained
           bash tests/nested-primary.sh ./target/debug/viwm default
           VIWM_TEST_PRIVACY_SHIELD=1 bash tests/nested-launcher.sh ./target/debug/viwm
+      - name: Verify explicit startup applications and empty desktop
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 2
+        run: bash tests/nested-startup.sh ./target/debug/viwm
       - name: Verify oversized tile buffer clipping
         if: github.event_name == 'pull_request'
         timeout-minutes: 2

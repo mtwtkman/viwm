@@ -64,7 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let multi_monitor = appearance::initialize(options.config.as_deref())?;
             let startup = startup::resolve(options.startup.as_deref(), options.no_startup);
             return native::run_native(
-                &options.command,
+                options.command.as_deref(),
                 startup.as_deref(),
                 options.retain_clipboard,
                 options.load_keymap()?,
@@ -102,7 +102,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     startup::run_ime(&mut state, options.ime.as_deref())?;
-    std::process::Command::new(options.command).spawn().ok();
+    if let Some(command) = options.command.as_deref() {
+        std::process::Command::new(command).spawn().ok();
+    }
     startup::run(&state, startup.as_deref());
 
     event_loop.run(None, &mut state, |state| {
@@ -115,7 +117,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[derive(Debug)]
 struct SessionOptions {
-    command: OsString,
+    command: Option<OsString>,
     startup: Option<OsString>,
     no_startup: bool,
     retain_clipboard: bool,
@@ -194,7 +196,7 @@ fn session_options(
         );
     }
     Ok(SessionOptions {
-        command: command.unwrap_or_else(|| "foot".into()),
+        command,
         startup,
         no_startup,
         retain_clipboard,
@@ -261,10 +263,14 @@ mod tests {
     fn desktop_modes_accept_one_startup_client_and_reject_invalid_arguments() {
         for mode in ["", "--native"] {
             let parse = |args: &[&str]| session_options(mode, args.iter().map(OsString::from));
-            assert_eq!(parse(&[]).unwrap().command, "foot");
+            assert!(parse(&[]).unwrap().command.is_none());
             assert_eq!(
                 parse(&["-c", "weston-terminal"]).unwrap().command,
-                "weston-terminal"
+                Some(OsString::from("weston-terminal"))
+            );
+            assert_eq!(
+                parse(&["--command", "foot"]).unwrap().command,
+                Some(OsString::from("foot"))
             );
             for bad in [
                 &["-c"][..],
@@ -291,7 +297,7 @@ mod tests {
                 options.startup.as_deref(),
                 Some(std::ffi::OsStr::new("./init script"))
             );
-            assert_eq!(options.command, "weston-terminal");
+            assert_eq!(options.command, Some(OsString::from("weston-terminal")));
             for bad in [
                 &["--startup"][..],
                 &["--startup", "-c", "foot"],

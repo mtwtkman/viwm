@@ -14,7 +14,7 @@ Vim-style tabs, a built-in status bar and event-driven rendering.
 - Build from source: Rust/Cargo, a C toolchain, pkg-config and the corresponding
   development libraries.
 
-Optional programs: foot (default terminal), fuzzel (default launcher) or wofi,
+Optional programs: foot (terminal), fuzzel (default launcher) or wofi,
 Fcitx 5 with an input engine such as Mozc, swaylock/swayidle, and Fontconfig.
 Install a color emoji font such as Noto Color Emoji for emoji titles.
 Same-GPU multi-monitor sessions can optionally use kanshi and libdisplay-info.
@@ -49,7 +49,9 @@ From a local TTY as a regular user with a valid `XDG_RUNTIME_DIR`:
 dbus-run-session -- viwm --native
 ```
 
-For Fcitx 5 and an optional Caps Lock-to-Ctrl mapping:
+The session starts without an application by default. Specify `-c PROGRAM` to
+launch one startup client, or launch applications explicitly from your init script.
+For Fcitx 5, an explicit foot startup client and an optional Caps Lock-to-Ctrl mapping:
 
 ```sh
 XKB_DEFAULT_OPTIONS=ctrl:nocaps dbus-run-session -- viwm --native --ime fcitx5 -c foot
@@ -61,7 +63,7 @@ Omit `--native` to run nested inside an existing graphical session.
 | Option | Purpose |
 | --- | --- |
 | `--native` | Run directly on a Linux TTY (must be first) |
-| `-c PROGRAM` / `--command PROGRAM` | Startup client (default: foot) |
+| `-c PROGRAM` / `--command PROGRAM` | Optional startup client (none by default) |
 | `--config PATH` | Override the configuration file |
 | `--startup PATH` | Override the session init executable |
 | `--no-startup` | Skip session init |
@@ -94,6 +96,9 @@ Create an executable `~/.config/viwm/init` (under the same XDG config directory)
 ```sh
 #!/bin/sh
 dbus-update-activation-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
+
+# Optional startup applications: uncomment to launch one.
+# foot &
 
 # Optional services. On systemd systems with PipeWire user units, do not
 # start a second PipeWire instance here.
@@ -143,7 +148,7 @@ indicates the current mode.
 | `Super+Space` | Switch focus between floating and tiled layers |
 | `Super+m` | Minimize the focused tile, or restore the current tab's single minimized window |
 | `Alt+Space` | Launch an app with the configured launcher (same as `:new`) |
-| `Super+Enter` | Reopen the startup client (native) |
+| `Super+Enter` | Reopen the explicit `-c` startup client (native; no-op without `-c`) |
 | `Ctrl+Alt+F1–F12` | Switch TTY (native) |
 | `Super+Shift+e` | Exit viwm |
 
