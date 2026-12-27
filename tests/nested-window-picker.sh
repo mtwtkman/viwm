@@ -173,14 +173,39 @@ wait_for key_received a 6
 ! key_received c 6
 # Command completion is a separate dmenu invocation, not an app launch.
 rm -f "$d/invalid"
+# Isolate the completion scenario from the workspaces and modal state
+# used by the earlier window-picker checks. Verify which page is selected
+# before introducing the mover; issuing both tab shortcuts back-to-back
+# leaves the fixture's expected source focus ambiguous.
+xdotool key Super_L+8
+new_client completion_source
 new_client completion_target
-xdotool key Super_L+Shift_L+t Super_L+Shift_L+g
+xdotool key 7
+wait_for key_received completion_target 7
+xdotool key Super_L+Shift_L+t
+xdotool key 8
+wait_for key_received completion_target 8
+xdotool key Super_L+Shift_L+g
+xdotool key 7
+wait_for key_received completion_source 7
 new_client mover
 completion_picker() {
     rm -f "$d/picker.pid" "$d/picker.log" "$d/rows"
     xdotool key Tab
     wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$d/picker.log"
     wait_for test -s "$d/rows"
+    # GTK/wofi can receive keyboard focus before its list is rendered.
+    # Wait for a real buffer before interacting with the picker.
+    wait_for grep -Eq 'wl_surface[@#][0-9]+\.attach\(wl_buffer' "$d/picker.log"
+}
+select_completion() {
+    local row="$1"
+    # Type the exact candidate, as in select_window, rather than assuming
+    # the launcher's first row is ready and automatically highlighted.
+    xdotool type --delay 25 "$row"
+    sleep .3
+    xdotool key Return
+    wait_for picker_reaped
 }
 xdotool key Super_L+Shift_L+semicolon
 completion_picker
@@ -191,12 +216,10 @@ wait_for picker_reaped
 xdotool type 'sp '
 completion_picker
 [[ $(cat "$d/rows") == t ]]
-xdotool key Return
-wait_for picker_reaped
+select_completion t
 completion_picker
 [[ $(cat "$d/rows") == 2 ]]
-xdotool key Return
-wait_for picker_reaped
+select_completion 2
 # Selection only fills input. The same contextual row is still valid until
 # the explicit Return executes the pending command.
 completion_picker
@@ -206,7 +229,9 @@ wait_for picker_reaped
 xdotool key Return 8
 wait_for key_received mover 8
 xdotool key Super_L+Shift_L+g 9
-wait_for key_received a 9
+wait_for key_received completion_source 9
+! key_received mover 9
+! key_received completion_target 9
 printf 'Real %s command completion preserved the command on Escape, filled dynamic tab arguments, and moved only on Return.\n' "$2"
 printf 'Real %s :ls selected hidden workspace/tab and duplicate titles, preserved cancel, and rejected vanished/invalid targets.\n' "$2"
 INNER

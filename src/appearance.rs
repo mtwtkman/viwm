@@ -23,6 +23,7 @@ pub(crate) enum ConfigError {
     Uninitialized,
     NoPath,
     RestartRequired,
+    InputRestartRequired,
 }
 
 impl fmt::Display for ConfigError {
@@ -38,6 +39,7 @@ impl fmt::Display for ConfigError {
             Self::Uninitialized => f.write_str("Configuration is not initialized"),
             Self::NoPath => f.write_str("No configuration path"),
             Self::RestartRequired => f.write_str("Output configuration requires a restart"),
+            Self::InputRestartRequired => f.write_str("Input configuration requires a restart"),
         }
     }
 }
@@ -49,7 +51,10 @@ impl Error for ConfigError {
             | Self::Read { source, .. }
             | Self::Parse { source, .. }
             | Self::Font { source, .. } => Some(source),
-            Self::Uninitialized | Self::NoPath | Self::RestartRequired => None,
+            Self::Uninitialized
+            | Self::NoPath
+            | Self::RestartRequired
+            | Self::InputRestartRequired => None,
         }
     }
 }
@@ -125,6 +130,7 @@ struct SessionOptions {
     positions: Vec<(String, (i32, i32))>,
     bindings: Vec<Binding>,
     float_rules: Vec<FloatRule>,
+    disable_tap_to_click: bool,
 }
 
 type ParsedConfig = (Appearance, Option<String>, bool, SessionOptions);
@@ -275,6 +281,14 @@ impl Appearance {
                         _ => return Err(invalid()),
                     };
                     512
+                }
+                "tap_to_click" => {
+                    session.disable_tap_to_click = match field {
+                        "true" => false,
+                        "false" => true,
+                        _ => return Err(invalid()),
+                    };
+                    1 << 36
                 }
                 "terminal" => {
                     session.terminal =
@@ -576,6 +590,10 @@ pub(crate) fn window_picker_command() -> Option<String> {
     SESSION.with(|session| session.borrow().window_picker.clone())
 }
 
+pub(crate) fn tap_to_click() -> bool {
+    SESSION.with(|session| !session.borrow().disable_tap_to_click)
+}
+
 pub(crate) fn output_position(name: &str) -> Option<(i32, i32)> {
     SESSION.with(|session| {
         session
@@ -669,6 +687,9 @@ pub(crate) fn reload() -> Result<bool, ConfigError> {
             let old = old.borrow();
             if multi_monitor != source.multi_monitor || session.positions != old.positions {
                 return Err(ConfigError::RestartRequired);
+            }
+            if session.disable_tap_to_click != old.disable_tap_to_click {
+                return Err(ConfigError::InputRestartRequired);
             }
             session.launcher = old.launcher.clone();
             Ok(())
@@ -974,6 +995,18 @@ mod tests {
             assert_eq!(font.as_deref(), Some(name));
         }
         assert_eq!(Appearance::parse("font=builtin").unwrap().1, None);
+    }
+
+    #[test]
+    fn tap_to_click_is_enabled_by_default_and_accepts_explicit_opt_out() {
+        let (_, _, _, defaults) = Appearance::parse("").unwrap();
+        let (_, _, _, enabled) = Appearance::parse("tap_to_click=true").unwrap();
+        let (_, _, _, disabled) = Appearance::parse("tap_to_click=false # opt out").unwrap();
+        assert!(!defaults.disable_tap_to_click);
+        assert!(!enabled.disable_tap_to_click);
+        assert!(disabled.disable_tap_to_click);
+        assert!(Appearance::parse("tap_to_click=yes").is_err());
+        assert!(Appearance::parse("tap_to_click=true\ntap_to_click=false").is_err());
     }
 
     #[test]
