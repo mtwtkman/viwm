@@ -194,6 +194,18 @@ completion_picker() {
     xdotool key Tab
     wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$d/picker.log"
     wait_for test -s "$d/rows"
+    # GTK/wofi can receive keyboard focus before its list is rendered.
+    # Wait for a real buffer before interacting with the picker.
+    wait_for grep -Eq 'wl_surface[@#][0-9]+\.attach\(wl_buffer' "$d/picker.log"
+}
+select_completion() {
+    local row="$1"
+    # Type the exact candidate, as in select_window, rather than assuming
+    # the launcher's first row is ready and automatically highlighted.
+    xdotool type --delay 25 "$row"
+    sleep .3
+    xdotool key Return
+    wait_for picker_reaped
 }
 xdotool key Super_L+Shift_L+semicolon
 completion_picker
@@ -204,12 +216,10 @@ wait_for picker_reaped
 xdotool type 'sp '
 completion_picker
 [[ $(cat "$d/rows") == t ]]
-xdotool key Return
-wait_for picker_reaped
+select_completion t
 completion_picker
 [[ $(cat "$d/rows") == 2 ]]
-xdotool key Return
-wait_for picker_reaped
+select_completion 2
 # Selection only fills input. The same contextual row is still valid until
 # the explicit Return executes the pending command.
 completion_picker
