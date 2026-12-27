@@ -28,10 +28,10 @@ Layout=
 [GroupOrder]
 0=Default
 PROFILE
-pid= locker=
+pid= locker= second_foot=
 cleanup() {
     local result=$?
-    for child in "$locker" "$pid"; do
+    for child in "$locker" "$second_foot" "$pid"; do
         [[ -z $child ]] || kill "$child" 2>/dev/null || :
         [[ -z $child ]] || wait "$child" 2>/dev/null || :
     done
@@ -151,6 +151,32 @@ xdotool key Return
 wait_for grep -qx 日本 "$d/second"
 grep -Fq 'get_input_popup_surface' "$d/ime.log"
 printf 'Real Fcitx5/Mozc converted Japanese in foot, passed ordinary keys, and used the private IME globals.\n'
+# A real keyboard grab from Fcitx5 must not suppress WM zoom. Split with another
+# foot, then check ordinary geometry, not a fullscreen protocol request.
+WAYLAND_DEBUG=client foot -c /dev/null -e sleep 300 >"$d/zoom-foot.log" 2>&1 &
+second_foot=$!
+wait_for grep -Eq 'wl_keyboard[@#][0-9]+\.enter\(' "$d/zoom-foot.log"
+wait_for grep -Eq 'wl_surface[@#][0-9]+\.attach\(wl_buffer[@#][0-9]+' "$d/zoom-foot.log"
+wait_for grep -Eq 'zwp_text_input_v3[@#][0-9]+\.enter\(' "$d/zoom-foot.log"
+width=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^WIDTH=//p')
+height=$(xdotool getwindowgeometry --shell "$host" | sed -n 's/^HEIGHT=//p')
+height=$((height - 24))
+latest_zoom_size() {
+    sed -nE 's/.*xdg_toplevel[@#][0-9]+\.configure\(([0-9]+), ([0-9]+),.*/\1 \2/p' "$d/zoom-foot.log" | tail -n1
+}
+zoom_size_is() { [[ $(latest_zoom_size) == "$1" ]]; }
+split_size=$(latest_zoom_size)
+[[ -n $split_size && $split_size != "$width $height" ]]
+xdotool key Super_L+f
+wait_for zoom_size_is "$width $height"
+wait_for python3 "$2/toolbar-pixels.py" "$host" 202b43 title
+xdotool key Super_L+f
+wait_for zoom_size_is "$split_size"
+kill "$second_foot"
+wait "$second_foot" 2>/dev/null || :
+second_foot=
+printf 'Super+f zoom and restoration work while real Fcitx5 is enabled.\n'
+
 # A real lock surface must receive the physical probe without the IME seeing
 # it. Do not send a password or attempt PAM authentication.
 WAYLAND_DEBUG=client swaylock --config /dev/null --color 224466 >"$d/lock.log" 2>&1 &

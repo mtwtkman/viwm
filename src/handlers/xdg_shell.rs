@@ -2380,7 +2380,7 @@ impl ViWm {
 
     fn set_expansion(&mut self, target: Option<WindowExpansion>, time: u32) -> bool {
         if self.desktop_hidden
-            || self.seat.get_keyboard().unwrap().is_grabbed()
+            || (self.seat.get_keyboard().unwrap().is_grabbed() && !self.ime_has_grab())
             || self.seat.get_pointer().unwrap().is_grabbed()
         {
             return false;
