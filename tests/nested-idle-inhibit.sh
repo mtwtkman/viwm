@@ -88,7 +88,7 @@ xdotool key Shift_L+Tab i
 wait_for resumes 2
 sleep 1.5
 [[ $(count idle) -eq 2 ]]
-# Cover the inhibited tile with another fullscreen tile, then uncover it.
+# Cover the inhibited tile with another zoomed tile, then uncover it.
 xdotool key Super_L+Escape h f
 wait_for idles 3
 xdotool key f i

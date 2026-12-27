@@ -17,7 +17,7 @@ static struct zwp_idle_inhibit_manager_v1 *inhibit_manager;
 static struct wl_compositor *compositor;
 static struct wl_shm *shm;
 static struct xdg_wm_base *shell;
-static bool configured;
+static bool configured, fullscreen;
 static int32_t width, height;
 
 static void global(void *unused, struct wl_registry *registry, uint32_t name,
@@ -53,7 +53,13 @@ static void configure(void *unused, struct xdg_surface *surface, uint32_t serial
 
 static void size_changed(void *unused, struct xdg_toplevel *top, int32_t w,
                          int32_t h, struct wl_array *states) {
-    (void)unused; (void)top; (void)states;
+    (void)unused; (void)top;
+    fullscreen = false;
+    uint32_t *state;
+    wl_array_for_each(state, states) {
+        if (*state == XDG_TOPLEVEL_STATE_FULLSCREEN)
+            fullscreen = true;
+    }
     width = w;
     height = h;
 }
@@ -216,7 +222,18 @@ int main(void) {
 
         command = getchar();
         while (command == 't' || command == 'v' || command == 'a' ||
-               command == 'p' || command == 'c' || command == 'x' || command == 'g') {
+               command == 'p' || command == 'c' || command == 'x' || command == 'g' ||
+               command == 'F' || command == 'N') {
+            if (command == 'F' || command == 'N') {
+                if (command == 'F')
+                    xdg_toplevel_set_fullscreen(top, NULL);
+                else
+                    xdg_toplevel_unset_fullscreen(top);
+                if (wl_display_roundtrip(display) < 0)
+                    return 20;
+                command = getchar();
+                continue;
+            }
             if (command == 'g') {
                 if (wl_display_roundtrip(display) < 0 || width < 1 || height < 1)
                     return 18;
@@ -225,6 +242,7 @@ int main(void) {
                 if (wl_display_roundtrip(display) < 0)
                     return 19;
                 printf("geometry %d %d\n", width, height);
+                printf("expansion %d %d %d\n", width, height, (int)fullscreen);
                 fflush(stdout);
                 command = getchar();
                 continue;

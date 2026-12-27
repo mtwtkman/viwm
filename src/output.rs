@@ -331,17 +331,31 @@ pub(crate) struct TabPage {
     pub(crate) floating: Vec<FloatingWindow>,
     pub(crate) minimized: Option<Box<MinimizedWindow>>,
     pub next_split: Option<Axis>,
-    pub fullscreen: Option<WlSurface>,
+    pub(crate) expansion: Option<WindowExpansion>,
     pub focus: Option<WlSurface>,
     /// Exactly one page per numbered workspace is remembered for global
     /// workspace selection; only the output's active page is visible.
     pub(crate) selected: bool,
 }
 
+/// The same visibility override supports two independently defined modes.
+/// WM zoom reserves the toolbar and does not set the client fullscreen state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExpansionMode {
+    Zoom,
+    ClientFullscreen { restore_zoom: bool },
+}
+
+#[derive(Clone)]
+pub(crate) struct WindowExpansion {
+    pub(crate) surface: WlSurface,
+    pub(crate) mode: ExpansionMode,
+}
+
 pub(crate) struct MinimizedWindow {
     pub(crate) window: Window,
     original: Layout<WlSurface>,
-    fullscreen: bool,
+    expansion: Option<ExpansionMode>,
 }
 
 fn window_root(window: &Window) -> WlSurface {
@@ -358,6 +372,16 @@ pub(crate) struct FloatingWindow {
 }
 
 impl TabPage {
+    pub(crate) fn expanded_surface(&self) -> Option<&WlSurface> {
+        self.expansion.as_ref().map(|expansion| &expansion.surface)
+    }
+
+    pub(crate) fn client_fullscreen(&self) -> bool {
+        self.expansion.as_ref().is_some_and(|expansion| {
+            matches!(expansion.mode, ExpansionMode::ClientFullscreen { .. })
+        })
+    }
+
     pub(crate) fn find_window(&self, matches: &impl Fn(&Window) -> bool) -> Option<&Window> {
         self.layout.find(matches).or_else(|| {
             self.floating
@@ -391,18 +415,16 @@ impl TabPage {
             return false;
         }
         let original = self.layout.map(&mut window_root);
-        let fullscreen = self
-            .fullscreen
-            .as_ref()
-            .is_some_and(|root| root == &window_root(window));
-        if fullscreen {
-            self.fullscreen = None;
-        }
+        let expansion = if self.expanded_surface() == Some(&window_root(window)) {
+            self.expansion.take().map(|expansion| expansion.mode)
+        } else {
+            None
+        };
         self.layout.remove(window);
         self.minimized = Some(Box::new(MinimizedWindow {
             window: window.clone(),
             original,
-            fullscreen,
+            expansion,
         }));
         true
     }
@@ -440,7 +462,13 @@ impl TabPage {
             };
             self.layout.insert(window.clone(), anchor, bounds, axis);
         }
-        self.fullscreen = (unchanged && minimized.fullscreen).then_some(root.clone());
+        self.expansion = minimized
+            .expansion
+            .filter(|_| unchanged)
+            .map(|mode| WindowExpansion {
+                surface: root.clone(),
+                mode,
+            });
         self.focus = Some(root);
         Some(window)
     }
@@ -534,7 +562,7 @@ impl TabPage {
             floating: Vec::new(),
             minimized: None,
             next_split: None,
-            fullscreen: None,
+            expansion: None,
             focus: None,
             selected: true,
         }

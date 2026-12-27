@@ -33,7 +33,7 @@ use crate::{
         entry_neighbor, focus_neighbor, inset_internal_edges, neighbor, neighbor_from, Axis,
         Direction, Layout, TileRect,
     },
-    output::{OutputWorkspace, TabPage},
+    output::{ExpansionMode, OutputWorkspace, TabPage, WindowExpansion},
     state::PendingToplevel,
     ViWm,
 };
@@ -266,8 +266,8 @@ impl ViWm {
             let page = &mut workspace.tabs[index];
             let tab_id = page.id;
             page.remove_window(&window);
-            if page.fullscreen.as_ref() == Some(surface.wl_surface()) {
-                page.fullscreen = None;
+            if page.expanded_surface() == Some(surface.wl_surface()) {
+                page.expansion = None;
             }
             if page.focus.as_ref() == Some(surface.wl_surface()) {
                 page.focus = remembered_window(page)
@@ -296,7 +296,7 @@ impl ViWm {
         let parent = surface.parent();
         let page = &mut self.workspaces.active.tabs[index];
         let tab_id = page.id;
-        let was_fullscreen = page.fullscreen.as_ref() == Some(surface.wl_surface());
+        let was_fullscreen = page.expanded_surface() == Some(surface.wl_surface());
         let replacement =
             if index == self.workspaces.active.active_tab && (was_focused || was_fullscreen) {
                 page.layout.close_neighbor(&window).cloned()
@@ -305,7 +305,7 @@ impl ViWm {
             };
         page.remove_window(&window);
         if was_fullscreen {
-            page.fullscreen = None;
+            page.expansion = None;
         }
         if page.focus.as_ref() == Some(surface.wl_surface()) {
             page.focus = None;
@@ -575,7 +575,7 @@ impl ViWm {
         }
         crate::launch_route::trace(format_args!("route {}: late placement", intent.id));
         let previous_floating = page.floating_geometry(window);
-        let fullscreen = page.fullscreen.as_ref() == Some(surface);
+        let fullscreen = page.expanded_surface() == Some(surface) && page.client_fullscreen();
         let window = window.clone();
         let top = window.toplevel().unwrap().clone();
         self.remove_mapped_toplevel(&top, false);
@@ -660,9 +660,14 @@ impl ViWm {
         let activate = !self.desktop_hidden;
         let page = self.tab_mut();
         if activate {
-            page.fullscreen = (pending.fullscreen
+            page.expansion = (pending.fullscreen
                 && matches!(placement, None | Some(LaunchPlacement::Auto)))
-            .then(|| top.clone());
+            .then(|| WindowExpansion {
+                surface: top.clone(),
+                mode: ExpansionMode::ClientFullscreen {
+                    restore_zoom: false,
+                },
+            });
         }
         let axis = match placement {
             Some(LaunchPlacement::Split(axis)) => Some(axis),
@@ -748,7 +753,7 @@ impl ViWm {
         let page = &mut workspace.tabs[target];
         let anchor = remembered_window(page).cloned();
         if (visible || reveal_close_dialog) && !self.desktop_hidden {
-            page.fullscreen = None;
+            page.expansion = None;
         }
         let axis = match placement {
             Some(LaunchPlacement::Split(axis)) => Some(axis),
@@ -994,8 +999,8 @@ impl ViWm {
         let replacement = self.tab().layout.close_neighbor(&window).cloned();
         let page = self.tab_mut();
         let floating = page.remove_window_for_move(&window);
-        if page.fullscreen.as_ref() == Some(&surface) {
-            page.fullscreen = None;
+        if page.expanded_surface() == Some(&surface) {
+            page.expansion = None;
         }
         let next = replacement.or_else(|| page.last_window().cloned());
         let focus = next
@@ -1015,7 +1020,7 @@ impl ViWm {
         let owner = self.workspaces.get_mut(&destination).unwrap();
         let target = &mut owner.tabs[index];
         let anchor = remembered_window(target).cloned();
-        target.fullscreen = None;
+        target.expansion = None;
         target.insert_window(window, anchor.as_ref(), bounds, None, floating);
         target.focus = Some(surface.clone());
 
@@ -1061,7 +1066,7 @@ impl ViWm {
         if self.desktop_hidden
             || self.workspaces.active.adjacent_workspace(backwards)
                 == self.workspaces.active.active_tab
-            || self.tab().fullscreen.is_some()
+            || self.tab().expansion.is_some()
         {
             return;
         }
@@ -1088,7 +1093,7 @@ impl ViWm {
         let source_id = self.tab().id;
         let floating = self.tab_mut().remove_window_for_move(&window);
         let destination = &mut self.workspaces.active.tabs[index];
-        destination.fullscreen = None;
+        destination.expansion = None;
         let anchor = remembered_window(destination).cloned();
         let axis = if floating.is_none() && destination.layout.last().is_some() {
             destination.next_split.take()
@@ -1140,8 +1145,8 @@ impl ViWm {
         let replacement = self.tab().layout.close_neighbor(&window).cloned();
         let page = self.tab_mut();
         let _ = page.remove_window_for_move(&window);
-        if page.fullscreen.as_ref() == Some(&surface) {
-            page.fullscreen = None;
+        if page.expanded_surface() == Some(&surface) {
+            page.expansion = None;
         }
         page.focus = replacement
             .as_ref()
@@ -1151,7 +1156,7 @@ impl ViWm {
 
         let destination = &mut self.workspaces.active.tabs[index];
         let anchor = remembered_window(destination).cloned();
-        destination.fullscreen = None;
+        destination.expansion = None;
         // Explicit split wins; otherwise use the same pending split and
         // automatic tile direction as :new.
         let axis = axis.or_else(|| {
@@ -1212,7 +1217,7 @@ impl ViWm {
         let replacement = self.tab().layout.close_neighbor(&window).cloned();
         let page = self.tab_mut();
         let floating = page.remove_window_for_move(&window);
-        let fullscreen = page.fullscreen.take();
+        let fullscreen = page.expansion.take();
         page.focus = replacement
             .as_ref()
             .or_else(|| page.last_window())
@@ -1220,7 +1225,7 @@ impl ViWm {
             .map(|top| top.wl_surface().clone());
         let destination = &mut self.workspaces.active.tabs[index];
         destination.insert_window(window, None, bounds, None, floating);
-        destination.fullscreen = fullscreen.filter(|root| root == &surface);
+        destination.expansion = fullscreen.filter(|expansion| expansion.surface == surface);
         destination.focus = Some(surface);
         self.last_directional_focus = None;
         self.select_tab(index, time);
@@ -1383,8 +1388,7 @@ impl ViWm {
     fn focus_selected_workspace(&mut self, time: u32) {
         let focus = self
             .tab()
-            .fullscreen
-            .as_ref()
+            .expanded_surface()
             .and_then(|surface| self.window_on_tab(surface).map(|(_, window)| window))
             .or_else(|| remembered_window(self.tab()))
             .cloned();
@@ -1429,12 +1433,16 @@ impl ViWm {
             // A hidden or unmapped root must not displace the cursor.
             self.space.element_location(window)?;
             let bounds = self.tile_bounds()?;
-            if self.tab().fullscreen.as_ref().is_some_and(|root| {
+            if self.tab().expanded_surface().is_some_and(|root| {
                 window
                     .toplevel()
                     .is_some_and(|top| top.wl_surface() == root)
             }) {
-                return self.active_output_geometry();
+                return if self.tab().client_fullscreen() {
+                    self.active_output_geometry()
+                } else {
+                    Some(bounds)
+                };
             }
             if let Some(geometry) = self.tab().floating_geometry(window) {
                 return Some(geometry.resolve(bounds));
@@ -1592,11 +1600,10 @@ impl ViWm {
         }
         if self
             .tab()
-            .fullscreen
-            .as_ref()
+            .expanded_surface()
             .is_some_and(|root| root != &surface)
         {
-            self.tab_mut().fullscreen = None;
+            self.tab_mut().expansion = None;
             self.retile();
         }
         self.raise_window(&window);
@@ -1775,7 +1782,7 @@ impl ViWm {
     pub(crate) fn raise_window(&mut self, window: &Window) {
         self.space.raise_element(window, true);
         let page = self.workspaces.active.tab_mut();
-        if page.floating.is_empty() || page.fullscreen.is_some() {
+        if page.floating.is_empty() || page.expansion.is_some() {
             return;
         }
         if let Some(index) = page.floating.iter().position(|item| &item.window == window) {
@@ -1831,7 +1838,7 @@ impl ViWm {
     fn can_change_float(&self) -> bool {
         !self.desktop_hidden
             && self.launcher_focus.is_none()
-            && self.tab().fullscreen.is_none()
+            && self.tab().expansion.is_none()
             && !self.seat.get_pointer().unwrap().is_grabbed()
             && (!self.seat.get_keyboard().unwrap().is_grabbed() || self.ime_has_grab())
     }
@@ -1974,7 +1981,7 @@ impl ViWm {
     }
 
     pub(crate) fn resize_focused_size(&mut self, axis: Axis, grow: bool, time: u32) {
-        if self.tab().fullscreen.is_some() {
+        if self.tab().expansion.is_some() {
             return;
         }
         let Some(bounds) = self.tile_bounds() else {
@@ -2002,7 +2009,7 @@ impl ViWm {
     }
 
     pub(crate) fn equalize_tiles(&mut self, time: u32) {
-        if self.tab().fullscreen.is_some() {
+        if self.tab().expansion.is_some() {
             return;
         }
         self.tab_mut().layout.equalize();
@@ -2012,12 +2019,16 @@ impl ViWm {
     }
 
     pub(crate) fn select_neighbor(&mut self, direction: Direction, swap: bool, time: u32) {
-        if let Some(fullscreen) = self.tab().fullscreen.as_ref() {
-            // Fullscreen blocks local splits/moves, not focus to another
+        if let Some(fullscreen) = self.tab().expanded_surface() {
+            // Expansion blocks local splits/moves, not focus to another
             // output. On a single monitor this remains a no-op.
             if !swap {
                 if let (Some(bounds), Some((_, window))) = (
-                    self.active_output_geometry(),
+                    if self.tab().client_fullscreen() {
+                        self.active_output_geometry()
+                    } else {
+                        self.tile_bounds()
+                    },
                     self.window_on_tab(fullscreen),
                 ) {
                     let window = window.clone();
@@ -2223,7 +2234,7 @@ impl ViWm {
             .map(|(window, _)| window);
         let target = if move_window {
             entry_neighbor(&dest_placed, origin, direction)
-        } else if let Some(fullscreen) = workspace.tab().fullscreen.as_ref() {
+        } else if let Some(fullscreen) = workspace.tab().expanded_surface() {
             dest_placed
                 .iter()
                 .find(|(window, _)| {
@@ -2246,7 +2257,7 @@ impl ViWm {
             self.retile_output(&source);
             let workspace = self.workspaces.get_mut(&destination).unwrap();
             let page = workspace.tab_mut();
-            page.fullscreen = None;
+            page.expansion = None;
             if let Some(geometry) = floating {
                 page.insert_window(
                     window.clone(),
@@ -2302,7 +2313,7 @@ impl ViWm {
     }
 
     pub(crate) fn toggle_fullscreen(&mut self, time: u32) {
-        let target = if self.tab().fullscreen.is_some() {
+        let target = if self.tab().expansion.is_some() {
             None
         } else {
             let Some(surface) = self.seat.get_keyboard().and_then(|key| key.current_focus()) else {
@@ -2314,9 +2325,12 @@ impl ViWm {
             {
                 return;
             }
-            Some(surface)
+            Some(WindowExpansion {
+                surface,
+                mode: ExpansionMode::Zoom,
+            })
         };
-        self.set_fullscreen(target, time);
+        self.set_expansion(target, time);
     }
 
     fn client_fullscreen(&mut self, surface: ToplevelSurface, enabled: bool) {
@@ -2329,33 +2343,49 @@ impl ViWm {
             return;
         }
         let focused = self.seat.get_keyboard().and_then(|key| key.current_focus());
-        let current = self.tab().fullscreen.as_ref() == Some(root);
+        let current = self.tab().expanded_surface() == Some(root) && self.tab().client_fullscreen();
         let is_active = self
             .window_on_tab(root)
             .is_some_and(|(index, _)| index == self.workspaces.active.active_tab);
-        if is_active
-            && current != enabled
-            && (!enabled || focused.as_ref() == Some(root))
-            && self.set_fullscreen(
-                enabled.then(|| root.clone()),
-                Clock::<Monotonic>::new().now().as_millis(),
-            )
-        {
-            return;
+        if is_active && current != enabled && (!enabled || focused.as_ref() == Some(root)) {
+            let restore_zoom = self.tab().expansion.as_ref().is_some_and(|expansion| {
+                expansion.surface == *root
+                    && matches!(
+                        expansion.mode,
+                        ExpansionMode::Zoom
+                            | ExpansionMode::ClientFullscreen { restore_zoom: true }
+                    )
+            });
+            let target = if enabled {
+                Some(WindowExpansion {
+                    surface: root.clone(),
+                    mode: ExpansionMode::ClientFullscreen { restore_zoom },
+                })
+            } else if restore_zoom {
+                Some(WindowExpansion {
+                    surface: root.clone(),
+                    mode: ExpansionMode::Zoom,
+                })
+            } else {
+                None
+            };
+            if self.set_expansion(target, Clock::<Monotonic>::new().now().as_millis()) {
+                return;
+            }
         }
         if surface.is_initial_configure_sent() {
             surface.send_configure();
         }
     }
 
-    fn set_fullscreen(&mut self, target: Option<WlSurface>, time: u32) -> bool {
+    fn set_expansion(&mut self, target: Option<WindowExpansion>, time: u32) -> bool {
         if self.desktop_hidden
             || self.seat.get_keyboard().unwrap().is_grabbed()
             || self.seat.get_pointer().unwrap().is_grabbed()
         {
             return false;
         }
-        self.tab_mut().fullscreen = target;
+        self.tab_mut().expansion = target;
         self.retile();
         self.refresh_pointer(time);
         true
@@ -2377,7 +2407,7 @@ impl ViWm {
         let Some(workspace) = self.workspace_for_output(output) else {
             return;
         };
-        let fullscreen = workspace.tab().fullscreen.clone();
+        let expansion = workspace.tab().expansion.clone();
         let placements = workspace.tab().placements(bounds);
         let tiled_count = placements.len() - workspace.tab().floating.len();
         for (index, (window, tile)) in placements.into_iter().enumerate() {
@@ -2385,25 +2415,33 @@ impl ViWm {
             let Some(top) = window.toplevel() else {
                 continue;
             };
-            let expanded = fullscreen.as_ref() == Some(top.wl_surface());
-            let tile = if expanded {
+            let expanded = expansion
+                .as_ref()
+                .is_some_and(|expansion| &expansion.surface == top.wl_surface());
+            let client_fullscreen = expanded
+                && expansion.as_ref().is_some_and(|expansion| {
+                    matches!(expansion.mode, ExpansionMode::ClientFullscreen { .. })
+                });
+            let tile = if client_fullscreen {
                 full
+            } else if expanded {
+                bounds
             } else if floating {
                 tile
             } else {
                 inset_internal_edges(tile, bounds)
             };
             crate::scene::assign(&window, tile, !floating || expanded);
-            if fullscreen.is_some() && !expanded {
+            if expansion.is_some() && !expanded {
                 window.set_activated(false);
                 self.space.unmap_elem(&window);
             } else if self.space.element_location(&window) != Some(tile.loc) {
                 self.space.map_element(window.clone(), tile.loc, false);
             }
-            if floating && (fullscreen.is_none() || expanded) {
+            if floating && (expansion.is_none() || expanded) {
                 self.space.raise_element(&window, false);
             }
-            configure_window(top, tile, expanded, floating);
+            configure_window(top, tile, client_fullscreen, floating && !expanded);
             if top.is_initial_configure_sent() {
                 let serial = top.send_pending_configure();
                 crate::layout_trace::requested(&window, tile, serial);
@@ -2521,10 +2559,10 @@ fn surface_title(root: &WlSurface) -> String {
     .unwrap_or_default()
 }
 
-fn configure_window(top: &ToplevelSurface, tile: TileRect, expanded: bool, floating: bool) {
+fn configure_window(top: &ToplevelSurface, tile: TileRect, fullscreen: bool, floating: bool) {
     top.with_pending_state(|state| {
         state.size = Some(tile.size);
-        if expanded {
+        if fullscreen {
             state.states.set(xdg_toplevel::State::Fullscreen);
         } else {
             state.states.unset(xdg_toplevel::State::Fullscreen);
@@ -2535,7 +2573,7 @@ fn configure_window(top: &ToplevelSurface, tile: TileRect, expanded: bool, float
             xdg_toplevel::State::TiledTop,
             xdg_toplevel::State::TiledBottom,
         ] {
-            if expanded || floating {
+            if fullscreen || floating {
                 state.states.unset(edge);
             } else {
                 state.states.set(edge);

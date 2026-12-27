@@ -234,11 +234,10 @@ impl XdgActivationHandler for ViWm {
         self.select_tab(tab, time);
         if self
             .tab()
-            .fullscreen
-            .as_ref()
+            .expanded_surface()
             .is_some_and(|full| full != &surface)
         {
-            self.tab_mut().fullscreen = None;
+            self.tab_mut().expansion = None;
             self.retile();
         }
         self.raise_window(&window);
