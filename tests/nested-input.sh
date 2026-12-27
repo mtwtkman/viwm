@@ -217,27 +217,28 @@ check_split_gap() {
 }
 if [[ $override == s ]]; then check_split_gap x; else check_split_gap y; fi
 
-# Fullscreen replaces the tiled view, including for pointer hit testing, but
+# WM zoom replaces the tiled view, including for pointer hit testing, but
 # preserves the split and the focused client when toggled off.
 xdotool key Super_L+Escape f
-wait_for has_size "$test_dir/wev2.log" "$width $host_height"
-wait_for python3 "$pixel_helper" "$window" toolbar-hidden
-xdotool mousemove --window "$window" 30 12 click 1 key i o
+wait_for has_size "$test_dir/wev2.log" "$width $height"
+wait_for python3 "$pixel_helper" "$window" 314533 title
+xdotool mousemove --window "$window" 30 70 click 1 key i o
 wait_for grep -Fq "utf8: 'o'" "$test_dir/wev2.log"
 xdotool key Super_L+Escape t
 wait_for python3 "$pixel_helper" "$window" 314533 no-title
 xdotool key Shift_L+Tab
-wait_for python3 "$pixel_helper" "$window" toolbar-hidden
+wait_for python3 "$pixel_helper" "$window" 314533 title
+wait_for has_size "$test_dir/wev2.log" "$width $height"
 xdotool key f i
 wait_for has_size "$test_dir/wev.log" "$first_size"
 wait_for has_size "$test_dir/wev2.log" "$second_size"
 wait_for python3 "$pixel_helper" "$window" 202b43 title
 xdotool key Super_L+Escape i
 if seen "utf8: 'o'"; then
-    printf 'Fullscreen input went to a hidden window.\n' >&2
+    printf 'Zoom input went to a hidden window.\n' >&2
     exit 1
 fi
-printf 'Normal f enters fullscreen, survives a tab switch, and restores both tiles.\n'
+printf 'Normal f zooms within the tab, preserves toolbar and restores both tiles.\n'
 
 # The new client is initially focused. Prove that modal movement changes the
 # receiver and that the mode/control key presses and releases do not leak.
@@ -509,7 +510,21 @@ foot_toolbar_ready() {
     toolbar_image 314533 title && [[ $bar_hash != "$return_bar" ]]
 }
 wait_for foot_toolbar_ready
+# A real foot client need not implement/enter application fullscreen to zoom.
+latest_foot_size() {
+    sed -nE 's/.*xdg_toplevel[@#][0-9]+\.configure\(([0-9]+), ([0-9]+),.*/\1 \2/p' "$test_dir/foot.log" | tail -n 1
+}
+foot_size_is() { [[ $(latest_foot_size) == "$1" ]]; }
+foot_split=$(latest_foot_size)
+[[ -n $foot_split && $foot_split != "$width $height" ]]
+xdotool key f
+wait_for foot_size_is "$width $height"
+wait_for python3 "$pixel_helper" "$window" 314533 title
+xdotool key f
+wait_for foot_size_is "$foot_split"
+wait_for foot_toolbar_ready
 foot_bar=$bar_hash
+printf 'foot zooms to the work area and returns to its prior split.\n'
 # A message is shown after Enter, not merely while the command is being typed.
 # Use the physical US-layout colon chord and synchronize each stage with
 # compositor repaint before delivering the next command character.

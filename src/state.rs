@@ -341,7 +341,7 @@ impl ViWm {
                     })
                 })
                 .or_else(|| {
-                    self.tab().fullscreen.clone().filter(|surface| {
+                    self.tab().expanded_surface().cloned().filter(|surface| {
                         self.window_on_tab(surface).is_some_and(|(_, window)| {
                             self.space.element_location(window).is_some()
                         })
@@ -490,7 +490,7 @@ impl ViWm {
 
     pub(crate) fn show_toolbar_on(&self, output: &Output) -> bool {
         self.workspace_for_output(output).is_some_and(|workspace| {
-            workspace.tab().fullscreen.is_none()
+            !workspace.tab().client_fullscreen()
                 || (self.active_output() == Some(output)
                     && (self.modal_sequence.command().is_some() || self.command_error.is_some()))
         })

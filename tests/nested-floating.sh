@@ -109,7 +109,7 @@ click_key "$((x + 42))" "$((y + 20))" g b
 xdotool key Super_L+Escape Shift_L+period i
 wait_for geometry b "$((fw + 32))" "$fh"
 xdotool key Super_L+f
-wait_for geometry b "$width" "$host_height"
+wait_for geometry b "$width" "$h"
 xdotool key Super_L+f
 wait_for geometry b "$((fw + 32))" "$fh"
 xdotool key Super_L+Shift_L+space
@@ -165,7 +165,7 @@ wait_for grep -Fx "configured $right $h" "$d/fixture.log"
 printf q >&3
 wait "$fixture"
 fixture=
-start_fixture test.viwm.Float
+start_fixture test.viwm.Float zoom-fixture
 wait_for grep -Fx "configured $fw $fh" "$d/fixture.log"
 printf m >&3
 wait_for grep -Fx mapped "$d/fixture.log"
@@ -179,6 +179,23 @@ printf m >&3
 mapped_twice() { [[ $(grep -Fxc mapped "$d/fixture.log") -ge 2 ]]; }
 wait_for mapped_twice
 wait_for geometry a "$width" "$h"
+# Read the exact xdg_toplevel state, not only configure dimensions.
+fixture_state() {
+    printf g >&3
+    [[ $(grep '^expansion ' "$d/fixture.log" | tail -n1) == "expansion $1 $2 $3" ]]
+}
+# Keep manual zoom separate from xdg_toplevel.set_fullscreen.
+xdotool mousemove --window "$host" "$((width / 2))" "$((host_height / 2))" click 1
+xdotool key Super_L+f
+wait_for fixture_state "$width" "$h" 0
+wait_for python3 "$2/toolbar-pixels.py" "$host" 202b43 title
+printf F >&3
+wait_for fixture_state "$width" "$host_height" 1
+wait_for python3 "$2/toolbar-pixels.py" "$host" toolbar-hidden
+printf N >&3
+wait_for fixture_state "$width" "$h" 0
+xdotool key Super_L+f
+wait_for fixture_state "$fw" "$fh" 0
 printf q >&3
 wait "$fixture"
 fixture=
@@ -244,5 +261,5 @@ printf q >&3
 wait "$fixture"
 fixture=
 printf 'Multiple title rules, relative initial size/position, late metadata and manual override are verified.\n'
-printf 'Floating toggle, layer focus and hit testing, move/resize, fullscreen, workspace movement, exact app_id and remap preserve tiled layout.\n'
+printf 'Floating toggle, layer focus and hit testing, move/resize, zoom, workspace movement, exact app_id and remap preserve tiled layout.\n'
 INNER

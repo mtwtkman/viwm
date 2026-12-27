@@ -254,7 +254,7 @@ xdotool key Super_L+9 y
 wait_for key_received inner2 y
 wait_for strip_restored "$second_strip"
 xdotool key Super_L+f
-wait_for geometry inner2 "$bw" "$host_height"
+wait_for geometry inner2 "$bw" "$h"
 xdotool key Super_L+f
 wait_for restored_second
 wait_for strip_restored "$second_strip"
@@ -304,15 +304,15 @@ wait_for grep -Fxq cancel "$d/launch.calls"
 wait_for strip_restored "$single_strip"
 wait_for geometry a "$half" "$h"
 
-# Detach the existing focused client, preserving its fullscreen state while
+# Detach the existing focused client, preserving its zoom state while
 # the sibling's source page expands. No launcher is invoked and all pages
 # stay in workspace 9 on B.
 launch_calls=$(wc -l <"$d/launch.calls")
 xdotool key Super_L+f
-wait_for geometry inner2 "$bw" "$host_height"
+wait_for geometry inner2 "$bw" "$h"
 xdotool key Super_L+Shift_L+t 3
 wait_for key_received inner2 3
-wait_for geometry inner2 "$bw" "$host_height"
+wait_for geometry inner2 "$bw" "$h"
 xdotool key Super_L+f
 wait_for geometry inner2 "$bw" "$h"
 wait_for strip_changed "$single_strip"
@@ -411,7 +411,7 @@ xdotool key Super_L+g F7
 wait_for grep -Fq 'sym: F7' "$d/inner2.log"
 [[ $(wc -l <"$d/launch.calls") == "$launch_calls" ]]
 printf 'Numbered tab split moves preserved the workspace and existing clients; invalid/current tabs were no-ops.\n'
-printf 'Super+g/G cycles inner pages; detach moves the existing tiled/fullscreen or floating client without a new launcher or workspace.\n'
-printf 'Independent tab pages preserve split trees, global workspace selection, fullscreen and launcher placement; toolbar shows only the current page index/count.\n'
+printf 'Super+g/G cycles inner pages; detach moves the existing tiled/zoomed or floating client without a new launcher or workspace.\n'
+printf 'Independent tab pages preserve split trees, global workspace selection, zoom and launcher placement; toolbar shows only the current page index/count.\n'
 printf 'Global workspace numbers select existing visible/hidden workspaces on the owning monitor, create explicit IDs and preserve both monitors and client focus.\n'
 INNER

@@ -170,7 +170,7 @@ indicates the current mode.
 | `Super+Shift+t` | Move the focused window into a new tab of the current workspace |
 | `t`, `Tab` / `Shift+Tab`, `Shift+t` | Transitional local workspace creation/cycling/close (Normal) |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Move the focused window to the next/previous workspace (Normal) |
-| `f` (Normal) / `Super+f` | Toggle fullscreen |
+| `f` (Normal) / `Super+f` | Toggle tab-local full-size view |
 | `Super+Shift+Space` / `:float` | Toggle the focused window between tiled and floating |
 | `Super+Space` | Switch focus between floating and tiled layers |
 | `Super+m` | Minimize the focused tile, or restore the current tab's single minimized window |
@@ -208,7 +208,7 @@ The former Super+w prefix remains compatible.
 ## Window management
 
 - Each numbered workspace contains at least one Vim-style tab with its own
-  tiled split tree, remembered focus and fullscreen state. Opening or
+  tiled split tree, remembered focus and expanded-window state. Opening or
   splitting an app affects the selected tab; `:tab` creates a new tab,
   `:ws` creates a workspace. The toolbar shows `[current/total]` when multiple
   tabs exist and highlights only the focused output's active workspace.
@@ -220,8 +220,11 @@ The former Super+w prefix remains compatible.
 - Directional window moves swap aligned tiles and promote asymmetric tiles
   beside the adjacent tile on its approach side, like Sway. A nested tile at a
   partial edge first moves into a local outer row/column; a tile spanning that
-  edge enters the neighboring output on its near side. Fullscreen displays
-  the focused window on its output and restores the layout when toggled off.
+  edge enters the neighboring output on its near side. `Super+f` / Normal `f`
+  enlarges the focused window to the tab's work area, hides its siblings,
+  and restores their split layout on the next toggle. The toolbar stays visible.
+  The existing `toggle_fullscreen` action name remains compatible. Client-requested
+  fullscreen (for example F11) still uses the whole output and hides the toolbar.
 - Floating windows belong to the current tab; move and resize them in 32px
   steps. Toggle back to tiled with `Super+Shift+Space`/`:float`.
   Optional app-ID/title rules are documented in the configuration template.
