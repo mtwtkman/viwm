@@ -18,6 +18,7 @@ use crate::{
 use smithay::{
     backend::{
         drm::{DrmError, DrmEvent},
+        egl::EGLError,
         input::{ButtonState, InputEvent, PointerButtonEvent},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{damage::OutputDamageTracker, element::Element, gles::GlesRenderer, Bind},
@@ -873,14 +874,32 @@ enum NativeFrameError {
 
 impl NativeFrameError {
     fn can_reacquire(&self, multi_monitor: bool, single_retried: bool) -> bool {
-        if matches!(self, Self::FlipTimeout { .. }) {
-            return multi_monitor || !single_retried;
+        match self {
+            Self::FlipTimeout { .. } => multi_monitor || !single_retried,
+            Self::Render(error) => {
+                multi_monitor || (!single_retried && egl_context_lost(error.as_ref()))
+            }
+            Self::Complete(_) | Self::ResumeInput => multi_monitor,
+            Self::Flush(_) | Self::MissingScanout => false,
         }
-        multi_monitor
-            && matches!(
-                self,
-                Self::Complete(_) | Self::Render(_) | Self::ResumeInput
-            )
+    }
+}
+
+// A reset can fail eglMakeCurrent before a frame is queued. Follow the
+// renderer's typed causes: Smithay's broader SwapBuffersError::ContextLost
+// classification also includes unrelated, permanent configuration errors.
+fn egl_context_lost(mut error: &(dyn std::error::Error + 'static)) -> bool {
+    loop {
+        if matches!(
+            error.downcast_ref::<EGLError>(),
+            Some(EGLError::ContextLost)
+        ) {
+            return true;
+        }
+        let Some(source) = error.source() else {
+            return false;
+        };
+        error = source;
     }
 }
 
@@ -1169,7 +1188,8 @@ fn run_session(
     let mut next_frame = 1;
     let mut vt_handoff = None;
     let mut awaiting_resume_flip = false;
-    // Allow one single-output timeout recovery per active seat period.
+    // Share one recovery between flip timeout and EGL context loss per
+    // active seat period in single-output mode.
     // Reopening the device or getting a first flip must not rearm it.
     let mut single_retried = false;
     let mut retry_at: Option<Instant> = None;
@@ -1594,6 +1614,30 @@ mod tests {
         let other =
             NativeFrameError::Complete(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
         assert!(!other.can_reacquire(false, false));
+    }
+
+    #[test]
+    fn only_egl_context_loss_shares_the_single_output_flip_retry() {
+        use super::NativeFrameError;
+        use smithay::backend::{
+            egl::{EGLError, MakeCurrentError},
+            renderer::{damage, gles::GlesError},
+        };
+        let activate = |error| GlesError::from(MakeCurrentError::from(error));
+        // Binding a target can fail directly, while render_output wraps GLES.
+        let bind = NativeFrameError::Render(activate(EGLError::ContextLost).into());
+        let draw = NativeFrameError::Render(
+            damage::Error::Rendering(activate(EGLError::ContextLost)).into(),
+        );
+        for error in [bind, draw] {
+            assert!(error.can_reacquire(false, false));
+            assert!(!error.can_reacquire(false, true));
+            assert!(error.can_reacquire(true, true));
+        }
+        let bad = NativeFrameError::Render(activate(EGLError::BadAccess).into());
+        assert!(!bad.can_reacquire(false, false));
+        let text = NativeFrameError::Render(std::io::Error::other("EGL_CONTEXT_LOST").into());
+        assert!(!text.can_reacquire(false, false));
     }
 
     #[test]
