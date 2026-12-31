@@ -1,5 +1,5 @@
 use super::{
-    confirm_presented, flip_timeout,
+    confirm_presented,
     topology::{output_positions, FlipEvents, InlineList},
     FrameId, LibSeatSessionNotifier, NativeDevice, NativeDeviceError, NativeOutput, RunResult,
     SeatFd,
@@ -60,6 +60,16 @@ struct PendingFrame {
     id: FrameId,
     deadline: Instant,
     lock: Option<LockFrame>,
+    recheck_requested: bool,
+}
+
+impl PendingFrame {
+    fn timed_out(&mut self, now: Instant) -> bool {
+        // A slow callback can carry dispatch past the deadline after the
+        // poll snapshot was taken. Leave the expired deadline in place for
+        // one nonblocking dispatch, including seat and hotplug events.
+        now >= self.deadline && std::mem::replace(&mut self.recheck_requested, true)
+    }
 }
 
 // Wayland output identity survives a VT handoff, independent of the
@@ -314,6 +324,13 @@ impl OutputScanout {
         }
         if let Some(frame) = self.pending.take() {
             confirm_presented(frame.id, self.native.buffered.frame_submitted()?)?;
+            if frame.recheck_requested {
+                eprintln!(
+                    "Native session: late page flip confirmed on {} (frame {}).",
+                    self.output.name(),
+                    frame.id.0
+                );
+            }
             if let Some(stats) = self.frame_stats.as_mut() {
                 let now = Instant::now();
                 stats.flip(now.saturating_duration_since(frame.deadline - PAGE_FLIP_TIMEOUT));
@@ -470,6 +487,7 @@ impl OutputScanout {
                 id,
                 deadline: Instant::now() + PAGE_FLIP_TIMEOUT,
                 lock: lock_frame,
+                recheck_requested: false,
             });
         } else if let Some(surface) = lock_frame.and_then(|frame| frame.callback_surface) {
             // A frame-paced locker can request another callback while the
@@ -671,22 +689,30 @@ impl Scanout {
         })
     }
 
-    fn complete(&mut self, state: &mut ViWm, now: Instant) -> RunResult {
+    fn complete(&mut self, state: &mut ViWm, now: Instant) -> Result<(), NativeFrameError> {
         let mut events = self.events.borrow_mut();
         if let Some(err) = events.drm_error.take() {
-            return Err(err);
+            return Err(NativeFrameError::Complete(err));
         }
+        // Consume real completions on every CRTC even if a peer timed out.
+        let mut result = Ok(());
         for output in self.outputs.iter_mut() {
-            output.complete(&mut events, state)?;
-            if output
-                .pending
-                .as_ref()
-                .is_some_and(|frame| now >= frame.deadline)
-            {
-                return Err(flip_timeout().into());
+            output
+                .complete(&mut events, state)
+                .map_err(NativeFrameError::Complete)?;
+            if let Some(frame) = output.pending.as_mut() {
+                if frame.timed_out(now) && result.is_ok() {
+                    result = Err(NativeFrameError::FlipTimeout {
+                        output: output.output.name(),
+                        crtc: output.native.crtc,
+                        frame: frame.id,
+                        waited: now.duration_since(frame.deadline - PAGE_FLIP_TIMEOUT),
+                        first: !output.presented,
+                    });
+                }
             }
         }
-        Ok(())
+        result
     }
 
     fn all_presented(&self) -> bool {
@@ -831,6 +857,13 @@ fn disable_scanout(scanout: &mut Option<Scanout>) {
 /// resume failures can benefit from the existing scanout reacquisition path.
 #[derive(Debug)]
 enum NativeFrameError {
+    FlipTimeout {
+        output: String,
+        crtc: crtc::Handle,
+        frame: FrameId,
+        waited: Duration,
+        first: bool,
+    },
     Complete(Box<dyn std::error::Error>),
     Render(Box<dyn std::error::Error>),
     ResumeInput,
@@ -839,7 +872,10 @@ enum NativeFrameError {
 }
 
 impl NativeFrameError {
-    fn can_reacquire(&self, multi_monitor: bool) -> bool {
+    fn can_reacquire(&self, multi_monitor: bool, single_retried: bool) -> bool {
+        if matches!(self, Self::FlipTimeout { .. }) {
+            return multi_monitor || !single_retried;
+        }
         multi_monitor
             && matches!(
                 self,
@@ -851,6 +887,13 @@ impl NativeFrameError {
 impl std::fmt::Display for NativeFrameError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::FlipTimeout { output, crtc, frame, waited, first } => {
+                return write!(
+                    f,
+                    "No page-flip event received: output={output} crtc={} frame={} wait_ms={} first={first}",
+                    u32::from(*crtc), frame.0, waited.as_millis()
+                )
+            }
             Self::Complete(_) => "Native page-flip completion failed",
             Self::Render(_) => "Native frame rendering failed",
             Self::ResumeInput => "libinput could not resume the seat",
@@ -865,7 +908,7 @@ impl std::error::Error for NativeFrameError {
         match self {
             Self::Complete(source) | Self::Render(source) => Some(source.as_ref()),
             Self::Flush(source) => Some(source),
-            Self::ResumeInput | Self::MissingScanout => None,
+            Self::FlipTimeout { .. } | Self::ResumeInput | Self::MissingScanout => None,
         }
     }
 }
@@ -1126,14 +1169,18 @@ fn run_session(
     let mut next_frame = 1;
     let mut vt_handoff = None;
     let mut awaiting_resume_flip = false;
-    // Recovery wait exists only after an opt-in multi-output device failure,
-    // never as a recurring healthy-session polling timer.
+    // Allow one single-output timeout recovery per active seat period.
+    // Reopening the device or getting a first flip must not rearm it.
+    let mut single_retried = false;
     let mut retry_at: Option<Instant> = None;
     let mut waiting_for_connector = false;
     let mut applying: Option<Box<(PendingApply, OutputPolicy)>> = None;
 
     loop {
         let active = session.is_active();
+        if paused.get() {
+            single_retried = false;
+        }
         let transition = scanout_change(scanout.is_some(), active, paused.get());
         if matches!(transition, ScanoutChange::Close | ScanoutChange::Replace) {
             abort_output_apply(&mut state, &mut applying, ApplyResult::Cancelled);
@@ -1336,9 +1383,7 @@ fn run_session(
 
         let result = (|| -> Result<Option<Instant>, NativeFrameError> {
             let current = scanout.as_mut().ok_or(NativeFrameError::MissingScanout)?;
-            current
-                .complete(&mut state, now)
-                .map_err(NativeFrameError::Complete)?;
+            current.complete(&mut state, now)?;
             if !input_ready.get() && current.all_presented() {
                 if awaiting_resume_flip {
                     input.resume().map_err(|_| NativeFrameError::ResumeInput)?;
@@ -1420,7 +1465,8 @@ fn run_session(
 
         let deadline = match result {
             Ok(deadline) => deadline,
-            Err(error) if error.can_reacquire(multi_monitor) => {
+            Err(error) if error.can_reacquire(multi_monitor, single_retried) => {
+                single_retried = !multi_monitor;
                 // An unplugged/failed CRTC or failed input resume may require reacquisition. Blank
                 // and retire old scanouts before recreating them. If reset
                 // fails, pause avoids restoring a previous DRM state on drop.
@@ -1488,6 +1534,69 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     #[test]
+    fn flip_ready_after_poll_snapshot_gets_one_nonblocking_dispatch() {
+        use super::{Duration, EventLoop, FlipEvents, Instant, PendingFrame};
+        use smithay::reexports::calloop::ping::make_ping;
+
+        let mut events = FlipEvents::<u32>::default();
+        let mut event_loop = EventLoop::try_new().unwrap();
+        let handle = event_loop.handle();
+        let (ping, source) = make_ping().unwrap();
+        handle
+            .insert_source(source, |_, _, events: &mut FlipEvents<u32>| {
+                events.record(7)
+            })
+            .unwrap();
+        // An idle callback makes the fd readable after polling. Model time
+        // spent in other callbacks by advancing now past the frame deadline.
+        handle.insert_idle(move |_| ping.ping());
+        let deadline = Instant::now();
+        let mut frame = PendingFrame {
+            id: FrameId(8),
+            deadline,
+            lock: None,
+            recheck_requested: false,
+        };
+        event_loop.dispatch(Duration::ZERO, &mut events).unwrap();
+        let now = deadline + Duration::from_millis(10);
+        assert!(!events.take(7));
+        assert!(!frame.timed_out(now));
+        let wait = frame.deadline.saturating_duration_since(now);
+        assert!(wait.is_zero());
+        event_loop.dispatch(wait, &mut events).unwrap();
+        assert!(events.take(7));
+        assert!(!events.take(7));
+    }
+
+    #[test]
+    fn missing_flip_expires_and_single_output_recovery_is_bounded() {
+        use super::{Duration, Instant, NativeFrameError, PendingFrame};
+        let deadline = Instant::now();
+        let mut frame = PendingFrame {
+            id: FrameId(9),
+            deadline,
+            lock: None,
+            recheck_requested: false,
+        };
+        assert!(!frame.timed_out(deadline - Duration::from_millis(1)));
+        assert!(!frame.timed_out(deadline));
+        assert!(frame.timed_out(deadline));
+        let timeout = NativeFrameError::FlipTimeout {
+            output: "native".into(),
+            crtc: std::num::NonZeroU32::new(7).unwrap().into(),
+            frame: frame.id,
+            waited: super::PAGE_FLIP_TIMEOUT,
+            first: false,
+        };
+        assert!(timeout.can_reacquire(false, false));
+        assert!(!timeout.can_reacquire(false, true));
+        assert!(timeout.can_reacquire(true, false));
+        let other =
+            NativeFrameError::Complete(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
+        assert!(!other.can_reacquire(false, false));
+    }
+
+    #[test]
     fn only_known_device_absence_waits_for_hotplug() {
         use super::{no_connected_output, NativeDeviceError};
         assert!(no_connected_output(&NativeDeviceError::NoDrmDevices));
@@ -1504,13 +1613,13 @@ mod tests {
         use std::{error::Error, io};
         let flush =
             NativeFrameError::Flush(WaylandFlushError(io::Error::from_raw_os_error(libc::EIO)));
-        assert!(!flush.can_reacquire(true));
-        assert!(!NativeFrameError::MissingScanout.can_reacquire(true));
-        assert!(NativeFrameError::ResumeInput.can_reacquire(true));
-        assert!(!NativeFrameError::ResumeInput.can_reacquire(false));
+        assert!(!flush.can_reacquire(true, false));
+        assert!(!NativeFrameError::MissingScanout.can_reacquire(true, false));
+        assert!(NativeFrameError::ResumeInput.can_reacquire(true, false));
+        assert!(!NativeFrameError::ResumeInput.can_reacquire(false, false));
         let render = NativeFrameError::Render(Box::new(io::Error::from_raw_os_error(libc::EIO)));
-        assert!(render.can_reacquire(true));
-        assert!(!render.can_reacquire(false));
+        assert!(render.can_reacquire(true, false));
+        assert!(!render.can_reacquire(false, false));
         assert_eq!(
             render
                 .source()
