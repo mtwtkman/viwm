@@ -303,6 +303,7 @@ pub(super) fn init(
                         damage = OutputDamageTracker::new(size, 1.0, Transform::Flipped180);
                     }
                     state.space.refresh();
+                    state.validate_pick();
                     state.popups.cleanup();
                     let mut lock_frames: Vec<(Output, LockFrame)> = Vec::new();
                     {

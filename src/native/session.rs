@@ -1390,6 +1390,7 @@ fn run_session(
                 .as_mut()
                 .and_then(|sampler| sampler.tick(now, sample_visible, &mut state));
             state.space.refresh();
+            state.validate_pick();
             state.popups.cleanup();
             if can_render {
                 current

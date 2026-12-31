@@ -1,6 +1,7 @@
 //! Render and hit-test the assigned tile, not the client's most recent buffer
 //! size. A slow or minimum-size-constrained Wayland client may commit pixels
 //! beyond its tile. Popups retain their distinct, unconstrained surface tree.
+pub(crate) mod pick;
 use std::cell::Cell;
 
 use smithay::{
@@ -128,6 +129,7 @@ impl ViWm {
         let Some(output_geo) = self.space.output_geometry(output) else {
             return;
         };
+        self.append_hints(renderer, output, output_geo, elements);
         let scale = Scale::from(output.current_scale().fractional_scale());
         let layers = layer_map_for_output(output);
         let is_lower = |layer: Layer| matches!(layer, Layer::Background | Layer::Bottom);
