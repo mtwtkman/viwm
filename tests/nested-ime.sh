@@ -170,6 +170,17 @@ split_size=$(latest_zoom_size)
 xdotool key Super_L+f
 wait_for zoom_size_is "$width $height"
 wait_for python3 "$2/toolbar-pixels.py" "$host" 202b43 title
+# Only the expanded window has a hint. Neither press nor release of
+# Escape (1), p (25) or a (30) should reach the IME grab.
+picker_keys() {
+    grep -Ec 'zwp_input_method_keyboard_grab_v2#[0-9]+\.key\([^,]+, [^,]+, (1|25|30), [01]\)' "$d/ime.log" || :
+}
+before=$(picker_keys)
+xdotool key Super_L+p
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel "$((width/2-18))" "$((24+height/2-18))" ffd657
+xdotool key Escape Super_L+p a
+wait_for python3 "$2/toolbar-pixels.py" "$host" pixel "$((width/2-18))" "$((24+height/2-18))" '!ffd657'
+[[ $(picker_keys) == "$before" ]]
 xdotool key Super_L+f
 wait_for zoom_size_is "$split_size"
 kill "$second_foot"

@@ -165,6 +165,7 @@ pub(crate) fn init_winit(
                         let damage = Rectangle::from_size(size);
 
                         state.space.refresh();
+                        state.validate_pick();
                         state.popups.cleanup();
                         let mut lock_frame = None;
                         {

@@ -105,6 +105,30 @@ wait_for full_tile "$rightlog" "$((host_width - half))"
 wait_for python3 "$2/toolbar-pixels.py" "$host" workspace 8 24 243148 fae29c
 wait_for python3 "$2/toolbar-pixels.py" "$host" workspace "$((half + 8))" 24 467a58 f4f0d0
 
+# Each output gets a different hint. Escape leaves Insert on the right.
+test_dir=$2
+hint_pixel() {
+    python3 "$test_dir/toolbar-pixels.py" "$host" pixel "$1" "$((24 + height / 2 - 18))" "$2"
+}
+left_hint=$((half / 2 - 18))
+right_hint=$((half + (host_width - half) / 2 - 18))
+xdotool key Super_L+p
+wait_for hint_pixel "$left_hint" ffd657
+wait_for hint_pixel "$right_hint" ffd657
+xdotool key Escape x
+wait_for grep -Fq "utf8: 'x'" "$rightlog"
+wait_for hint_pixel "$left_hint" '!ffd657'
+xdotool key Super_L+Escape colon p i c k Return
+wait_for hint_pixel "$left_hint" ffd657
+xdotool key a y
+wait_for grep -Fq "utf8: 'y'" "$left"
+xdotool key Super_L+p b v
+wait_for grep -Fq "utf8: 'v'" "$rightlog"
+if grep -Eq "utf8: '[abp]'|sym: +Escape" "$left" "$rightlog"; then
+    echo 'Picker key reached a client' >&2
+    exit 1
+fi
+
 xdotool key Super_L+w h a
 wait_for grep -Fq "utf8: 'a'" "$left"
 wait_for python3 "$2/toolbar-pixels.py" "$host" workspace 8 24 467a58 f4f0d0

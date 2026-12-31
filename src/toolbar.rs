@@ -638,31 +638,66 @@ impl Status {
             }
             return;
         }
-        if crate::toolbar_font::with_current(|font| {
-            if let Some(font) = font {
-                font.paint(pixels, width, start, text, color);
-                true
-            } else {
-                false
+        paint_ascii(self.style, pixels, width, start, text, color);
+    }
+}
+
+pub(crate) fn pick_buffer(code: &str) -> (MemoryRenderBuffer, i32, i32) {
+    let style = appearance::current();
+    let width = 16 + style.cell_width * code.len() as i32;
+    let area = Rectangle::from_size((width, style.height).into());
+    let mut buffer = MemoryRenderBuffer::new(
+        Fourcc::Abgr8888,
+        area.size,
+        1,
+        Transform::Normal,
+        Some(vec![area]),
+    );
+    buffer
+        .render()
+        .draw::<_, std::convert::Infallible>(|pixels| {
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel.copy_from_slice(&[0xff, 0xd6, 0x57, 0xff]);
             }
-        }) {
-            return;
+            paint_ascii(style, pixels, width as usize, 8, code, &POPUP_BG);
+            Ok(vec![area])
+        })
+        .unwrap();
+    (buffer, width, style.height)
+}
+
+fn paint_ascii(
+    style: Appearance,
+    pixels: &mut [u8],
+    width: usize,
+    start: usize,
+    text: &str,
+    color: &[u8; 4],
+) {
+    if crate::toolbar_font::with_current(|font| {
+        if let Some(font) = font {
+            font.paint(pixels, width, start, text, color);
+            true
+        } else {
+            false
         }
-        let size = self.style.font_size as usize;
-        let y0 = (self.style.height as usize - size) / 2;
-        for (column, c) in text.chars().enumerate() {
-            let x0 = start + column * size;
-            if x0 + size > width {
-                break;
-            }
-            if let Some(glyph) = BASIC_FONTS.get(c) {
-                for y in 0..size {
-                    let bits = glyph[y * 8 / size];
-                    for x in 0..size {
-                        if bits & (1 << (x * 8 / size)) != 0 {
-                            let offset = ((y0 + y) * width + x0 + x) * 4;
-                            pixels[offset..offset + 4].copy_from_slice(color);
-                        }
+    }) {
+        return;
+    }
+    let size = style.font_size as usize;
+    let y0 = (style.height as usize - size) / 2;
+    for (column, c) in text.chars().enumerate() {
+        let x0 = start + column * size;
+        if x0 + size > width {
+            break;
+        }
+        if let Some(glyph) = BASIC_FONTS.get(c) {
+            for y in 0..size {
+                let bits = glyph[y * 8 / size];
+                for x in 0..size {
+                    if bits & (1 << (x * 8 / size)) != 0 {
+                        let offset = ((y0 + y) * width + x0 + x) * 4;
+                        pixels[offset..offset + 4].copy_from_slice(color);
                     }
                 }
             }

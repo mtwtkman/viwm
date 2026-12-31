@@ -136,6 +136,7 @@ pub(super) const NAMED_COMMANDS: &[&str] = &[
     "new_tab",
     "move_window_to_new_tab",
     "list_windows",
+    "pick_window",
     "move_to_next_tab",
     "move_to_prev_tab",
     "tab_next",
@@ -187,6 +188,7 @@ pub(super) fn named_action(name: &str) -> Option<KeyboardAction> {
         "new_tab" => LaunchFuzzel(Some(LaunchPlacement::Tab)),
         "move_window_to_new_tab" => MoveWindowToNewTab,
         "list_windows" => ListWindows,
+        "pick_window" => PickWindow,
         "move_to_next_tab" => MoveToAdjacentInner { backwards: false },
         "move_to_prev_tab" => MoveToAdjacentInner { backwards: true },
         "tab_next" => CycleTab { backwards: false },
@@ -297,6 +299,7 @@ const DEFAULT: &[Binding] = &[
     ),
     Binding::new(keysyms::KEY_f, SUPER, KeyboardAction::ToggleFullscreen),
     Binding::new(keysyms::KEY_m, SUPER, KeyboardAction::ToggleMinimize),
+    Binding::new(keysyms::KEY_p, SUPER, KeyboardAction::PickWindow),
     Binding::new(keysyms::KEY_q, SUPER, KeyboardAction::CloseFocusedWindow),
     Binding::new(keysyms::KEY_q, CTRL | SHIFT, KeyboardAction::CloseWorkspace),
     Binding::new(
@@ -533,6 +536,23 @@ mod tests {
         assert_eq!(
             named_action("split_vertical"),
             Some(KeyboardAction::Split(Some(Axis::X)))
+        );
+    }
+
+    #[test]
+    fn picker_has_a_configurable_direct_chord() {
+        assert_eq!(
+            lookup(&[], keysyms::KEY_p.into(), true, false, false, false),
+            Some(KeyboardAction::PickWindow)
+        );
+        let config = Binding::resolve(vec![binding("pick_window", "Alt+p")]).unwrap();
+        assert_eq!(
+            lookup(&config, keysyms::KEY_p.into(), true, false, false, false),
+            None
+        );
+        assert_eq!(
+            lookup(&config, keysyms::KEY_p.into(), false, false, true, false),
+            Some(KeyboardAction::PickWindow)
         );
     }
 

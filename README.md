@@ -192,6 +192,7 @@ indicates the current mode.
 | `:tab` | Launch an application in a new tab of the current workspace |
 | `:tabdetach` | Move the focused window into a new tab of the current workspace |
 | `:ls` | Search all existing window titles and focus the selected window |
+| `:pick` or `Super+p` | Focus a visible window by its letter label across outputs (Esc cancels) |
 | `:move N` | Move the focused window to workspace N and follow focus (create if absent) |
 | `:float` | Toggle floating / tiled |
 | `:q` | Close the focused window |
@@ -231,6 +232,9 @@ The former Super+w prefix remains compatible.
 - One tiled window per tab can be minimized. `Super+m` restores it, `:ls`
   includes it, and its workspace badge gains a `*` prefix. Floating windows
   cannot be minimized.
+- `Super+p` (configurable as `pick_window`) labels exposed windows on each
+  visible page. Type the label to focus in Insert mode. Above 26 windows,
+  type multiple letters. Esc keeps the original mode and focus.
 - `:ls` opens a dmenu-compatible picker for existing windows across all
   workspaces/outputs. Fuzzel or Wofi is inferred from the explicitly supplied launcher.
   With another launcher, configure `window_picker` explicitly; there is no fallback.

@@ -84,6 +84,7 @@ pub struct ViWm {
     pub(crate) focus_prefix_started: Option<u32>,
     // One successful directional move, for reversing an ambiguous boundary.
     pub(crate) last_directional_focus: Option<(Direction, WlSurface, WlSurface)>,
+    pub(crate) picker: Option<Box<crate::scene::pick::Picker>>,
     pub(crate) intercepted_keys: HashSet<Keycode>,
 
     // Smithay State
@@ -247,6 +248,7 @@ impl ViWm {
             modal_sequence: ModalSequence::default(),
             focus_prefix_started: None,
             last_directional_focus: None,
+            picker: None,
             intercepted_keys: HashSet::new(),
             socket_name,
 

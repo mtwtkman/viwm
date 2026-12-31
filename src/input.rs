@@ -64,6 +64,8 @@ enum KeyboardAction {
         number: usize,
     },
     ListWindows,
+    PickWindow,
+    PickKey(char),
     CompleteCommand,
     MoveToAdjacentInner {
         backwards: bool,
@@ -157,6 +159,7 @@ impl ModalSequence {
                                 "tab" => KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Tab)),
                                 "tabdetach" => KeyboardAction::MoveWindowToNewTab,
                                 "ls" => KeyboardAction::ListWindows,
+                                "pick" => KeyboardAction::PickWindow,
                                 "ws" => {
                                     KeyboardAction::LaunchFuzzel(Some(LaunchPlacement::Workspace))
                                 }
@@ -290,6 +293,7 @@ fn completion_rows(
                 "ls",
                 "move",
                 "new",
+                "pick",
                 "q",
                 "qa",
                 "reload",
@@ -684,6 +688,18 @@ impl ViWm {
                     .map(KeyboardAction::Native)
                 };
                 let action = action.or_else(|| {
+                    if state.picker.is_some() {
+                        let sym = key
+                            .raw_latin_sym_or_raw_current_sym()
+                            .unwrap_or_else(|| key.modified_sym());
+                        return Some(KeyboardAction::PickKey(
+                            if sym.raw() == keysyms::KEY_Escape {
+                                '\x1b'
+                            } else {
+                                sym.key_char().unwrap_or_default()
+                            },
+                        ));
+                    }
                     if state.audio_control.is_none() {
                         return None;
                     }
@@ -869,6 +885,8 @@ impl ViWm {
             KeyboardAction::SplitToTab { axis, number } => {
                 self.move_focused_to_numbered_tab(axis, number, time)
             }
+            KeyboardAction::PickWindow => self.start_pick(),
+            KeyboardAction::PickKey(key) => self.pick_key(key),
             KeyboardAction::ListWindows => crate::startup::launch_window_picker(self),
             KeyboardAction::CompleteCommand => crate::startup::launch_command_completion(self),
             KeyboardAction::MoveToAdjacentInner { backwards } => {
@@ -908,6 +926,7 @@ impl ViWm {
             KeyboardAction::ToggleMinimize => self.toggle_minimize(time),
             KeyboardAction::FocusLayer => self.focus_layer(time),
             KeyboardAction::Native(action) => {
+                self.picker = None;
                 self.focus_prefix_started = None;
                 self.modal_sequence = ModalSequence::Idle;
                 if action == NativeKeyAction::Quit && !self.native {
@@ -955,6 +974,7 @@ impl ViWm {
     }
 
     pub(crate) fn release_pressed_keys(&mut self, time: u32) {
+        self.picker = None;
         self.clear_activation();
         self.command_error = None;
         self.focus_prefix_started = None;
@@ -991,6 +1011,9 @@ impl ViWm {
     /// compositor-initiated warp. Do not switch keyboard focus while a
     /// popup, drag, launcher, lock or command owns input.
     fn focus_hovered_window(&mut self, serial: Serial) {
+        if self.picker.is_some() {
+            return;
+        }
         let pointer = self.seat.get_pointer().unwrap();
         let keyboard = self.seat.get_keyboard().unwrap();
         if self.desktop_hidden
@@ -1070,6 +1093,9 @@ impl ViWm {
                 );
             }
             return;
+        }
+        if matches!(&event, InputEvent::PointerButton { .. }) {
+            self.picker = None;
         }
         match event {
             InputEvent::Keyboard { event, .. } => self.keyboard_event(
@@ -1538,6 +1564,7 @@ mod tests {
             command("close_workspace"),
             Some(KeyboardAction::CloseWorkspace)
         );
+        assert_eq!(command("pick"), Some(KeyboardAction::PickWindow));
         assert_eq!(command("ls"), Some(KeyboardAction::ListWindows));
         assert_eq!(command("list_windows"), Some(KeyboardAction::ListWindows));
         assert_eq!(command("ws 42"), Some(KeyboardAction::SelectWorkspace(42)));
