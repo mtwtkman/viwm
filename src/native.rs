@@ -517,9 +517,5 @@ impl NativeOutput {
     }
 }
 
-fn flip_timeout() -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::TimedOut, "No page-flip event received")
-}
-
 mod session;
 pub(crate) use session::run_native;
